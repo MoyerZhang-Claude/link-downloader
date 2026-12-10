@@ -1,119 +1,68 @@
-# 链接解析下载器
+# 链接解析下载器（macOS 版）
 
-免费的分享链接解析 / 下载工具：粘贴分享链接（或整段分享文本）就能下载——
+在 **Mac 上**把分享链接粘贴进来就能下载：视频、图文、网盘、Telegram、磁力种子都支持，和 Windows / 安卓版同一套解析内核。
 
-- **视频**：抖音、快手、B站、YouTube、X、TikTok 等上千个网站，选清晰度下载；B站 UP 主主页、收藏夹可以整个列出来勾选（2.7 起）；
-- **图文**（2.7 起）：抖音、X、Instagram、小红书等的图文帖，一个帖子里的图片（和实况视频）一次下完；
-- **网盘**：百度网盘、夸克网盘、123云盘、Mega 的分享，勾选文件或整个文件夹下载；
-- **Telegram**（2.6 起）：公开频道、你加入的私有频道和群组，扫描里面的视频、音频、文件，勾选后多连接下载；
-- **磁力链接 / 种子**（2.7 起）：粘贴磁力链接、种子网址，或打开 .torrent 文件，勾选里面要的文件下载。
+- **视频**：抖音、快手、B站、YouTube、X、TikTok 等上千个网站，选清晰度下载；B站 UP 主主页、收藏夹可以整个列出来勾选
+- **图文**：抖音、X、Instagram、小红书等的图文帖，一个帖子里的图片一次下完
+- **网盘**：百度网盘、夸克网盘、123云盘、Mega 的分享，勾选文件或整个文件夹下载
+- **Telegram**：公开频道、你加入的私有频道和群组，多连接下载
+- **磁力链接 / 种子**：粘贴磁力链接、种子网址，或打开 .torrent 文件
 
-2.0 起由「视频解析下载器」和「PanDL 网盘下载器」合并而成，改名为「链接解析下载器」（电脑版和安卓版都是）。
+这台 Mac 上做的移植，Windows 的行为没有改动。视频解析内核来自 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，网盘核心来自 PanDL。
 
-**这是 [MoyerZhang-Claude/link-downloader](https://github.com/MoyerZhang-Claude/link-downloader) 的 fork，新增了 macOS 版**：
-Windows 上的功能在 Mac 上都能用（包括网盘、Telegram、磁力种子、B站 弹幕版），界面按 macOS 习惯调整——系统红绿灯按钮、侧边栏铺满窗口、
-中文用苹方、`⌘` 快捷键，登录信息用系统钥匙串加密。Windows 版的行为没有改动，改动说明见下面的「macOS 版」和 [MACOS.md](MACOS.md)。
+> 本仓库是 [MoyerZhang-Claude/link-downloader](https://github.com/MoyerZhang-Claude/link-downloader) 的 fork，主体代码几乎全部由 Claude 编写，
+> 图标和界面向 Claude 应用致敬（原创设计，不是 Anthropic 官方作品）。上游只有 Windows + 安卓，本 fork 额外提供 macOS。
 
-这个软件的代码几乎全部由 Claude 编写，图标和界面都向 Claude 应用致敬（原创设计，不是 Anthropic 官方作品）。
+## macOS 安装
 
-![电脑版界面](界面设计/电脑版界面预览.png)
+下载 `LinkDownloader-x.x.x-macos-arm64.dmg`（Apple 芯片，M1/M2/M3/M4/M5）或 `-macos-x64.dmg`（Intel），打开后把
+「链接解析下载器」拖进「应用程序」。
 
-电脑版：首页 · 一次粘贴 18 个链接的批量解析结果（YouTube 8K HDR）· 深色模式下 B站「杜比视界 4K 120帧」的清晰度列表 ·
-纯黑（OLED）模式下 YouTube 8K 的全部格式 · 网站登录 · 解析内核自动更新
+- 支持 macOS 12 及以上，不需要管理员权限。
+- 程序没有 Apple 开发者证书（只做了本地 ad-hoc 签名），第一次打开会提示「无法验证开发者」：
+  先双击一次让提示出现，再到「系统设置 → 隐私与安全性」最下面点「仍要打开」。
+- 设置、历史、登录信息、头像都放在 `~/Library/Application Support/VideoDownloader`，删掉 App 不会丢。
+- 登录信息（B站、网站 Cookie、网盘账号、谷歌云盘令牌）用系统钥匙串里的随机密钥加密，只有这台 Mac 的当前用户能解开。
 
-![安卓版界面](界面设计/安卓版界面预览.png)
+## 在 Mac 上的体验
 
-安卓版：8K HDR 批量解析结果 · B站杜比视界 / 杜比全景声 / FLAC 无损的清晰度列表 · 深色模式 · 下载设置
+- **原生窗口**：保留系统红绿灯按钮，标题栏透明、侧边栏一直铺到窗口顶部，和 Claude 桌面 App 一样的布局
+- **苹方 + VDSans**：中文用系统苹方，英文用自带的 VDSans / VDSerif，浅色 / 深色跟随系统
+- **⌘ 快捷键**：`⌘,` 设置、`⌘K` 搜索、`⌘L` 新建解析、`⌘[` `⌘]` 后退 / 前进（原来的 Ctrl 快捷键也保留）
+- **全局快捷键**：默认 `⌘⇧L`，任何地方复制链接后按一下，App 弹出来开始解析
+- **关闭 = 缩小到菜单栏**：下载继续在后台跑，右键菜单栏图标选「退出」才真正退出
+- **访达整合**：下载完右键直接「在访达中显示」「打开」
+- **网盘引擎原样可用**：Go 引擎用同一份源码编译，百度 / 夸克 / 123 / Mega、BT 种子的下载能力和 Windows 版一致
 
-## 下载
+| | |
+| --- | --- |
+| ![深色首页](docs/macos-preview.png) | ![下载完成](docs/macos-download.png) |
+| 首页（深色，跟随系统） | 解析结果与下载完成 |
+| ![浅色首页](docs/macos-light.png) | ![设置](docs/macos-settings.png) |
+| 浅色模式 | 设置 |
+| ![BT 种子](docs/macos-torrent.png) | ![Telegram](docs/macos-telegram.png) |
+| BT 种子 | Telegram 频道 |
 
-到 [Releases 发布页](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest) 下载最新版：
+和 Windows 版的逐项差别见 [MACOS.md](MACOS.md)，打包方法也写在里面。
 
-- **电脑版（推荐）**：`LinkDownloader-x.x.x-windows-setup.exe` 安装包，双击安装，装好后桌面和开始菜单里都有「链接解析下载器」
-  （Windows 10/11，不需要管理员权限；以后有新版时软件左下角会提示，点「下载并安装」就能升级）
-- **电脑版（免安装）**：`LinkDownloader-x.x.x-windows.zip`，**解压整个文件夹**后双击 `链接解析下载器.exe`
+## 其它平台
 
-  两种版本的设置、历史记录、登录信息、头像都保存在 `%APPDATA%\VideoDownloader`，卸载、升级、换版本都不会丢。
-  从 2.0 及更早的版本升级：新版第一次打开时会自动搬过来；如果新版装在了别的地方，在 设置 → 关于 →「导入旧版数据…」里选旧版所在的文件夹。
-- **电脑版（macOS）**：`LinkDownloader-x.x.x-macos-arm64.dmg`（Apple 芯片）或 `-macos-x64.dmg`（Intel），打开后把「链接解析下载器」拖进「应用程序」。
-  设置、历史、登录信息都在 `~/Library/Application Support/VideoDownloader`，登录信息用系统钥匙串加密。用法、和 Windows 版的差别、打包方法见 [MACOS.md](MACOS.md)
-- **安卓版**：`LinkDownloader-x.x.x-android.apk`（1.x 版叫 `VideoDownloader-x.x.x-android.apk`），手机下载后点击安装，可以直接覆盖升级
+需要 Windows 或安卓版？这两个还是用上游的发布：
 
-程序没有代码签名，Windows 若提示“已保护你的电脑”，点“更多信息 → 仍要运行”；macOS 第一次打开时在「系统设置 → 隐私与安全性」点「仍要打开」。
+- Windows：`LinkDownloader-x.x.x-windows-setup.exe` / `-windows.zip`
+- 安卓：`LinkDownloader-x.x.x-android.apk`
 
-## 安卓版
-
-在抖音、B站、网盘等 App 里点「分享 → 链接解析下载器」，或复制链接后点输入框右下角的黑色按钮直接粘贴解析。下载在后台进行，
-进度显示在卡片和通知栏里，视频保存到「下载/链接解析下载器」，网盘文件保存到「下载/链接解析下载器/网盘」（1.x 版的视频在「下载/视频解析下载器」，不受影响）。
-界面和电脑版一样向 Claude 手机版看齐（左上角菜单里是下载、历史记录、设置、视频分区、网盘分区、最近下载），支持浅色 / 深色。
-
-- **网盘**：和电脑版同一套网盘下载核心（编译成安卓程序随 App 安装）。扫码登录时手机扫不了自己的屏幕：
-  在登录窗口点「保存二维码」（或截屏），再在网盘 App 的「扫一扫」里选相册中的这张图片。登录信息加密保存在 App 里（密钥由 Android Keystore 保管）。
-- **Telegram**（2.6 起）：在 Telegram 里点「分享 → 链接解析下载器」或粘贴频道 / 消息链接；用手机号 + 验证码登录（验证码在 Telegram App 里），
-  文件存到「下载/链接解析下载器/Telegram/频道名」。用法和电脑版一样，见下面的「Telegram 频道」。
-- **图文**（2.7 起）：图文帖的图片存进相册的「链接解析下载器/帖子标题」文件夹（实况视频也在里面），相册 App 里直接能看。
-- **磁力 / 种子**（2.7 起）：粘贴磁力链接；在浏览器里点磁力链接、在文件管理里点种子文件时可以选「链接解析下载器」打开；
-  也可以从输入框左边「+」→「打开种子文件」选。下好的在「下载/链接解析下载器/BT 种子」。
-- **B站 主页 / 收藏夹**（2.7 起）：分享 UP 主主页或收藏夹，选集面板顶上可以切换「投稿视频 / 合集 / 收藏夹」；
-  登录 B站 后输入框左边「+」→「我的 B站 收藏夹」列出自己的全部收藏夹（含私密的）。
-
-- **下载加速**：B站 自动避开慢速的 PCDN 节点、测速挑最快的官方节点；其它网站多连接分段下载（输入框的选项胶囊 →「每个文件的连接数」，默认 8），
-  某条连接太慢会自动断点续传并换线路。
-  第一次下载时会提示允许「后台运行」，锁屏后也不会被系统限速。
-- **B站**：扫码登录（设置页顶部，大会员 4K），合集 / 分P 选集，**弹幕版**（输入框里的选项胶囊 → 「B站弹幕版」，用手机硬件编码把弹幕画进视频，只保留弹幕版）。
-  弹幕版可选 60 / 120 帧。能不能出 120 帧取决于手机的硬件编码器：选好清晰度后，下方会提前告诉你这个视频实际会按多少帧、
-  什么编码生成。手机的 H.264 编码器跑不了时（常见于 4K 120 帧）可以在 设置 → 弹幕版 里选「允许 H.265」或「保持 120 帧」
-  （分辨率降一档）；HDR 视频不能画弹幕，会保留原视频并说明原因。任务卡片上的「弹幕版详情」能看到实际用的编码器和帧率。
-- **封面**：点缩略图看大图、存到相册；也可以打开「同时保存封面」。
-- **字幕**（存在「下载/链接解析下载器/字幕」，主文件夹里只放视频；B站原始弹幕在「弹幕数据」）、**下载历史**（重复下载会提醒）。
-- **解析内核在线更新**：设置 → 解析内核 →「检查更新」。网站改版导致解析失败时不用等新版 App：新内核（yt-dlp 和配套的 YouTube 验证脚本）
-  从 PyPI 下载、核对校验值后存在 App 里，点「立即重启」生效。默认连着 Wi-Fi 时每天自动检查并下载一次；解析失败、看起来像是内核过期时
-  会马上检查，卡片上出现「更新内核后重试」（更新、重启、重新解析一步完成）。可以选「预览版」通道（每天更新，修得最快）；出问题可以「恢复为内置版本」。
-- **新版本提醒**：启动时检查 GitHub 上有没有新的安卓版，有的话首页顶部出现一条「新版本 x.y.z · 查看」，点开才显示更新窗口
-  （更新内容按 新功能 / 改进 / 修复 分组，可以跳过某个版本）；设置 → 关于 →「版本」也能手动检查。
-- **网站登录信息**：TikTok、X、Instagram、Vimeo 等需要登录的网站，在「设置 → 网站登录信息」里点网站名，直接在 App 里的网页上登录，
-  登录好后自动保存。**App 内置网页不能用谷歌账号登录**（谷歌不允许，「使用 Google 继续」会显示「此浏览器或应用可能不安全」），
-  请用网站自己的账号密码；要用谷歌账号就在电脑版上登录。YouTube 和其它网站仍然可以导入：用电脑浏览器扩展 **Get cookies.txt LOCALLY**
-  导出 cookies，在同一个页面导入（也可以在文件管理器里把文件「分享」给本应用）。登录信息加密保存在 App 里
-  （密钥由 Android Keystore 保管），不参与系统的云备份和换机迁移。
-- **显示功能说明**：设置 → 外观。关掉后每个选项下面解释功能的小字不再显示，状态、错误不受影响。
-- **YouTube**：手机上没有 Node.js，借用系统 WebView 的 V8 引擎解 YouTube 的 JS 验证，清晰度和电脑版一致。
-- **网页资源嗅探**：没有专门解析器的网站，把网页地址发过来，App 会读网页源码找出里面的视频直接解析（不开浏览器；
-  要等播放器运行才出现地址的网页手机上找不到，请用电脑版）。
-- HLS 格式会自动转成标准 MP4；选中的清晰度下载失败时，会自动换同一视频的其它格式再试。
-
-## macOS 版（本 fork 新增）
-
-macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 dmg 安装，用法和 Windows 版一样。和 Windows 版不同的地方：
-
-| 项目 | Windows | macOS |
-| --- | --- | --- |
-| 安装 | `setup.exe` 或免安装文件夹 | 安装包 `LinkDownloader-x.x.x-macos-arm64.dmg`，拖进「应用程序」 |
-| 数据目录 | `%APPDATA%\VideoDownloader` | `~/Library/Application Support/VideoDownloader` |
-| 登录信息加密 | Windows DPAPI | 系统钥匙串（Keychain）里的随机密钥 |
-| 关闭窗口 | 缩小到系统托盘 | 缩小到菜单栏图标 |
-| 默认全局快捷键 | `Ctrl+Alt+D` | `⌘⇧L`（另有 `⌘,` `⌘K` `⌘L` `⌘[` `⌘]`） |
-| 网站登录 / 内置浏览器 | 自动找 Edge / Chrome | 需要电脑上装了 Chrome / Edge / Brave / Chromium（或导入 cookies.txt） |
-| 软件更新 | 软件内下载并静默安装 | 跳到下载页下载 dmg 覆盖安装 |
-
-- **安装**：打开 dmg，把「链接解析下载器」拖进「应用程序」即可。程序没有 Apple 开发者证书（只做了本地 ad-hoc 签名），
-  第一次打开时 macOS 会提示「无法验证开发者」：先双击一次让提示出现，再到「系统设置 → 隐私与安全性」最下面点「仍要打开」。
-- **功能**：视频 / 图文 / 网盘 / Telegram / 磁力种子、多连接下载、B站 登录与弹幕版、字幕、网站登录、解析内核在线更新、软件更新都在；
-  网盘引擎（Go）用同一份源码编译，下载能力和 Windows 版一样。
-- **界面**：保留系统红绿灯按钮，标题栏透明、侧边栏铺到窗口顶部；中文用苹方，英文仍用自带的 VDSans / VDSerif；
-  浅色 / 深色跟随系统。
-- **已在本机验证**：解析 YouTube / B站，真实下载并转 MP3，BT 种子下载，Telegram 登录卡片，打包后 App 的自检。
-  网盘下载（需要账号扫码）、Telegram 登录（需要手机号和 API 凭据）、内置浏览器登录（本机没装 Chromium 浏览器）还需要在真机上试。
-- **开发和打包**：需要 Xcode 命令行工具、Python 3.13、Go 1.24+，构建方法、依赖版本和 macOS 打包时的坑都写在 [MACOS.md](MACOS.md)。
+到 [上游 Releases](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest) 下载。本仓库的 `dist` 目录也会放 macOS 的 `.app` 和 `.dmg`。
 
 ## 启动（本地开发）
 
 | 方式 | 说明 |
 | --- | --- |
-| 双击 `启动.bat` | 源码版，用项目里的 `.venv` 运行，可在设置里在线更新解析内核；第一次运行会先编译网盘引擎（需要 [Go](https://go.dev/dl/)） |
-| `dist\链接解析下载器\链接解析下载器.exe` | 打包版（`打包.bat` 生成），整个 `链接解析下载器` 文件夹可以拷到别的电脑直接用 |
-| `dist\installer\LinkDownloader-x.x.x-windows-setup.exe` | 安装包（`打包.bat` 最后一步用 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 生成，配置在 `installer.iss`） |
-| `./scripts/build_macos.sh`（macOS） | 编译网盘引擎、生成图标、PyInstaller 打包成 `dist/LinkDownloader.app`；`./scripts/make_dmg.sh` 生成 dmg。依赖和注意事项见 [MACOS.md](MACOS.md) |
+| `python main.py` | macOS 源码运行（用 `mac_requirements.txt` 建环境），可在设置里在线更新解析内核 |
+| `./scripts/build_macos.sh` | 编译网盘引擎 → 生成图标 → PyInstaller 打包成 `dist/LinkDownloader.app` |
+| `./scripts/make_dmg.sh` | 把 `.app` 做成 `dist/LinkDownloader-<版本>-macos-<架构>.dmg` |
+
+macOS 的开发环境、依赖版本（Python 3.13 + PySide6 6.11）、打包时的坑见 [MACOS.md](MACOS.md)。
 
 ## 使用
 
@@ -130,13 +79,13 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
    - 输入框右下方的「清晰度」可以一键把所有结果设为 最高 / 1080p / 720p / 仅音频 MP3 等，再点顶部的 **全部下载**。
    - 也可以选“仅音频”：保留原始音轨（M4A 等）或转为 MP3。
 3. 侧边栏「下载」页列出全部任务，支持 暂停 / 继续 / 取消 / 重试；暂停或退出后，再次下载同一视频同一清晰度会自动断点续传。
-4. 默认保存到「下载\链接解析下载器」（`%USERPROFILE%\Downloads\链接解析下载器`），输入框左下方的文件夹按钮可以打开或更改，设置会自动保存。
+4. 默认保存到「下载/链接解析下载器」（`~/Downloads/链接解析下载器`），输入框左下方的文件夹按钮可以打开或更改，设置会自动保存。
 5. 不想看每个选项下面的解释文字：设置 → 常规 → 关掉「显示功能说明」。状态（已登录、当前版本、保存位置）、错误和警告不受影响。
 
 ## 网盘分享
 
 支持 **百度网盘、夸克网盘、123云盘、Mega**。网盘部分来自同一作者的 [PanDL 网盘下载器](https://github.com/MoyerZhang-Claude/cloud-drive-link-parsing)，
-它的下载核心（Go 编写，源码在 `pan\`）编译成 `pan-engine.exe` 在后台运行，界面和视频部分是同一套。
+它的下载核心（Go 编写，源码在 `pan/`）编译成 `pan-engine` 在后台运行，界面和视频部分是同一套。
 
 1. 粘贴分享链接，提取码写在链接里（`?pwd=xxxx`）或文字里（「提取码：xxxx」）都能自动识别；没有提取码时卡片里会让你输入。
 2. 卡片里列出分享的文件：勾选文件或整个文件夹（点开文件夹才会读取里面的内容，可以只勾其中几个），点 **下载**。
@@ -147,7 +96,7 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
    网盘下载下来的文件常常会被移走、解压，所以软件不记下载后的网盘文件，而是**记分享链接**：分享一打开就记一条解析记录，
    自动放进侧边栏「网盘分区」里对应的网盘（可以重命名、移到自建的网盘分区），以后点一下就重新解析这个分享。
 4. **登录**：百度网盘、夸克网盘、123云盘需要登录才能下载（Mega 不用）。卡片里点「扫码登录」，或 设置 → 网络与登录 → 网盘账号，
-   用对应的 App 扫码。登录信息用 Windows 自带的加密（DPAPI）保存在 `%APPDATA%\VideoDownloader\pan`，只有当前 Windows 用户能解开。
+   用对应的 App 扫码。登录信息用系统钥匙串里的随机密钥加密保存在数据目录的 `pan/`，只有这台 Mac 的当前用户能解开。
    用过 PanDL 的话，第一次打开会自动把它保存的网盘账号复制过来，不用重新扫码。
 5. 各网盘的特点：
    - **百度网盘**：登录后直接下载分享，不用转存；会员多连接下载能跑满带宽，非会员只用 1 条连接（避免被限速）。偶尔要输入图片验证码，会弹窗。
@@ -194,7 +143,7 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
   多文件的种子是以种子名命名的文件夹，存到下载目录（按平台分文件夹时在 `Download\BT 种子\` 里；手机：下载/链接解析下载器/BT 种子）。
 - **续传**：暂停 / 退出后再继续，会先核对已经下好的部分（「正在核对已经下载的部分」），再接着下没下完的。下完会按 BT 的分块哈希校验，显示「✓ 校验通过」。
 - **不做种**：下完就断开，不会在后台一直上传。速度取决于有多少人在分享这个资源；带网页源（`ws=`）的种子也会从网页源下载。
-- **防火墙**：电脑版第一次下载种子时，Windows 防火墙可能弹窗问是否允许「pan-engine」访问网络——点「允许」（BT 要监听一个端口让别人连进来，
+- **防火墙**：第一次下载种子时，macOS 可能弹窗问是否允许「pan-engine」接入网络——点「允许」（BT 要监听一个端口让别人连进来，
   不允许也能下，只是可能慢一点）。
 - 只用于下载你有权获取的内容（开源软件镜像、公共领域影片等）。
 
@@ -207,7 +156,7 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
 1. **登录**（只需一次）：Telegram 没有可以导入的网页 cookies，公开频道也要用自己的账号登录。卡片上点「登录 Telegram」，或 设置 → 网络与登录 → Telegram 账号：
    - **扫码**（电脑版默认）：手机上的 Telegram → 设置 → 设备 → 连接桌面设备，扫窗口里的二维码；
    - **手机号 + 验证码**（安卓版默认）：验证码发到你已经登录的 Telegram App 里（不是短信）；开了两步验证的再输入密码。
-   登录信息加密保存在本机（电脑版 DPAPI，安卓版 Android Keystore）；在 Telegram 的「设备」列表里能看到这次登录，随时可以退出。
+   登录信息用系统钥匙串加密保存在本机；在 Telegram 的「设备」列表里能看到这次登录，随时可以退出。
    软件只读你打开的频道、下载里面的文件，不会发消息、不会改动账号。
 2. **打开频道**：粘贴频道链接 `https://t.me/频道名`、消息链接 `https://t.me/频道名/123`、私有频道的消息链接 `https://t.me/c/…/123`
    或邀请链接 `https://t.me/+…`（已经加入的才行）。私有频道没有公开链接时，用输入框左边「+」→「我加入的 Telegram 频道和群组」直接选。
@@ -226,7 +175,7 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
      或者在登录窗口的「API 凭据」里填（换凭据后要重新登录）。
 6. **速度**：每个文件最多 8 条连接并行下载。实测电脑上 190 MB 的视频 27 秒（平均 7 MB/s），手机上 3 个 70 多 MB 的视频一共 51 秒；
    非 Premium 账号会被 Telegram 限速（`FLOOD_PREMIUM_WAIT`），软件按它要求的时间自动等待后继续。
-   国内需要代理：用设置里填的代理，没填时跟随 Windows 的系统代理（Clash、v2rayN 的「系统代理」模式），TUN 模式不用设置；
+   国内需要代理：用设置里填的代理，没填时跟随 macOS 的系统代理（Clash 等的「系统代理」模式），TUN 模式不用设置；
    只用 IPv4 连接（和 Telegram 电脑版默认一样，手机上的代理 App 往往不接管 IPv6，走 IPv6 会卡住）。
 
 ## 已验证的平台
@@ -257,7 +206,7 @@ macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 d
 
 说明：
 
-- 登录信息用 Windows 自带的加密（DPAPI）保存在数据目录的 `cookies\`，只有当前 Windows 用户能解开；数据目录里没有明文的登录信息。
+- 登录信息用系统钥匙串加密保存在数据目录的 `cookies/`，只有这台 Mac 的当前用户能解开；数据目录里没有明文的登录信息。
 - 读取、刷新登录信息和网页嗅探时，软件会在后台无界面地启动这个浏览器配置几秒钟（不弹窗口），用完就关；
   这时的调试端口只开在本机（127.0.0.1）、端口随机，软件退出时一并结束。
 - 安卓版在 App 里直接打开网页登录。注意谷歌不允许在 App 里登录谷歌账号（「使用 Google 继续」会被拒绝），
@@ -332,10 +281,10 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
 ## 下载历史 · 完成提醒 · 自动分文件夹
 
 - **下载记录**：历史记录页的「已下载的视频」可搜索、打开文件、重新解析（鼠标移到某一行上会出现操作按钮），侧边栏下方也列出最近下载的视频。解析到下载过的视频时显示绿色「已下载」标记；
-  再点「下载」会询问「打开已有文件 / 重新下载」，「全部下载」会自动跳过已下载过的。记录保存在数据目录（`%APPDATA%\VideoDownloader`）的 `history.db`。
+  再点「下载」会询问「打开已有文件 / 重新下载」，「全部下载」会自动跳过已下载过的。记录保存在数据目录（`~/Library/Application Support/VideoDownloader`）的 `history.db`。
 - **完成提醒**：窗口不在前台时弹系统通知；全部完成时播放提示音；也可以设置全部完成后自动打开下载文件夹。
 - **自动分文件夹**：设置里可选按平台（`Download\B站\`）或按平台 + 作者（`Download\B站\UP主名\`）。
-- **封面写进视频**：默认开启，资源管理器缩略图和播放器里直接显示封面。
+- **封面写进视频**：默认开启，访达缩略图和播放器里直接显示封面。
 
 ## B站大会员画质（扫码登录）
 
@@ -344,7 +293,7 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
    清晰度、弹幕、字幕和网页登录完全一样。也可以选「网页扫码登录」（有效期约 7 天）。
 2. 左下角会显示你的 B站昵称和「年度大会员」，列表里已有的 B站视频会自动重新解析，下拉框里就有 4K 超高清、1080P 高码率等选项。
 3. 没登录时，被锁住的清晰度会在下拉框最后一行标出（带一个锁的图标）。
-4. 登录信息用 Windows 自带的加密（DPAPI）保存在 `%APPDATA%\VideoDownloader\bilibili.bin`（源码版和打包版共用一份，也不会随程序文件夹被拷走；
+4. 登录信息用系统钥匙串加密保存在 `~/Library/Application Support/VideoDownloader/bilibili.bin`（源码版和打包版共用一份，也不会随程序文件夹被拷走；
    从旧版升级时，原来明文的 `bilibili.txt` 会自动加密并删除）。快过期时会自动续期，续不了会提醒重新扫码。
 5. 登录过期时左下角会显示「B站登录已失效」，点一下重新扫码即可。
 
@@ -359,13 +308,13 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
 - **云盘里的位置**：链接解析下载器 / 视频分区 / 平台 / 年-月；链接解析下载器 / 网盘分区 / 网盘名 / 年-月（保留分享里的目录）。
   认不出来源平台的网站放「其他网站」。字幕、封面等同名文件跟着视频一起上传。
 - **上传后保留本地文件**：默认保留；关掉后上传成功的文件移到回收站。
-- **权限**：只申请「本软件创建的文件」（drive.file），软件看不到云盘里的其它内容；登录信息用 Windows DPAPI 加密保存。
+- **权限**：只申请「本软件创建的文件」（drive.file），软件看不到云盘里的其它内容；登录信息用系统钥匙串加密保存。
   密钥和登录信息都在数据目录的 `gdrive\` 里（勿外传）。
 
 ## 后台运行 · 全局快捷键 · 内核更新
 
-- **缩小到托盘**：点窗口的关闭按钮只是缩小到右下角托盘，下载继续；右键托盘图标选「退出」才真正退出（设置里可改回直接退出）。
-- **全局快捷键**（默认 `Ctrl+Alt+D`）：在任何地方复制视频链接后按一下，软件弹出来并开始解析。可在 设置 → 常规 里改。
+- **缩小到菜单栏**：点窗口的关闭按钮只是缩小到菜单栏图标，下载继续；点菜单栏图标选「退出」才真正退出（设置里可改回直接退出）。
+- **全局快捷键**（默认 `⌘⇧L`）：在任何地方复制视频链接后按一下，软件弹出来并开始解析。可在 设置 → 常规 里改。
 - **解析内核自动更新**：网站经常改版，解析内核（yt-dlp）要跟着更新。打包版启动时自动检查，有新版本就在后台下载好
   （放在数据目录的 `core_update.next`），窗口底部提示「重启后生效 · 立即重启」，下次启动时换上；不想自动下载可以在 设置 → 解析内核 里关掉。
   - 解析失败、看起来像是内核过期时会马上检查一次；有新版本的话卡片上出现「更新内核后重试」，更新、重启、重新解析一步完成。
@@ -384,7 +333,7 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
 
 ## 解析自检（开发用）
 
-双击 `测试解析.bat`（或 `.venv\Scripts\python.exe tools\check_links.py 链接文件.txt`）：把 `test.txt` 里的链接逐个解析，
+运行 `.venv/bin/python tools/check_links.py 链接文件.txt`：把 `test.txt` 里的链接逐个解析，
 再真的去请求每个视频默认清晰度的开头 64 KB（不保存），能发现「能解析但下不了」这种网站改版时最常见的坏法。
 链接文件里可以夹杂分享文案和备注，网盘链接会跳过。全部通过退出码为 0。打包发布前跑一遍。
 
@@ -409,31 +358,28 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
   （设置 → 网络与登录 → YouTube → 登录），在打开的浏览器窗口里登录谷歌账号。
 - **YouTube 只有 360p**：YouTube 组件（Deno）没有准备好，到 设置 → 解析内核 看一下状态，点「现在下载」。
 - **B站下载很慢**：B站给的默认地址常是 PCDN 节点，软件会自动测速换成官方节点；日志里能看到「已选用较快的下载节点」。
-- **出错详情**：鼠标悬停在红色错误上可以看到原始信息；左下角头像菜单 →「查看日志」有完整记录，数据目录的 `logs\app.log` 里也有。
-  日志里的签名参数、登录 Cookie 和 Windows 用户名已经打码，可以放心复制出来反馈问题。
+- **出错详情**：鼠标悬停在红色错误上可以看到原始信息；左下角头像菜单 →「查看日志」有完整记录，数据目录的 `logs/app.log` 里也有。
+  日志里的签名参数、登录 Cookie 和用户名已经打码，可以放心复制出来反馈问题。
 
 ## 目录结构
 
 ```
-app\            程序源码（gui.py 界面，core.py 视频解析/下载核心，extractors.py 抖音/快手解析，pan.py / pan_ui.py 网盘部分，
+app/            程序源码（gui.py 界面，core.py 视频解析/下载核心，extractors.py 抖音/快手解析，pan.py / pan_ui.py 网盘部分，
                 browser.py / site_login.py 网站登录用的浏览器，page_sniff.py / sniffer.py 网页资源嗅探，secure_store.py 登录信息加密，
                 core_update.py / runtime_update.py / app_update.py 内核、Deno、软件本身的更新；
-                sysenv.py 是 Windows / macOS 不一样的地方：数据目录、打开文件、提示音、快捷键注册、单实例、子进程清理、证书）
-assets/macos\    macOS 图标生成脚本（make_icns.py → app/icon.icns）
-scripts\         macOS 打包（build_macos.sh、make_dmg.sh）
-mac_requirements.txt  macOS 版的依赖（Python 3.13 + PySide6 6.11，见 MACOS.md）
-android\        安卓版（Kotlin + Compose；Python 核心和电脑版共用 app\ 里的几个模块，构建时同步过去）
-tools\          自检和单元测试（check_links.py 解析自检，test_app_update.py 发布说明解析和安装包校验的测试）
-pan\            网盘下载核心（Go，原 PanDL）：internal\ 各网盘适配与下载引擎，cmd\pan-engine 给界面用的后台进程，docs\ 设计与交接记录
-编译网盘引擎.bat  编译 pan\bin\pan-engine.exe（需要 Go）
-测试解析.bat    解析自检（tools\check_links.py）
-ffmpeg\         合并音视频、转 MP3 用的 ffmpeg（来自 github.com/yt-dlp/FFmpeg-Builds）
+                sysenv.py 集中 Windows / macOS 不一样的地方：数据目录、打开文件、提示音、快捷键、单实例、子进程清理、证书）
+assets/macos/   macOS 图标生成脚本（make_icns.py → app/icon.icns）
+scripts/        macOS 打包（build_macos.sh 编译引擎 + 打包，make_dmg.sh 生成 dmg）
+mac_requirements.txt  macOS 依赖（Python 3.13 + PySide6 6.11，见 MACOS.md）
+build_macos.spec macOS 的 PyInstaller 打包配置
+android/        安卓版（Kotlin + Compose；Python 核心和电脑版共用 app/ 里的几个模块）
+tools/          自检和单元测试（check_links.py 解析自检，test_mac.py macOS 平台自检，test_app_update.py 发布说明解析）
+pan/            网盘下载核心（Go，原 PanDL）：internal/ 各网盘适配与下载引擎，cmd/pan-engine 给界面用的后台进程
+ffmpeg/         合并音视频、转 MP3 用的 ffmpeg / ffprobe（静态链接的 macOS 版）
 main.py         程序入口
-build.spec      PyInstaller 打包配置（Windows）；build_macos.spec 是 macOS 的
-installer.iss   安装包配置（Inno Setup 6）；installer\ChineseSimplified.isl 是安装界面的简体中文（Inno Setup 社区翻译）
 ```
 
-用户数据都在 `%APPDATA%\VideoDownloader`（设置 → 关于 →「数据文件夹」可以直接打开）：
+用户数据都在 `~/Library/Application Support/VideoDownloader`（设置 → 关于 →「数据文件夹」可以直接打开）：
 
 ```
 config.json     设置
@@ -452,19 +398,17 @@ gdrive\         谷歌云盘的密钥、登录信息（加密）、上传队列
 pan\            网盘账号（加密）、网盘下载任务和设置
 ```
 
-登录信息（B站、网站 Cookie、网盘账号、谷歌云盘令牌）都用 Windows DPAPI 加密，只有当前 Windows 用户在这台电脑上能解开；
+登录信息（B站、网站 Cookie、网盘账号、谷歌云盘令牌）都用系统钥匙串加密，只有这台 Mac 的当前用户能解开；
 把数据文件夹拷到别的电脑，设置和历史记录还在，登录需要重新做一次。
 
-默认下载目录是「下载\链接解析下载器」，可以在输入框下方或设置里改。
+默认下载目录是「下载/链接解析下载器」，可以在输入框下方或设置里改。
 
 ## 发布流程（开发用）
 
-1. 改版本号：`app\__init__.py` 的 `APP_VERSION`、`android\app\build.gradle.kts` 的 `versionName` / `versionCode`
-   （安装包的版本号由 `打包.bat` 传给 `installer.iss`）。
-2. 跑 `测试解析.bat`、`.venv\Scripts\python.exe tools\test_app_update.py` 和 `.venv\Scripts\python.exe tools\test_core_offline.py`，再 `打包.bat` 生成电脑版的安装包和免安装版 zip（都在 `dist\installer`；程序文件夹里发现设置、登录、历史这类个人数据时不生成 zip），安卓用 `gradlew assembleRelease`。
-   安卓构建要一个 Python 3.13 来装依赖：在 `android\local.properties` 里写 `chaquopy.buildPython=Python 的路径`（或者设环境变量 `CHAQUOPY_BUILD_PYTHON`；都不写时 Chaquopy 自己找 `py -3.13`），不用改 Gradle 脚本。
+1. 改版本号：`app/__init__.py` 的 `APP_VERSION`（macOS 安装包版本号由它决定；安卓端另改 `android/app/build.gradle.kts`）。
+2. 跑 `.venv/bin/python tools/test_app_update.py`、`.venv/bin/python tools/test_core_offline.py`、`.venv/bin/python tools/test_mac.py`，再 `./scripts/build_macos.sh` 和 `./scripts/make_dmg.sh` 生成 `dist/LinkDownloader-<版本>-macos-<架构>.dmg`。
    离线测试和网盘引擎的 `go test` 在 GitHub 上每次推送、每个 Pull Request 都会自动跑（仓库的 Actions 页面看结果）。
-3. 在 GitHub 新建 Release，上传 `LinkDownloader-x.y.z-windows-setup.exe`、`LinkDownloader-x.y.z-windows.zip`、`LinkDownloader-x.y.z-android.apk`
+3. 在 GitHub 新建 Release，上传 `LinkDownloader-x.y.z-macos-arm64.dmg`（以及 Intel 的 `-macos-x64.dmg`）
    （文件名里的版本号就是软件判断有没有新版的依据；电脑版和安卓版可以不同时更新）。
    安装包的 sha256 由 GitHub 自动算出（API 里的 `digest`），软件内更新靠它校验，不需要另外上传校验文件。
 4. **发布说明的格式约定**（软件里的更新窗口按这个格式分组显示；格式不符时退回显示成普通列表）：
