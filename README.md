@@ -34,6 +34,8 @@
 - **访达整合**：下载完右键直接「在访达中显示」「打开」
 - **网盘引擎原样可用**：Go 引擎用同一份源码编译，百度 / 夸克 / 123 / Mega、BT 种子的下载能力和 Windows 版一致
 
+想从脚本或 agent 调用？见 [CLI-ANYTHING.md](CLI-ANYTHING.md)，提供复用本项目解析和下载核心的 `cli-anything-link-downloader`。
+
 | | |
 | --- | --- |
 | ![深色首页](docs/macos-preview.png) | ![下载完成](docs/macos-download.png) |

@@ -1,0 +1,2 @@
+[console_scripts]
+cli-anything-link-downloader = cli_anything.link_downloader.cli:main
