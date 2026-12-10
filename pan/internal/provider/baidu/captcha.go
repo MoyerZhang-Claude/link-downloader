@@ -62,6 +62,9 @@ func verifyPassword(ctx context.Context, c *http.Client, do jsonRequest, surl, p
 }
 
 func requestCaptcha(ctx context.Context, c *http.Client, do jsonRequest, product, referer string, attempt int) (string, string, error) {
+	if err := engine.RequireCaptchaHandler(ctx); err != nil {
+		return "", "", err
+	}
 	var v struct {
 		Errno int    `json:"errno"`
 		Token string `json:"vcode_str"`

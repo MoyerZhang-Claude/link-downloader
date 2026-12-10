@@ -98,8 +98,9 @@ function renderVideo(video, job, index) {
     select.append(node);
   }
   row.append(select, action('下载', async () => {
-    await request('/api/download-video', {job: job.id, video: index, quality: Number(select.value)});
-    notify('已加入下载队列');
+    const result = await request('/api/download-video', {job: job.id, video: index, quality: Number(select.value)});
+    if (result.existing === 'paused') notify('任务已暂停，可在下载列表中继续');
+    else notify(result.existing ? '任务已在下载列表中' : '已加入下载队列');
     selectTab('tasks', true);
     await refresh();
   }, true));

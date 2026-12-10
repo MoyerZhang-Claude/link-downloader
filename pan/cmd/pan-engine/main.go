@@ -42,6 +42,7 @@ func main() {
 	dataDir := flag.String("data", "", "保存任务、账号和设置的目录")
 	downloadDir := flag.String("download", "", "默认下载目录")
 	appVersion := flag.String("app-version", "", "软件版本（Telegram 的「设备」列表里显示）")
+	nonInteractive := flag.Bool("non-interactive", false, "遇到验证码时返回错误，不等待人工输入")
 	flag.Parse()
 	log.SetOutput(os.Stderr)
 	log.SetFlags(log.Ltime)
@@ -73,7 +74,7 @@ func main() {
 	}
 	bridge := newBridge(out)
 	c, err := core.New(core.Options{
-		Interactive: true,
+		Interactive: !*nonInteractive,
 		DataDir:     *dataDir,
 		Defaults:    config.Defaults(*downloadDir),
 		Events:      bridge,

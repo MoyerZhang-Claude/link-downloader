@@ -17,13 +17,16 @@ class PanError(RuntimeError):
 class PanEngine:
     def __init__(self, binary, data_dir, download_dir, version):
         self.command = [str(binary), '-data', str(data_dir), '-download', str(download_dir),
-                        '-app-version', version]
+                        '-app-version', version, '-non-interactive']
         self.process = None
         self.lock = threading.RLock()
+        self.closed = False
         self.sequence = itertools.count(1)
         self.pending = {}
 
     def start(self):
+        if self.closed:
+            raise PanError('网盘引擎已关闭')
         if self.process and self.process.poll() is None:
             return self.process
         try:
@@ -77,10 +80,11 @@ class PanEngine:
         except TimeoutError as exc:
             with self.lock:
                 self.pending.pop(key, None)
-                try:
-                    self.send(process, 0, 'cancel', {'request': request_id})
-                except OSError:
-                    pass
+                if not self.closed:
+                    try:
+                        self.send(process, 0, 'cancel', {'request': request_id})
+                    except OSError:
+                        pass
             raise PanError('网盘请求超时') from exc
 
     @staticmethod
@@ -90,13 +94,17 @@ class PanEngine:
 
     def close(self):
         with self.lock:
-            process = self.process
-            if process is None or process.poll() is not None:
+            if self.closed:
                 return
-            try:
-                self.send(process, 0, 'shutdown', {})
-            except OSError:
-                pass
+            self.closed = True
+            process = self.process
+            if process is None:
+                return
+            if process.poll() is None:
+                try:
+                    self.send(process, 0, 'shutdown', {})
+                except OSError:
+                    pass
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:

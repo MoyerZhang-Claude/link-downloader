@@ -6,13 +6,75 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from app import core, task_store
+from web.server import Downloads
+
+
+class DownloadTest(unittest.TestCase):
+    def test_paused_video_is_reused(self):
+        option = SimpleNamespace(format='mp4', tag='720p', size=1024)
+        video = core.ParsedVideo('https://example.invalid/video.mp4', {}, 'Test video', 'Web', 1, '', [option])
+        task = core.DownloadTask(video, option, 'unused')
+        task.status = core.PAUSED
+        downloads = Downloads.__new__(Downloads)
+        downloads.lock = threading.RLock()
+        downloads.core, downloads.store = core, task_store
+        downloads.manager = Mock(tasks=[task])
+        downloads.jobs = {'1': {'view': {'kind': 'video', 'state': 'ready'}, 'videos': [video]}}
+        body = {'job': '1', 'video': 0, 'quality': 0}
+        self.assertEqual(downloads.download_video(body), {'task': f'video:{task.id}', 'existing': core.PAUSED})
+        downloads.manager.add.assert_not_called()
+
+    def test_shutdown_waits_for_final_callback_and_leaves_queue_paused(self):
+        started, saving, release, closed = (threading.Event() for _ in range(4))
+        option = SimpleNamespace(format='mp4', tag='720p', size=1024)
+        video = core.ParsedVideo('https://example.invalid/video.mp4', {}, 'Test video', 'Web', 1, '', [option])
+        running = core.DownloadTask(video, option, 'unused')
+        queued = core.DownloadTask(video, option, 'unused')
+
+        def on_update(task):
+            if task is running and task.status == core.PAUSED:
+                saving.set()
+                release.wait(5)
+
+        manager = core.DownloadManager(lambda: SimpleNamespace(max_concurrent=1), on_update, Mock())
+
+        def download(task):
+            started.set()
+            if manager._wait(task, 3):
+                task.status = core.PAUSED
+
+        def shutdown():
+            manager.shutdown()
+            closed.set()
+
+        manager._download = Mock(side_effect=download)
+        manager.add(running)
+        self.assertTrue(started.wait(3))
+        manager.add(queued)
+        closer = threading.Thread(target=shutdown, daemon=True)
+        closer.start()
+        try:
+            self.assertTrue(saving.wait(5))
+            self.assertFalse(closed.is_set())
+        finally:
+            release.set()
+            closer.join(5)
+        self.assertTrue(closed.is_set())
+        self.assertEqual(queued.status, core.PAUSED)
+        manager._download.assert_called_once_with(running)
 
 
 class WebTest(unittest.TestCase):
@@ -102,6 +164,18 @@ class WebTest(unittest.TestCase):
         self.request('/api/parse', 403, data={'text': 'not a link'})
         self.request('/api/parse', 403, data={'text': 'not a link'}, headers={**headers, 'Origin': 'https://other.invalid'})
         self.request('/api/parse', 400, data={'text': 'not a link'}, headers=headers)
+
+    def test_mixed_links_keep_video_without_pan_engine(self):
+        headers = {'Origin': self.origin, 'X-Link-Downloader': '1', 'Content-Type': 'application/json'}
+        share = 'pan.baidu.com/s/1Example'
+        magnet = 'magnet:?xt=urn:btih:' + 'a' * 40 + '&tr=https://tracker.example.invalid/announce'
+        video = self.origin + '/example.mp4'
+        response = self.request('/api/parse', data={'text': f'{share}，{magnet}，{video}'}, headers=headers)
+        ids = set(json.loads(response)['ids'])
+        jobs = [job for job in json.loads(self.request('/api/overview'))['jobs'] if job['id'] in ids]
+        self.assertEqual({job['url'] for job in jobs if job['kind'] == 'video'}, {video})
+        self.assertEqual({job['url'] for job in jobs if job['kind'] == 'share' and job['state'] == 'error'},
+                         {share, magnet})
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux XDG paths')
     def test_linux_state_directory(self):

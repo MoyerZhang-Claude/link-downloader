@@ -22,10 +22,12 @@ from .pan import PanEngine, PanError
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).with_name('static')
 MAX_LINKS = 20
+BARE_PAN_HOSTS = r'(?:pan|yun)\.baidu\.com|pan\.quark\.cn|mega\.(?:nz|co\.nz|io)'
+LINK_TEXT = re.compile(
+    rf'''(?:https?://|magnet:\?|\b(?:{BARE_PAN_HOSTS})/)[^\s"'<>，。；！？、（）【】《》「」]+''', re.I)
 PAN_LINK = re.compile(
-    r'magnet:\?|(?:https?://)?\b(?:(?:pan|yun)\.baidu\.com/|pan\.quark\.cn/|'
-    r'mega\.(?:nz|co\.nz|io)/)|https?://(?:[\w-]+\.)*'
-    r'(?:123pan\.(?:com|cn)|123(?:684|865|912|592)\.com)/|https?://[^?#\s]+\.torrent\b', re.I)
+    rf'magnet:\?|(?:https?://)?(?:{BARE_PAN_HOSTS})/|https?://(?:[\w-]+\.)*'
+    r'(?:123pan\.(?:com|cn)|123(?:684|865|912|592)\.com)/|https?://[^?#]+\.torrent(?:[?#]|$)', re.I)
 CONTENT = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -63,6 +65,8 @@ def data_lock(path):
 
 
 class LoopbackServer(ThreadingHTTPServer):
+    daemon_threads = False  # Join request handlers before releasing the data lock.
+
     def server_bind(self):
         if os.name == 'nt':
             # SO_REUSEADDR on Windows lets another listener take over the same port.
@@ -161,15 +165,26 @@ class Downloads:
         if len(text) > 25000:
             raise InputError('分享文字过长，请分批解析')
         shares, unknown = [], []
-        urls = self.core.extract_urls(re.sub(r'magnet:\?\S+', '', text, flags=re.I))
-        if PAN_LINK.search(text):
-            if not self.pan_version:
-                raise InputError(self.pan_error or '网盘引擎尚未启动')
-            detected = self.pan.call('detect', text=text, timeout=3)
-            shares = [link for link in detected['shares']
-                      if (link['provider'], (link.get('extra') or {}).get('kind')) != ('torrent', 'file')]
-            unknown = detected['unknown']
-            urls = detected['direct']
+        candidates = [match.group().rstrip('.,;:!?)]}>') for match in LINK_TEXT.finditer(text)]
+        pan_urls = list(dict.fromkeys(url for url in candidates if PAN_LINK.match(url)))
+        urls = self.core.extract_urls(LINK_TEXT.sub(
+            lambda match: ' ' if match.group().lower().startswith('magnet:?') else match.group(), text))
+        share_error = '无法识别这个网盘分享地址'
+        if pan_urls:
+            try:
+                if not self.pan_version:
+                    raise PanError(self.pan_error or '网盘引擎尚未启动')
+                detected = self.pan.call('detect', text=text, timeout=3)
+            except PanError as exc:
+                urls = [url for url in urls if not PAN_LINK.match(url)]
+                if not urls:
+                    raise InputError(str(exc)) from exc
+                unknown, share_error = pan_urls, str(exc)
+            else:
+                shares = [link for link in detected['shares']
+                          if (link['provider'], (link.get('extra') or {}).get('kind')) != ('torrent', 'file')]
+                unknown = detected['unknown']
+                urls = detected['direct']
         if not (urls or shares or unknown):
             raise InputError('没有找到可识别的链接')
         if len(urls) + len(shares) + len(unknown) > MAX_LINKS:
@@ -189,7 +204,7 @@ class Downloads:
             for url in unknown:
                 job_id = self.new_job('share', url)
                 ids.append(job_id)
-                self.update(job_id, state='error', error='无法识别这个网盘分享地址')
+                self.update(job_id, state='error', error=share_error)
             return {'ids': ids}
 
     def new_job(self, kind, url, **data):
@@ -229,6 +244,8 @@ class Downloads:
             self.update(job_id, error=message)
 
         def on_done(future):
+            if future.cancelled():
+                return
             with self.lock:
                 result = self.jobs[job_id]['view']
                 if future.exception():
@@ -254,8 +271,11 @@ class Downloads:
             else:
                 with self.lock:
                     self.jobs[job_id].update(session=result['sessionId'], entries={'': result['entries'] or []})
+                    note = result['downloadNote']
+                    if note and link['provider'] in ('baidu', 'quark', 'pan123'):
+                        note = '此分享需要网盘账号，请在桌面版登录后打开此分享并下载。'
                     self.update(job_id, state='ready', title=result['title'], platform=result['providerName'],
-                                dirs=[], entries=result['entries'] or [], note=result['downloadNote'], error='')
+                                dirs=[], entries=result['entries'] or [], note=note, error='')
         except PanError as exc:
             self.update(job_id, state='error', error=str(exc))
 
@@ -328,11 +348,11 @@ class Downloads:
             if type(quality) is not int or not 0 <= quality < len(video.options):
                 raise InputError('请选择要下载的格式')
             option = video.options[quality]
-            duplicate = next((task for task in self.manager.tasks if task.active
+            duplicate = next((task for task in self.manager.tasks if task.status in self.store.UNFINISHED
                               and task.video.url == video.url and task.video.title == video.title
                               and task.option.format == option.format and task.option.tag == option.tag), None)
             if duplicate:
-                return {'task': f'video:{duplicate.id}'}
+                return {'task': f'video:{duplicate.id}', 'existing': duplicate.status}
             task = self.core.DownloadTask(video, option, self.settings.download_dir)
             self.manager.add(task)
             return {'task': f'video:{task.id}'}
@@ -372,13 +392,19 @@ class Downloads:
         return {}
 
     def close(self):
-        with self.lock:
+        # HTTP handlers have already finished. A closed bridge also wakes pending share calls.
+        try:
+            self.pan.close()
+        finally:
+            self.workers.shutdown(cancel_futures=True)
+            self.manager.shutdown()
+            self.parser.pool.shutdown(cancel_futures=True)
             self.store.save(list(self.manager.tasks))
-        self.pan.close()
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'LinkDownloader'
+    timeout = 5  # Bound idle sockets while the server waits for request handlers to exit.
     post_routes = {
         '/api/parse': 'submit',
         '/api/share-password': 'share_password',
@@ -476,20 +502,19 @@ def main():
         except (BlockingIOError, PermissionError) as exc:
             parser.exit(1, f'无法锁定 Web UI 数据（可能已被另一个实例使用）：{exc}\n')
         try:
-            server = stack.enter_context(LoopbackServer(('127.0.0.1', args.port), Handler))
+            server = LoopbackServer(('127.0.0.1', args.port), Handler)
         except OSError as exc:
             parser.exit(1, f'无法监听本机端口 {args.port}：{exc}\n')
-        server.downloads = Downloads(download_dir, args.pan_engine.expanduser().resolve())
-        log.info('Web UI listening on http://127.0.0.1:%s', server.server_port)
-        shutdown_event = threading.Event()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, lambda *_: shutdown_event.set())
-        server.timeout = 0.5
-        try:
+        with server:
+            server.downloads = Downloads(download_dir, args.pan_engine.expanduser().resolve())
+            stack.callback(server.downloads.close)
+            shutdown_event = threading.Event()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, lambda *_: shutdown_event.set())
+            server.timeout = 0.5
+            log.info('Web UI listening on http://127.0.0.1:%s', server.server_port)
             while not shutdown_event.is_set():
                 server.handle_request()
-        finally:
-            server.downloads.close()
 
 
 if __name__ == '__main__':

@@ -1223,8 +1223,9 @@ class DownloadManager:
         self.on_update = on_update      # 回调(task)，在下载线程中调用
         self.log = log
         self.tasks = []
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
         self._running = 0
+        self._closing = False
 
     # 队列控制 ----------------------------------------------------------
     def add(self, task):
@@ -1271,10 +1272,23 @@ class DownloadManager:
                 return True
         return False
 
+    def shutdown(self):
+        """Stop scheduling, preserve incomplete downloads and wait for worker callbacks."""
+        with self._lock:
+            self._closing = True
+            for task in self.tasks:
+                if task.status == QUEUED:
+                    task.status = PAUSED
+                elif task.status == RUNNING and not task._stop:
+                    task._stop = 'pause'
+            self._lock.wait_for(lambda: self._running == 0)
+
     def _schedule(self):
         limit = self.get_settings().max_concurrent
         started = []
         with self._lock:
+            if self._closing:
+                return
             while self._running < limit:
                 task = next((t for t in self.tasks if t.status == QUEUED), None)
                 if not task:
@@ -1283,16 +1297,19 @@ class DownloadManager:
                 self._running += 1
                 started.append(task)
         for task in started:
-            self.on_update(task)
             threading.Thread(target=self._worker, args=(task,), daemon=True, name=f'dl-{task.id}').start()
 
     def _worker(self, task):
         try:
-            self._download(task)
+            try:
+                self.on_update(task)
+                self._download(task)
+            finally:
+                self.on_update(task)
         finally:
             with self._lock:
                 self._running -= 1
-            self.on_update(task)
+                self._lock.notify_all()
             self._schedule()
 
     # 实际下载 ----------------------------------------------------------

@@ -148,8 +148,8 @@ func TestCaptchaCancelAndAttemptLimit(t *testing.T) {
 			if mode == "limit" && (count.Load() != 3 || !engine.IsPermanent(err)) {
 				t.Fatalf("必须最多三次人工输入且不自动重试：%d %v", count.Load(), err)
 			}
-			if mode == "no-ui" && !engine.IsPermanent(err) {
-				t.Fatal("CLI 应立即报错")
+			if mode == "no-ui" && (count.Load() != 0 || !engine.IsPermanent(err) || !strings.Contains(err.Error(), "桌面版本")) {
+				t.Fatalf("非交互模式应直接提示使用桌面版，不请求验证码图片：%d %v", count.Load(), err)
 			}
 		})
 	}
