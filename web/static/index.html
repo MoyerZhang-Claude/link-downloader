@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>链接解析下载器</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="identity"><span class="brand-icon" aria-hidden="true"></span><strong>链接解析下载器</strong></div>
+      <div class="top-actions">
+        <span id="service" class="service" role="status">连接中</span>
+        <button id="folder" type="button" class="secondary">打开下载目录</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="composer" aria-labelledby="heading">
+      <h1 id="heading">解析链接</h1>
+      <p class="hint">支持视频、图文、网盘分享和磁力链接。可一次粘贴多条链接或分享文案。</p>
+      <form id="parse-form">
+        <label class="visually-hidden" for="source">分享链接或文字</label>
+        <textarea id="source" name="source" maxlength="25000" rows="4" placeholder="在这里粘贴链接或分享文案" spellcheck="false" required></textarea>
+        <div class="form-actions">
+          <button id="paste" type="button" class="secondary">从剪贴板粘贴</button>
+          <button id="parse" type="submit" class="primary">开始解析</button>
+        </div>
+      </form>
+    </section>
+    <section class="workspace" aria-label="解析与下载">
+      <div class="tabs" role="tablist" aria-label="工作区">
+        <button id="tab-results" type="button" role="tab" aria-controls="results" aria-selected="true">解析结果 <span id="result-count" class="count"></span></button>
+        <button id="tab-tasks" type="button" role="tab" aria-controls="tasks" aria-selected="false" tabindex="-1">下载队列 <span id="task-count" class="count"></span></button>
+        <button id="tab-history" type="button" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">下载历史</button>
+      </div>
+      <div id="results" class="panel" role="tabpanel" aria-labelledby="tab-results" tabindex="0"><p class="empty">解析结果会显示在这里。</p></div>
+      <div id="tasks" class="panel" role="tabpanel" aria-labelledby="tab-tasks" tabindex="0" hidden></div>
+      <div id="history" class="panel" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <footer><span id="directory"></span><span id="pan-status"></span></footer>
+  </main>
+</body>
+</html>

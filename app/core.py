@@ -877,7 +877,7 @@ class Parser:
         """on_status(url, 文字)：解析前要等一会儿的准备工作（如第一次解析 YouTube 时下载组件）显示在卡片上。
         extra：网页嗅探到的资源地址，解析 / 下载时要带上浏览器里那个页面的东西：
                {'headers': 请求头, 'cookies': [Cookie], 'title': 页面标题, 'page': 页面地址, 'id': 稳定的 ID}"""
-        self.pool.submit(self._run, url, on_result, on_error, on_expand, probe, on_status, extra)
+        return self.pool.submit(self._run, url, on_result, on_error, on_expand, probe, on_status, extra)
 
     def _run(self, url, on_result, on_error, on_expand, probe=True, on_status=None, extra=None):
         settings = self.get_settings()
@@ -1639,7 +1639,7 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not os.path.isfile(ff):
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60

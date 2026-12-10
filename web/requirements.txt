@@ -1,0 +1,4 @@
+-c ../requirements.txt
+yt-dlp[default,curl-cffi]
+yt-dlp-ejs
+curl-cffi

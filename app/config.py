@@ -219,6 +219,9 @@ class Settings:
 
 
 def ffmpeg_dir():
+    if os.name != 'nt':
+        executable = shutil.which('ffmpeg')
+        return os.path.dirname(os.path.abspath(executable)) if executable else None
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
         if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
             return d
