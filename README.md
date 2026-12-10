@@ -35,7 +35,7 @@
 
 程序没有代码签名，Windows 若提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
 
-macOS 用户也可以从源码启动本机 Web UI，详见[运行说明](web/README.md)。
+Windows、macOS 和 Linux 都可以从源码启动独立的本机 Web UI，无需打开桌面客户端。详见[启动和本机 API 说明](web/README.md)。
 
 ## ❤️ 支持开发者
 

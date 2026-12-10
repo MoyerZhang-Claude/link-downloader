@@ -1,15 +1,17 @@
 """Loopback Web UI for the upstream video and PanDL download cores."""
 
 import argparse
-import fcntl
 import json
 import logging
 import os
 import re
 import signal
+import socket
 import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
@@ -30,6 +32,43 @@ CONTENT = {
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
 }
 log = logging.getLogger('link-downloader')
+
+
+def default_data_dir():
+    if os.name == 'nt':
+        local = os.environ.get('LOCALAPPDATA')
+        return (Path(local) if local else Path.home() / 'AppData' / 'Local') / 'LinkDownloaderWeb'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support' / 'LinkDownloaderWeb'
+    xdg_state = Path(os.environ.get('XDG_STATE_HOME', ''))
+    state = xdg_state if xdg_state.is_absolute() else Path.home() / '.local' / 'state'
+    return state / 'link-downloader'
+
+
+@contextmanager
+def data_lock(path):
+    with path.open('ab') as lock:
+        if os.name == 'nt':
+            import msvcrt
+
+            # Lock the first byte even when the lock file is empty. Closing the handle
+            # releases the lock, including after an unclean exit or across sessions.
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        if os.name == 'nt':
+            # SO_REUSEADDR on Windows lets another listener take over the same port.
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class InputError(ValueError):
@@ -319,7 +358,17 @@ class Downloads:
 
     def open_folder(self, _body):
         self.folder.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['/usr/bin/open', str(self.folder)], check=True, timeout=5)
+        if os.name == 'nt':
+            os.startfile(self.folder)
+        elif sys.platform == 'darwin':
+            subprocess.run(['/usr/bin/open', str(self.folder)], check=True, timeout=5)
+        else:
+            if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+                raise InputError('服务器没有图形桌面，请直接使用页面显示的下载目录')
+            try:
+                subprocess.run(['xdg-open', str(self.folder)], check=True, timeout=5)
+            except FileNotFoundError as exc:
+                raise InputError('系统未安装 xdg-open，请直接使用页面显示的下载目录') from exc
         return {}
 
     def close(self):
@@ -406,24 +455,31 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8787)
-    parser.add_argument('--data-dir', type=Path,
-                        default=Path.home() / 'Library' / 'Application Support' / 'LinkDownloaderWeb')
+    parser.add_argument('--data-dir', type=Path, default=default_data_dir())
     parser.add_argument('--download-dir', type=Path, default=Path.home() / 'Downloads' / '链接解析下载器')
-    parser.add_argument('--pan-engine', type=Path, default=ROOT / 'build' / 'pan-engine')
+    engine = 'pan-engine.exe' if os.name == 'nt' else 'pan-engine'
+    parser.add_argument('--pan-engine', type=Path, default=ROOT / 'build' / engine)
+    parser.add_argument('--log-file', type=Path, help='append logs to this file instead of stderr')
     args = parser.parse_args()
     os.umask(0o077)
-    os.environ['APPDATA'] = str(args.data_dir.expanduser().resolve())
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-    data_dir = Path(os.environ['APPDATA'])
+    data_dir = args.data_dir.expanduser().resolve()
+    # Point only the application at this data, not APPDATA for the entire process.
+    os.environ['LINK_DOWNLOADER_DATA_ROOT'] = str(data_dir / 'VideoDownloader')
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s',
+                        filename=args.log_file, encoding='utf-8')
     data_dir.mkdir(parents=True, exist_ok=True)
     download_dir = args.download_dir.expanduser().resolve()
     download_dir.mkdir(parents=True, exist_ok=True)
-    with (data_dir / '.web.lock').open('a') as lock, ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
+    with ExitStack() as stack:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            parser.exit(1, '这份 Web UI 数据已被另一个实例使用\n')
-        server.downloads = Downloads(download_dir, args.pan_engine)
+            stack.enter_context(data_lock(data_dir / '.web.lock'))
+        except (BlockingIOError, PermissionError) as exc:
+            parser.exit(1, f'无法锁定 Web UI 数据（可能已被另一个实例使用）：{exc}\n')
+        try:
+            server = stack.enter_context(LoopbackServer(('127.0.0.1', args.port), Handler))
+        except OSError as exc:
+            parser.exit(1, f'无法监听本机端口 {args.port}：{exc}\n')
+        server.downloads = Downloads(download_dir, args.pan_engine.expanduser().resolve())
         log.info('Web UI listening on http://127.0.0.1:%s', server.server_port)
         shutdown_event = threading.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):

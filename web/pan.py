@@ -28,7 +28,8 @@ class PanEngine:
             return self.process
         try:
             process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       text=True, encoding='utf-8', bufsize=1)
+                                       text=True, encoding='utf-8', bufsize=1,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError as exc:
             raise PanError('网盘引擎尚未启动') from exc
         self.process = process

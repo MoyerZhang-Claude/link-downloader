@@ -13,9 +13,9 @@ import threading
 import time
 
 from . import secure_store
-from .config import ROOT
+from .config import DATA as DATA_DIR
+from .config import ISOLATED_DATA_ROOT, ROOT
 
-DATA_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
 COOKIE_PATH = os.path.join(DATA_DIR, 'bilibili.bin')
 META_PATH = os.path.join(DATA_DIR, 'bilibili_meta.bin')
 # 2.5 之前的明文文件（更早的版本还放在程序目录的 cookies 文件夹里）
@@ -45,7 +45,7 @@ _migrated = False
 def _migrate_old():
     """旧版本的明文登录信息：加密保存后删掉原文件（只在还没有加密文件时导入，之后见到明文就直接删）。"""
     global _migrated
-    if _migrated:
+    if _migrated or ISOLATED_DATA_ROOT:
         return
     _migrated = True
     for old in _OLD_PATHS:

@@ -26,11 +26,13 @@ jobs:
       - name: 安装测试依赖
         run: python -m pip install requests
       - name: 语法检查（电脑版和手机版的 Python 代码）
-        run: python -m compileall -q app android/app/src/main/python tools
+        run: python -m compileall -q app android/app/src/main/python tools web
       - name: 软件更新测试
         run: python tools/test_app_update.py
       - name: 核心离线回归测试
         run: python tools/test_core_offline.py
+      - name: Web UI 离线测试
+        run: python tools/test_web_offline.py
 
   go:
     name: 网盘引擎（Go）
