@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import urllib.request
 
 from . import APP_VERSION
@@ -32,9 +33,16 @@ _API = f'https://api.github.com/repos/{REPO}/releases/latest'
 
 _ASSET = {
     'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-windows(?:-setup\.exe|\.zip)$'),
+    'macos': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-macos-[\w.]+\.(?:dmg|zip)$'),
     'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
 }
-_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
+_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'macos': ('macOS',),
+                  'android': ('安卓版', 'Android', '手机版')}
+
+
+def current():
+    """这台电脑是哪一端的电脑版：'macos'（macOS）/ 'windows'（Windows）。"""
+    return 'macos' if sys.platform == 'darwin' else 'windows'
 GROUPS = ('新功能', '改进', '修复')
 
 
@@ -97,6 +105,20 @@ def parse_notes(body, platform):
     return [{'title': '', 'items': plain}] if plain else []
 
 
+def desktop_available(data, mac_current=APP_VERSION):
+    """macOS 端有没有比现在新的「电脑版」发布：以 windows 的版本号为准（2.7 起 macOS 和 Windows 同时发布）。
+    用来决定 macOS 上的「新版本」提示：还没有为 macOS 发布的版本不提示。"""
+    best = None
+    for p in ('windows', 'macos'):
+        try:
+            rel = parse_release(data, p, current='0')
+        except Exception:  # noqa: BLE001
+            rel = None
+        if rel and (best is None or _norm(rel['version']) > _norm(best)):
+            best = rel['version']
+    return best if best and _norm(best) > _norm(mac_current) else None
+
+
 def parse_release(data, platform, current=APP_VERSION):
     """从 GitHub API 返回的发布信息里找这个平台比 current 新的版本。没有新版返回 None。
     返回 {'version', 'page', 'download', 'notes', 'sections', 'published', 'size', 'digest', 'name'}：
@@ -110,7 +132,7 @@ def parse_release(data, platform, current=APP_VERSION):
             continue
         v = m.group(1)
         # 同一版本有安装包和压缩包时，优先给安装包
-        if best is None or _norm(v) > _norm(best) or (v == best and a['name'].endswith('-setup.exe')):
+        if best is None or _norm(v) > _norm(best) or (v == best and a['name'].endswith(('-setup.exe', '.dmg'))):
             best, asset = v, a
     if not best or _norm(best) <= _norm(current):
         return None

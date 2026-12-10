@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 
 
 from . import bilibili, collection, core_update, danmaku, runtime_update, secure_store
-from .config import DATA, FILENAME_TEMPLATES, ROOT, ffmpeg_dir
+from .config import DATA, FILENAME_TEMPLATES, ROOT, ffmpeg_dir, ffmpeg_tool
+from . import sysenv
 
 # yt-dlp 首次导入较慢（冷启动可达数秒），延迟到第一次使用或后台预加载时再导入，让窗口先显示出来
 _yt = None
@@ -119,10 +120,18 @@ def needs_login(raw):
     return bool(raw) and bool(_LOGIN_RE.search(raw))
 
 
+def _builtin_browser():
+    """内置浏览器（用电脑上已有的 Edge / Chrome 登录网站）只在这两个系统上可用。Windows / macOS 都有。"""
+    if os.name == 'nt' or sysenv.IS_MAC:
+        from . import browser
+        return browser.available()
+    return False
+
+
 def site_cookies_fresh(url, log=None, force=False):
     """解析 / 下载之前：这个网站是用内置浏览器登录的话，Cookie 有一阵没读了就从浏览器再读一次（见 site_login.py）。
-    返回是否重新读了。只有 Windows 电脑版有内置浏览器。"""
-    if os.name != 'nt':
+    返回是否重新读了。"""
+    if not _builtin_browser():
         return False
     try:
         from . import site_login
@@ -134,7 +143,7 @@ def site_cookies_fresh(url, log=None, force=False):
 
 
 def site_logged_in(url):
-    if os.name != 'nt':
+    if not _builtin_browser():
         return False
     try:
         from . import site_login
@@ -224,7 +233,7 @@ def _find_js_runtimes(verify=True):
     for name in ('deno', 'node', 'bun'):
         if name in runtimes:
             continue
-        bundled = os.path.join(ROOT, 'runtime', f'{name}.exe')
+        bundled = os.path.join(ROOT, 'runtime', sysenv.exe(name))
         if os.path.isfile(bundled):
             runtimes[name] = {'path': bundled}
         elif shutil.which(name):
@@ -1639,7 +1648,7 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = ffmpeg_tool('ffmpeg')
         if not os.path.isfile(ff):
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60

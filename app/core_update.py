@@ -24,6 +24,7 @@ import sys
 import urllib.request
 import zipfile
 
+from . import sysenv
 from .config import DATA, ROOT
 
 OVERRIDE_DIR = os.path.join(DATA, 'core_update')
@@ -69,7 +70,7 @@ def bundled_version():
     except ImportError:
         pass
     try:
-        with open(os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ytdlp_version.txt'), encoding='utf-8') as f:
+        with open(os.path.join(sysenv.bundle_root(ROOT), 'ytdlp_version.txt'), encoding='utf-8') as f:
             return f.read().strip() or None
     except OSError:
         return None
@@ -314,7 +315,7 @@ def installed_version(dist):
     except Exception:  # noqa: BLE001 - 打包版里没有元数据
         pass
     try:        # 打包时记下的版本（build.spec 写的 bundled_deps.json）
-        with open(os.path.join(getattr(sys, '_MEIPASS', ROOT), 'bundled_deps.json'), encoding='utf-8') as f:
+        with open(os.path.join(sysenv.bundle_root(ROOT), 'bundled_deps.json'), encoding='utf-8') as f:
             v = (json.load(f) or {}).get(dist)
         if v:
             return v

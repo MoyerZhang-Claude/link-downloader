@@ -1,0 +1,11 @@
+# macOS 版依赖（Python 3.13；python.org / Homebrew 的原生 arm64 版，不要用 Rosetta 下运行的 x86_64 Python）
+# 界面和 Windows 版同一套代码；PySide6 固定 6.11（6.12 在 macOS 上加载不了 cocoa 平台插件）。
+# pyobjc-framework-Cocoa：透明标题栏、系统提示音；truststore：HTTPS 证书用系统钥匙串里的（python.org 的 Python 默认没有 CA 证书）。
+yt-dlp[default,curl-cffi]==2026.11.23
+yt-dlp-ejs==0.8.0
+curl_cffi==0.16.3
+PySide6-Essentials==6.11.0
+pyinstaller==6.22.3
+segno==1.6.6
+pyobjc-framework-Cocoa
+truststore

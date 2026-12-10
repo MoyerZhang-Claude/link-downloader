@@ -941,7 +941,7 @@ class TgLoginDialog(QDialog):
         self.stack.addWidget(self._api_page())
         self.status = _label('', 'meta', wrap=True)
         v.addWidget(self.status)
-        note = _label('登录信息加密保存在本机（只有当前 Windows 用户能解开），只用来读取你打开的频道和下载里面的文件，'
+        note = _label('登录信息加密保存在本机（只有当前电脑用户能解开），只用来读取你打开的频道和下载里面的文件，'
                       '不会发消息、不会改动你的账号。在 Telegram 的「设备」里可以看到并随时退出这次登录。', 'hint', wrap=True)
         v.addWidget(note)
         btns = QHBoxLayout()
@@ -1410,7 +1410,7 @@ class TgMixin:
         self.tg_refresh_status()
 
     def tg_apply_proxy(self, force=False):
-        """连接 Telegram 用的代理：设置里填的代理，没填就用 Windows 的系统代理（国内直连不了 Telegram）。"""
+        """连接 Telegram 用的代理：设置里填的代理，没填就用系统设置里的代理（国内直连不了 Telegram）。"""
         proxy = (self.settings.proxy or '').strip() or system_proxy()
         if force or proxy != getattr(self, '_tg_proxy', None):
             self._tg_proxy = proxy

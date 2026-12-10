@@ -31,9 +31,11 @@
 
   两种版本的设置、历史记录、登录信息、头像都保存在 `%APPDATA%\VideoDownloader`，卸载、升级、换版本都不会丢。
   从 2.0 及更早的版本升级：新版第一次打开时会自动搬过来；如果新版装在了别的地方，在 设置 → 关于 →「导入旧版数据…」里选旧版所在的文件夹。
+- **电脑版（macOS）**：`LinkDownloader-x.x.x-macos-arm64.dmg`（Apple 芯片）或 `-macos-x64.dmg`（Intel），打开后把「链接解析下载器」拖进「应用程序」。
+  设置、历史、登录信息都在 `~/Library/Application Support/VideoDownloader`，登录信息用系统钥匙串加密。用法、和 Windows 版的差别、打包方法见 [MACOS.md](MACOS.md)
 - **安卓版**：`LinkDownloader-x.x.x-android.apk`（1.x 版叫 `VideoDownloader-x.x.x-android.apk`），手机下载后点击安装，可以直接覆盖升级
 
-程序没有代码签名，Windows 若提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
+程序没有代码签名，Windows 若提示“已保护你的电脑”，点“更多信息 → 仍要运行”；macOS 第一次打开时在「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ## 安卓版
 
@@ -83,6 +85,7 @@
 | 双击 `启动.bat` | 源码版，用项目里的 `.venv` 运行，可在设置里在线更新解析内核；第一次运行会先编译网盘引擎（需要 [Go](https://go.dev/dl/)） |
 | `dist\链接解析下载器\链接解析下载器.exe` | 打包版（`打包.bat` 生成），整个 `链接解析下载器` 文件夹可以拷到别的电脑直接用 |
 | `dist\installer\LinkDownloader-x.x.x-windows-setup.exe` | 安装包（`打包.bat` 最后一步用 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 生成，配置在 `installer.iss`） |
+| `./scripts/build_macos.sh`（macOS） | 编译网盘引擎、生成图标、PyInstaller 打包成 `dist/LinkDownloader.app`；`./scripts/make_dmg.sh` 生成 dmg。依赖和注意事项见 [MACOS.md](MACOS.md) |
 
 ## 使用
 
@@ -386,7 +389,11 @@ B站片段的弹幕会自动对齐到片段时间（弹幕版照常生成）；�
 ```
 app\            程序源码（gui.py 界面，core.py 视频解析/下载核心，extractors.py 抖音/快手解析，pan.py / pan_ui.py 网盘部分，
                 browser.py / site_login.py 网站登录用的浏览器，page_sniff.py / sniffer.py 网页资源嗅探，secure_store.py 登录信息加密，
-                core_update.py / runtime_update.py / app_update.py 内核、Deno、软件本身的更新）
+                core_update.py / runtime_update.py / app_update.py 内核、Deno、软件本身的更新；
+                sysenv.py 是 Windows / macOS 不一样的地方：数据目录、打开文件、提示音、快捷键注册、单实例、子进程清理、证书）
+assets/macos\    macOS 图标生成脚本（make_icns.py → app/icon.icns）
+scripts\         macOS 打包（build_macos.sh、make_dmg.sh）
+mac_requirements.txt  macOS 版的依赖（Python 3.13 + PySide6 6.11，见 MACOS.md）
 android\        安卓版（Kotlin + Compose；Python 核心和电脑版共用 app\ 里的几个模块，构建时同步过去）
 tools\          自检和单元测试（check_links.py 解析自检，test_app_update.py 发布说明解析和安装包校验的测试）
 pan\            网盘下载核心（Go，原 PanDL）：internal\ 各网盘适配与下载引擎，cmd\pan-engine 给界面用的后台进程，docs\ 设计与交接记录
@@ -394,7 +401,7 @@ pan\            网盘下载核心（Go，原 PanDL）：internal\ 各网盘适�
 测试解析.bat    解析自检（tools\check_links.py）
 ffmpeg\         合并音视频、转 MP3 用的 ffmpeg（来自 github.com/yt-dlp/FFmpeg-Builds）
 main.py         程序入口
-build.spec      PyInstaller 打包配置
+build.spec      PyInstaller 打包配置（Windows）；build_macos.spec 是 macOS 的
 installer.iss   安装包配置（Inno Setup 6）；installer\ChineseSimplified.isl 是安装界面的简体中文（Inno Setup 社区翻译）
 ```
 

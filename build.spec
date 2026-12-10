@@ -4,25 +4,11 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 hiddenimports = collect_submodules('yt_dlp_ejs') + ['curl_cffi']
 # app/fonts：界面英文字体 VDSans / VDSerif（Hanken Grotesk、Source Serif 4 子集，OFL 授权）；界面图标用 QtSvg 渲染
 datas = [('app/icon.ico', 'app'), ('app/fonts', 'app/fonts')] + collect_data_files('yt_dlp_ejs')
-# 记下自带的 yt-dlp 版本：在线更新过的内核只有比它新时才用（app/core_update.py）
-import os  # noqa: E402
-import yt_dlp.version as _ytv  # noqa: E402
-os.makedirs('build', exist_ok=True)
-with open('build/ytdlp_version.txt', 'w', encoding='utf-8') as _f:
-    _f.write(_ytv.__version__)
-datas.append(('build/ytdlp_version.txt', '.'))
-# 记下自带的依赖库版本：在线更新内核前核对新内核的要求，对不上就不装（app/core_update.py 的 dep_conflicts）
-import json  # noqa: E402
-from importlib import metadata as _md  # noqa: E402
-_deps = {}
-for _name in ('curl-cffi', 'websockets', 'requests', 'urllib3', 'certifi', 'brotli', 'mutagen', 'pycryptodomex'):
-    try:
-        _deps[_name] = _md.version(_name)
-    except _md.PackageNotFoundError:
-        pass
-with open('build/bundled_deps.json', 'w', encoding='utf-8') as _f:
-    json.dump(_deps, _f)
-datas.append(('build/bundled_deps.json', '.'))
+# 记下自带的 yt-dlp 版本和依赖库版本（buildinfo.py，和 macos 的打包配置共用）
+from buildinfo import write as _write_buildinfo  # noqa: E402
+_ver, _deps = _write_buildinfo()
+datas.append((_ver, '.'))
+datas.append((_deps, '.'))
 
 excludes = ['tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick',
             'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL', 'PySide6.QtPdf',

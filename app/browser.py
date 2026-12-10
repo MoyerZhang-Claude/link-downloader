@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 
+from . import sysenv
 from .config import DATA
 
 PROFILE_DIR = os.path.join(DATA, 'browser')
@@ -46,8 +47,29 @@ def _app_path(exe):
     return None
 
 
+# macOS：App 的相对路径（也支持放在 ~/Applications 里）
+_MAC_APPS = (
+    ('Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'Edge'),
+    ('Google Chrome.app/Contents/MacOS/Google Chrome', 'Chrome'),
+    ('Brave Browser.app/Contents/MacOS/Brave Browser', 'Brave'),
+    ('Chromium.app/Contents/MacOS/Chromium', 'Chromium'),
+)
+
+
+def _mac_browser():
+    """macOS：/Applications 和 ~/Applications 里的 Edge / Chrome / Brave / Chromium（支持 CDP 的浏览器）。"""
+    for rel, name in _MAC_APPS:
+        for base in ('/Applications', os.path.expanduser('~/Applications')):
+            path = os.path.join(base, rel)
+            if os.path.isfile(path):
+                return path, name
+    return None, ''
+
+
 def find_browser():
     """电脑上的 Edge（优先）或 Chrome：返回 (路径, 名字)；都没有返回 (None, '')。"""
+    if sysenv.IS_MAC:
+        return _mac_browser()
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     cands = [('msedge.exe', 'Edge', r'Microsoft\Edge\Application\msedge.exe'),
@@ -63,7 +85,7 @@ def find_browser():
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return (os.name == 'nt' or sysenv.IS_MAC) and bool(find_browser()[0])
 
 
 # ---------------------------------------------------------------- CDP 连接
@@ -236,8 +258,7 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            _kill_tree(self.proc.pid)
         try:
             os.remove(_PORT_FILE)
         except OSError:
@@ -252,8 +273,56 @@ class Browser:
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
+def _mac_quit(pid):
+    """像点窗口的 × / ⌘Q 一样请浏览器正常退出（Cookie 会写回磁盘）。
+    没有「自动化」权限时 osascript 会失败，退回到 SIGTERM（Chromium 收到 SIGTERM 同样会正常保存登录信息）。"""
+    try:
+        out = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'comm='], capture_output=True, text=True,
+                             timeout=5).stdout.strip()
+        name = os.path.basename(out).split('.app')[0]
+        r = subprocess.run(['/usr/bin/osascript', '-e', f'tell application "{name}" to quit'],
+                           capture_output=True, timeout=10)
+        if r.returncode != 0:
+            os.kill(pid, 15)
+    except (OSError, subprocess.SubprocessError):
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+
+
+def _kill_tree(pid, force=False):
+    """结束浏览器（和它的子进程）。Windows 用 taskkill /T；macOS 结束整个进程组。"""
+    if sysenv.IS_MAC:
+        try:
+            os.killpg(pid, 9 if force else 15)
+        except OSError:
+            pass
+        return
+    args = ['taskkill', '/F', '/T', '/PID', str(pid)] if force else ['taskkill', '/T', '/PID', str(pid)]
+    subprocess.run(args, capture_output=True, creationflags=sysenv.creationflags())
+
+
+def _ps_rows():
+    """[(进程号, 命令行)]（macOS：ps -axo pid=,command=）。"""
+    out = subprocess.run(['/bin/ps', '-axo', 'pid=,command='], capture_output=True, text=True, timeout=15).stdout
+    rows = []
+    for line in out.splitlines():
+        line = line.strip()
+        pid, _, cmd = line.partition(' ')
+        if pid.isdigit():
+            rows.append((int(pid), cmd))
+    return rows
+
+
 def profile_processes():
     """用这个配置目录运行着的浏览器进程：[(进程号, 是不是主进程)]。"""
+    if sysenv.IS_MAC:
+        rows = []
+        for pid, cmd in _ps_rows():
+            if PROFILE_DIR in cmd and ('Contents/MacOS/' in cmd):
+                rows.append((pid, '--type=' not in cmd))
+        return rows
     needle = PROFILE_DIR.replace("'", "''")
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
           f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{needle}') }} | "
@@ -293,6 +362,32 @@ def plain_open():
 def close_plain(timeout=10):
     """关掉登录用的浏览器：先像点窗口的 × 一样正常关闭（这样 Cookie 会写回磁盘），关不掉再强制结束。"""
     procs = profile_processes()
+    if sysenv.IS_MAC:
+        for pid, main in procs:
+            if main:
+                _mac_quit(pid)
+        t0 = time.monotonic()
+        while procs and time.monotonic() - t0 < timeout:
+            time.sleep(0.5)
+            procs = profile_processes()
+        for pid, _main in procs:
+            _kill_tree(pid, force=True)
+        if procs:
+            time.sleep(1)
+        return
+    if sysenv.IS_MAC:
+        for pid, main in procs:
+            if main:
+                _mac_quit(pid)
+        t0 = time.monotonic()
+        while procs and time.monotonic() - t0 < timeout:
+            time.sleep(0.5)
+            procs = profile_processes()
+        for pid, _main in procs:
+            _kill_tree(pid, force=True)
+        if procs:
+            time.sleep(1)
+        return
     for pid, main in procs:
         if main:
             subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)

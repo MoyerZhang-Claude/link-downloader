@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from . import (
     collection, comments,
     APP_NAME, APP_VERSION, avatar, bilibili, core, core_update, greetings, icons, pan, proc_job, runtime_update,
-    logsafe, task_store, theme, ui,
+    logsafe, sysenv, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -101,17 +101,20 @@ greeting = greetings.greeting       # 首页问候语：按时间、星期、节
 
 
 def reveal_in_explorer(path):
+    """在资源管理器 / 访达里显示这个文件（选中它）。"""
     if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        sysenv.reveal(path)
     elif path and os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
+        sysenv.open_path(os.path.dirname(path))
 
 
 def app_icon_path():
+    names = ('icon.icns', 'icon.ico') if sysenv.IS_MAC else ('icon.ico', 'icon.icns')
     for base in (ROOT, getattr(sys, '_MEIPASS', ROOT)):
-        p = os.path.join(base, 'app', 'icon.ico')
-        if os.path.isfile(p):
-            return p
+        for name in names:
+            p = os.path.join(base, 'app', name)
+            if os.path.isfile(p):
+                return p
     return ''
 
 
@@ -489,7 +492,7 @@ class HistoryRow(QWidget):
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(2)
         for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
+                ('play_circle', '打开', lambda: sysenv.open_path(h['filepath']), exists),
                 ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
                 ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
                 ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
@@ -517,7 +520,7 @@ class HistoryRow(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         if self.exists:
-            os.startfile(self.h['filepath'])
+            sysenv.open_path(self.h['filepath'])
 
     def paintEvent(self, e):
         if self.underMouse():
@@ -597,6 +600,27 @@ class ParseRow(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(c('hover'))
             p.drawRoundedRect(QRectF(self.rect()), 10, 10)
+
+
+class _MacMouse(QObject):
+    """macOS：Qt 的 cocoa 插件只在控件打开了 mouseTracking 时才会给「没有按键的移动」发 enterEvent / leaveEvent；
+    Windows 上不用打开也会发。本软件到处靠进入 / 离开事件做悬停效果（列表行底色、右边的按钮、拖分界线），
+    所以在这里给每个新出现的控件补上 mouseTracking，行为就和 Windows 一致了。"""
+
+    def eventFilter(self, obj, ev):
+        # 只认控件事件（macOS 上 Qt 也会把原生事件包成 QEvent 送来，那种没有 type()，不能碰）
+        if not isinstance(ev, QEvent):
+            return False
+        try:
+            t = ev.type()
+            if t not in (QEvent.Polish, QEvent.ChildPolished, QEvent.Show):
+                return False
+            w = ev.widget() if t == QEvent.ChildPolished else obj
+            if isinstance(w, QWidget) and not w.testAttribute(Qt.WA_MouseTracking):
+                w.setMouseTracking(True)
+        except Exception:  # noqa: BLE001 - 悬停效果出问题不能影响界面
+            pass
+        return False
 
 
 class _NavFilter(QObject):
@@ -838,9 +862,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         QTimer.singleShot(700, self._resume_retry)
         QTimer.singleShot(1500, self._secure_cookies)
         if not ffmpeg_dir():
-            QTimer.singleShot(300, lambda: ui.alert(
-                self, '没有找到 ffmpeg', '程序目录下的 ffmpeg 文件夹不见了：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n'
-                                       '重新安装软件可以恢复。'))
+            if sysenv.IS_MAC:
+                hint = ('程序目录下的 ffmpeg 文件夹不见了：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n'
+                        '装一个 ffmpeg（例如在终端里运行 brew install ffmpeg）就能用。')
+            else:
+                hint = '程序目录下的 ffmpeg 文件夹不见了：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n重新安装软件可以恢复。'
+            QTimer.singleShot(300, lambda: ui.alert(self, '没有找到 ffmpeg', hint))
 
     # ------------------------------------------------------------ 界面
     def _build_ui(self):
@@ -869,12 +896,19 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.frameless = Frameless(self)          # 去掉系统标题栏，右上角自己画窗口按钮
         self.frameless.on_resume = lambda: QTimer.singleShot(0, self._on_system_resume)
         QShortcut(QKeySequence('Ctrl+,'), self, activated=self._open_settings)
+        if sysenv.IS_MAC:       # macOS：⌘, 打开设置、⌘[ / ⌘] 后退 / 前进（系统习惯；原来 Ctrl 的快捷键也保留）
+            QShortcut(QKeySequence('Meta+,'), self, activated=self._open_settings)
+            QShortcut(QKeySequence('Meta+['), self, activated=lambda: self.nav_step(-1))
+            QShortcut(QKeySequence('Meta+]'), self, activated=lambda: self.nav_step(1))
         QShortcut(QKeySequence('Alt+Left'), self, activated=lambda: self.nav_step(-1))
         QShortcut(QKeySequence('Alt+Right'), self, activated=lambda: self.nav_step(1))
         self._nav_filter = _NavFilter(self)
         QApplication.instance().installEventFilter(self._nav_filter)
         QShortcut(QKeySequence('Ctrl+L'), self, activated=self._new_parse)
         QShortcut(QKeySequence('Ctrl+K'), self, activated=self._open_search)
+        if sysenv.IS_MAC:
+            QShortcut(QKeySequence('Meta+L'), self, activated=self._new_parse)
+            QShortcut(QKeySequence('Meta+K'), self, activated=self._open_search)
         self._set_collapsed(self.settings.sidebar_collapsed)
         self._update_parse_mode()
         self._refresh_sidebar()
@@ -919,7 +953,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.nav_new.clicked.connect(self._new_parse)
         self.nav_search = NavItem('搜索', 'search')       # 和 Claude 一样放在「新建」下面
         self.nav_search.setCheckable(False)
-        self.nav_search.setToolTip('搜索下载记录和分区（Ctrl+K）')
+        self.nav_search.setToolTip('搜索下载记录和分区（⌘K）' if sysenv.IS_MAC else '搜索下载记录和分区（Ctrl+K）')
         self.nav_search.clicked.connect(self._open_search)
         self.nav_tasks = NavItem('下载', 'download')
         self.nav_tasks.clicked.connect(lambda: self._go('tasks'))
@@ -1254,7 +1288,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _open_recent(self, h):
         if h['filepath'] and os.path.exists(h['filepath']):
-            os.startfile(h['filepath'])
+            sysenv.open_path(h['filepath'])
         else:
             self.notify('文件已被移动或删除，可以右键「重新解析」再下载一次', 'error')
 
@@ -1263,7 +1297,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         exists = bool(h['filepath']) and os.path.exists(h['filepath'])
-        a = m.addAction(ic('play_circle'), '打开', lambda: os.startfile(h['filepath']))
+        a = m.addAction(ic('play_circle'), '打开', lambda: sysenv.open_path(h['filepath']))
         a.setEnabled(exists)
         a = m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']))
         a.setEnabled(exists)
@@ -1500,6 +1534,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                     self._change_avatar)
         a = m.addAction(icons.icon('settings', c('text2')), '设置', self._open_settings)
         a.setShortcut(QKeySequence('Ctrl+,'))
+        if sysenv.IS_MAC:
+            a.setShortcuts([QKeySequence('Ctrl+,'), QKeySequence('Meta+,')])
         a.setShortcutVisibleInContextMenu(True)
         if logged:
             m.addAction(icons.icon('star', c('text2')), '我的 B站 收藏夹…', self._bili_favorites)
@@ -1983,6 +2019,49 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if r is not None:
             return True, r
         return super().nativeEvent(event_type, message)
+
+    # ------------------------------------------------------------ macOS：系统标题栏 + 透明侧边栏
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if sysenv.IS_MAC and not getattr(self, '_mac_shell_done', False):
+            self._mac_shell_done = True
+            self._mac_shell()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.WindowStateChange and sysenv.IS_MAC:
+            self._mac_fix_margins()
+
+    def _mac_shell(self, tries=0):
+        """macOS 的窗口样式（像 Claude 桌面 App）：保留系统左上角红黄绿按钮，标题栏透明，侧边栏一直铺到窗口顶部，
+        页面内容从红绿灯那一行开始。窗口背景不透明（Qt 的样式表要求），整块铺满就是这样看起来「无缝」的。
+        窗口刚创建时还没有原生窗口编号：没设上就稍后再试（最多约 2 秒），之后照常使用。"""
+        ok = False
+        try:
+            ok = sysenv.mac_transparent_titlebar(self)
+            theme._apply_appearance(self, theme.is_dark())
+        except Exception:  # noqa: BLE001 - 没有 pyobjc 时照常使用（只是标题栏是经典样式）
+            pass
+        if not ok and tries < 20 and self.isVisible():
+            QTimer.singleShot(100, lambda: self._mac_shell(tries + 1))
+            return
+        central = self.centralWidget()
+        lay = central.layout() if central is not None else None
+        if lay is not None:
+            lay.setContentsMargins(0, 0, 0, 0)
+        self._mac_fix_margins()
+
+    def _mac_fix_margins(self):
+        """页面内容让开红绿灯那一行：最大化（全屏高度）时系统不画标题栏，这一行可以收回。"""
+        try:
+            maximized = self.isMaximized() or self.isFullScreen()
+            top = 0 if maximized else TITLE_H
+            if getattr(self, '_mac_page_top', None) != top and getattr(self, 'stack', None) is not None:
+                self._mac_page_top = top
+                self.stack.setContentsMargins(0, top, 0, 0)
+                self.stack.update()
+        except Exception:  # noqa: BLE001
+            pass
 
     def apply_theme(self, mode):
         self.settings.theme = mode
@@ -2732,7 +2811,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                             f'{when} 下载的：{os.path.basename(done_before[0]["filepath"])}',
                             (('取消', None, ''), ('重新下载', 'again', ''), ('打开已有文件', 'open', 'primary')), width=520)
             if choice == 'open':
-                os.startfile(done_before[0]['filepath'])
+                sysenv.open_path(done_before[0]['filepath'])
                 return False
             if choice != 'again':
                 return False
@@ -2905,7 +2984,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
         path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
         if path and os.path.exists(path):
-            os.startfile(path)
+            sysenv.open_path(path)
         else:
             self.notify('文件不存在（可能已被移动或删除）', 'error')
 
@@ -3013,11 +3092,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if self.settings.notify_done and not self.isActiveWindow() and n > 1:
             self._tray_message('全部下载完成', msg)
         if self.settings.notify_sound:
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
-            except Exception:  # noqa: BLE001
-                QApplication.beep()
+            sysenv.beep()
         if self.settings.open_dir_when_done:
             self._open_dir()
 
@@ -3433,7 +3508,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             if clean:
                 update_ui.clean_downloads()
             try:
-                rel = app_update.check('windows', proxy=proxy)
+                rel = app_update.check(app_update.current(), proxy=proxy)
             except Exception as e:  # noqa: BLE001
                 self.bridge.log.emit('info', f'检查软件新版本失败：{e}')
                 return
@@ -3548,7 +3623,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
-                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
+                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: sysenv.open_path(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
                     lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
@@ -3586,7 +3661,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _open_dir(self):
         d = self.settings.download_dir
         os.makedirs(d, exist_ok=True)
-        os.startfile(d)
+        sysenv.open_path(d)
 
     def _open_settings(self, page=None):
         if self.settings_panel is None:
@@ -3964,6 +4039,8 @@ def setup_app(argv):
     theme.apply(app, _s.theme, oled=_s.dark_oled)
     app._chrome = ui.ChromeFilter(app)
     app.installEventFilter(app._chrome)
+    if sysenv.IS_MAC:       # 鼠标悬停 / 拖动窗口的差别（见 _MacMouse）
+        app.installEventFilter(_MacMouse(app))
     try:     # 跟随系统深浅色
         QGuiApplication.styleHints().colorSchemeChanged.connect(
             lambda _: theme.mode() == 'system' and theme.apply(app))

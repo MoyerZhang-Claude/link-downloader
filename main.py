@@ -9,6 +9,10 @@ if sys.stdout is None or sys.stderr is None:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from app import sysenv as _sysenv   # noqa: E402
+
+_sysenv.setup_ssl()                 # 下载 Deno / 内核更新 / 软件更新要访问 GitHub，证书用系统信任的
+
 if getattr(sys, 'frozen', False):
     # 打包版：如果在设置里更新过解析内核，优先使用 core_update 文件夹里的新版本
     from app import core_update

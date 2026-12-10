@@ -1,7 +1,7 @@
 """界面主题：向 Claude 应用看齐的暖色调浅色 / 深色主题。
 
 - 颜色全部是「令牌」（P['text']、P['surface'] …），样式表和自绘控件都从这里取色，切换深浅色只要重新 apply()。
-- 中文用微软雅黑；英文正文 VDSans、标题 VDSerif（程序自带的开源字体，最接近 Claude 的字体）。
+- 中文用系统黑体（Windows 微软雅黑，macOS 苹方）；英文正文 VDSans、标题 VDSerif（程序自带的开源字体，最接近 Claude 的字体）。
 - 带透明度的颜色写成 Qt 的 #AARRGGBB，样式表和 QColor 都认。
 """
 import os
@@ -98,11 +98,13 @@ PLATFORM_COLORS = {
 STATUS_ROLE = {'running': 'brand', 'merging': 'info', 'done': 'ok', 'exists': 'ok', 'failed': 'err',
                'paused': 'text3', 'canceled': 'text4', 'queued': 'text3'}
 
-# 字体和 Claude 应用一样：中文一律用系统黑体（微软雅黑），英文正文用 VDSans、标题用 VDSerif（最接近 Claude 的开源字体）。
+# 字体和 Claude 应用一样：中文一律用系统黑体（Windows 微软雅黑，macOS 苹方），英文正文用 VDSans、标题用 VDSerif（最接近 Claude 的开源字体）。
 # Claude 的「周一快乐，Moyer」就是中文黑体 + 英文衬线。
 SERIF = 'VDSerif'
 LATIN = 'VDSans'
 SANS = 'Microsoft YaHei UI'
+_SANS_DEFAULT = 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei UI'
+CONSOLE = 'Menlo, "SF Mono", "{SANS}"' if sys.platform == 'darwin' else 'Consolas, "{SANS}"'
 
 # 字体设置（设置 → 字体）：整体字号、侧边栏字号（在整体的基础上再调）、自选字体。启动时由 set_font_prefs 设好，改了要重启。
 FONT = {'scale': 1.0, 'side': 1.0, 'latin': '', 'cjk': '', 'serif': ''}
@@ -179,11 +181,12 @@ def font_dirs():
 
 
 def load_fonts():
-    """注册自带的英文字体（VDSans / VDSerif）；万一没找到，英文退回 Segoe UI / Georgia。"""
-    global SERIF, LATIN
+    """注册自带的英文字体（VDSans / VDSerif）；万一没找到，英文退回 Segoe UI / Georgia（macOS：Helvetica Neue / Georgia）。"""
+    global SERIF, LATIN, SANS
     if _state['fonts']:
         return
     _state['fonts'] = True
+    SANS = _SANS_DEFAULT
     fams = set()
     for d in font_dirs():
         if os.path.isdir(d):
@@ -196,9 +199,8 @@ def load_fonts():
     if 'VDSerif' not in fams:
         SERIF = 'Georgia'
     if 'VDSans' not in fams:
-        LATIN = 'Segoe UI'
+        LATIN = 'Helvetica Neue' if sys.platform == 'darwin' else 'Segoe UI'
     # 设置里选了电脑上装的字体（比如自己装的 Anthropic Sans）：装了才用，卸掉了就退回默认
-    global SANS
     installed = set(QFontDatabase.families())
     if FONT['latin'] in installed:
         LATIN = FONT['latin']
@@ -217,8 +219,9 @@ def is_oled():
     return _state['dark'] and _state['oled']
 
 
-def apply(app, new_mode=None, oled=None):
-    """应用主题（new_mode: system / light / dark；oled：深色时用纯黑）。系统深浅色变化时再调用一次即可。"""
+def apply(app, new_mode=None, oled=None, native_tint=True):
+    """应用主题（new_mode: system / light / dark；oled：深色时用纯黑）。系统深浅色变化时再调用一次即可。
+    macOS 上 native_tint：页面背景透明、窗口跟随系统深浅色（见 _mac_tint）。"""
     if new_mode:
         _state['mode'] = new_mode if new_mode in MODES else 'system'
     if oled is not None:
@@ -231,7 +234,47 @@ def apply(app, new_mode=None, oled=None):
     load_fonts()
     app.setPalette(_palette())
     app.setStyleSheet(stylesheet())
+    if sys.platform == 'darwin' and native_tint:
+        _mac_tint(dark)
     signals.changed.emit()
+
+
+def _mac_tint(dark):
+    """macOS：窗口是系统画的圆角 / 阴影、侧边栏铺满整条（见 gui.py 的 MainWindow._mac_shell），所以页面背景设成透明，
+    底色由窗口自己填。深色下窗口的 NSAppearance 也跟着变，系统菜单、右键菜单都是深色的。"""
+    try:
+        app = QGuiApplication.instance()
+        if app is None:
+            return
+        pal = app.palette()
+        clear = c('bg')
+        clear.setAlpha(0)                       # 页面透明（样式表里主窗口也是 transparent）
+        base = c('field')                       # 输入框、列表这些用不透明底色
+        pal.setColor(QPalette.Active, QPalette.Window, clear)
+        pal.setColor(QPalette.Active, QPalette.Base, base)
+        app.setPalette(pal)
+        for win in app.topLevelWidgets():
+            _apply_appearance(win, dark)
+    except Exception:  # noqa: BLE001 - 没有 pyobjc 时界面照常使用，只是背景不是透明的
+        pass
+
+
+def _apply_appearance(win, dark):
+    try:
+        import AppKit
+        view = win and win.winId()
+        if not view:
+            return
+        from objc import objc_object
+        from ctypes import c_void_p
+        nsview = objc_object(c_void_p=c_void_p(int(view)))
+        nswin = nsview.window() if callable(nsview.window) else nsview.window
+        if nswin is None:
+            return
+        name = AppKit.NSAppearanceNameDarkAqua if dark else AppKit.NSAppearanceNameAqua
+        nswin.setAppearance_(AppKit.NSAppearance.appearanceNamed_(name))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _palette():
@@ -301,7 +344,14 @@ def _stylesheet():
     # 任务状态文字的颜色：换状态时只改控件的名字（st_ok、st_err…），不用每次刷新进度都重设样式表
     status_rules = ''.join(f'QLabel#st_{r} {{ font-size: 12px; color: {p[r]}; }}\n'
                            for r in ('brand', 'info', 'ok', 'err', 'text2', 'text3', 'text4'))
+    # mac：窗口透明（侧边栏、圆角由系统画）；win / win2 是主窗口里铺满整块的自绘外壳
+    mac = """
+QMainWindow, QMainWindow > QWidget#win, QWidget#win, QWidget#win2 { background: transparent; }
+QWidget#macTitlebar { background: transparent; }
+QFrame#sidebar { border: none; }
+""" if sys.platform == 'darwin' else ''
     return f"""
+{mac}
 QWidget {{ font-size: 13px; color: {p['text']}; }}
 QMainWindow, QDialog {{ background: {p['bg']}; }}
 QWidget#central, QWidget#page {{ background: {p['bg']}; }}
@@ -379,7 +429,7 @@ QPlainTextEdit#composer {{
 }}
 QPlainTextEdit#log {{
     background: transparent; border: none; padding: 4px; color: {p['text2']};
-    font-family: Consolas, "{SANS}"; font-size: 12px; selection-background-color: {p['selection']};
+    font-family: {CONSOLE}; font-size: 12px; selection-background-color: {p['selection']};
 }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
 

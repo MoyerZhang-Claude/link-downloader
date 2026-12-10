@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from . import bilibili, comments
+from . import bilibili, comments, sysenv
 from .ui import Combo, spark_paths
 from .widgets import ElidedLabel
 
@@ -455,13 +455,13 @@ class CommentDialog(QDialog):
             return
         path = info['files'].get('html') or info['files'].get('xlsx') or info['files'].get('csv')
         if path and os.path.exists(path):
-            os.startfile(path)
+            sysenv.open_path(path)
         self.win.notice.hide()
 
     def _open_root(self):
         root = os.path.join(self.win.settings.download_dir, '评论')
         os.makedirs(root, exist_ok=True)
-        os.startfile(root)
+        sysenv.open_path(root)
 
     def _left(self):
         if self.running:                       # 停止：已经抓到的照样保存
@@ -477,7 +477,7 @@ class CommentDialog(QDialog):
             self.win.notify('评论在后台继续抓，抓完会提示你')
             return
         if self.done_info and self.done_info.get('out_dir') and os.path.isdir(self.done_info['out_dir']):
-            os.startfile(self.done_info['out_dir'])
+            sysenv.open_path(self.done_info['out_dir'])
 
     def closeEvent(self, e):
         if self.running:                       # 抓取中关窗口 = 在后台继续

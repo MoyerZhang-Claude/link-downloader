@@ -4,6 +4,8 @@ import shutil
 import sys
 from dataclasses import asdict, dataclass, field, fields
 
+from . import sysenv
+
 
 def app_root():
     """程序所在目录：源码运行时为项目根目录，打包后为 exe 所在目录。只放程序文件（ffmpeg、网盘引擎等），不写数据。"""
@@ -13,12 +15,14 @@ def app_root():
 
 
 def data_root():
-    """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
-    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
-    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    """用户数据目录：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
+    Windows 是 %APPDATA%\\VideoDownloader，macOS 是 ~/Library/Application Support/VideoDownloader；
+    删掉 App 本身不会丢。B站登录和网盘账号本来就在这里。"""
+    return sysenv.data_dir()
 
 
 ROOT = app_root()
+BUNDLE = sysenv.bundle_root(ROOT)       # 打包后随程序发布的资源所在目录（见 sysenv.bundle_root）
 DATA = data_root()
 CONFIG_PATH = os.path.join(DATA, 'config.json')
 DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser('~'), 'Downloads', '链接解析下载器')
@@ -130,6 +134,11 @@ SUB_LANG_MODES = {
 BROWSERS = ['firefox', 'edge', 'chrome', 'brave', 'opera', 'vivaldi', 'chromium']
 
 
+def default_hotkey():
+    """默认全局快捷键：Windows 是 Ctrl+Alt+D；macOS 是 ⌘⇧L（粘贴链接 / Link，Control / Option 常被输入法占用）。"""
+    return 'Cmd+Shift+L' if sysenv.IS_MAC else 'Ctrl+Alt+D'
+
+
 @dataclass
 class Settings:
     download_dir: str = DEFAULT_DOWNLOAD_DIR
@@ -156,7 +165,7 @@ class Settings:
     keep_original: bool = False   # 生成弹幕版后是否保留原视频和外挂弹幕
     close_to_tray: bool = True    # 关闭窗口时缩小到托盘，下载继续
     tray_hint_shown: bool = False
-    hotkey: str = 'Ctrl+Alt+D'    # 全局快捷键：解析剪贴板里的链接
+    hotkey: str = ''              # 全局快捷键：解析剪贴板里的链接（由 default_hotkey() 按平台填）
     check_core_update: bool = True
     auto_core_update: bool = True   # 有新内核时在后台直接下载，重启后生效
     core_channel: str = 'stable'    # 内核更新通道：stable 稳定版 / nightly 预览版
@@ -171,7 +180,7 @@ class Settings:
     font_scale: int = 100         # 设置 → 字体：整体字号（%）
     side_font_scale: int = 100    # 侧边栏字号（在整体字号的基础上，%）
     font_latin: str = ''          # 英文用的字体（空 = 自带的 VDSans）
-    font_cjk: str = ''            # 中文用的字体（空 = 微软雅黑）
+    font_cjk: str = ''            # 中文用的字体（空 = Windows 微软雅黑，macOS 苹方）
     font_serif: str = ''          # 标题用的衬线字体（空 = 自带的 VDSerif）
     dark_oled: bool = False       # 深色时用纯黑（OLED）
     theme: str = 'system'         # 外观：system 跟随系统 / light / dark
@@ -206,6 +215,8 @@ class Settings:
             s.core_channel = 'stable'
         if s.theme not in ('system', 'light', 'dark'):
             s.theme = 'system'
+        if not s.hotkey:
+            s.hotkey = default_hotkey()
         s.max_concurrent = min(max(int(s.max_concurrent or 3), 1), 10)
         s.fragment_threads = min(max(int(s.fragment_threads or 4), 1), 16)
         s.connections = min(max(int(s.connections or 8), 1), 32)
@@ -219,7 +230,19 @@ class Settings:
 
 
 def ffmpeg_dir():
-    for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+    """程序目录下的 ffmpeg 文件夹（Windows：ffmpeg.exe / ffprobe.exe；macOS：ffmpeg / ffprobe）。"""
+    exe = sysenv.exe('ffmpeg')
+    for d in dict.fromkeys((os.path.join(ROOT, 'ffmpeg'), os.path.join(BUNDLE, 'ffmpeg'))):
+        if os.path.isfile(os.path.join(d, exe)):
             return d
     return None
+
+
+def ffmpeg_tool(name):
+    """ffmpeg / ffprobe 的完整路径：程序目录里自带的优先，没有就用系统 PATH 里的（macOS 常用 Homebrew 装的）。"""
+    d = ffmpeg_dir()
+    if d:
+        p = os.path.join(d, sysenv.exe(name))
+        if os.path.isfile(p):
+            return p
+    return shutil.which(name) or ''

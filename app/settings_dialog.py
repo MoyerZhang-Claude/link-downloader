@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
+from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, sysenv, theme, ui
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
@@ -268,7 +268,7 @@ class SettingsPanel(ui.Overlay):
         seg = Segmented([('system', 'monitor', '跟随系统'), ('light', 'sun', '浅色'), ('dark', 'moon', '深色')],
                         self.s.theme)
         seg.changed.connect(self.win.apply_theme)
-        self._row(lay, '主题', '跟随 Windows 的浅色 / 深色设置，或固定一种', seg)
+        self._row(lay, '主题', '跟随系统的浅色 / 深色设置，或固定一种', seg)
         self._row(lay, '深色时用纯黑（OLED）', '背景变成纯黑，OLED 屏上黑色部分不发光、更省电。已针对纯黑做了护眼处理：'
                   '文字不用纯白、滚动的内容放在深灰卡片上减少拖影、用细边框分层。看久了累眼可以关掉，用官方的深灰色',
                   self._toggle('dark_oled', on_change=self.win.apply_oled))
@@ -300,7 +300,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '后台与快捷键')
         self._row(lay, '关闭窗口时缩小到托盘', '下载在后台继续；右键托盘图标选「退出」才会真正退出', self._toggle('close_to_tray'))
         self.hotkey_edit = QLineEdit(self.s.hotkey)
-        self.hotkey_edit.setPlaceholderText('例如 Ctrl+Alt+D')
+        self.hotkey_edit.setPlaceholderText('例如 ⌘⇧L' if sysenv.IS_MAC else '例如 Ctrl+Alt+D')
         self.hotkey_edit.setFixedWidth(180)
         self.hotkey_edit.editingFinished.connect(self._set_hotkey)
         self.hotkey_desc = self._row(lay, '全局快捷键', '在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用',
@@ -325,7 +325,7 @@ class SettingsPanel(ui.Overlay):
         latin = [f for f in fams if not f.startswith('@')]
         self._row(lay, '英文字体', '界面里的英文和数字用这个字体；中文不受影响。可以选电脑上已经安装的任何字体',
                   self._font_combo('font_latin', [('', '默认（VDSans，开源）')] + [(f, f) for f in latin], 260))
-        self._row(lay, '中文字体', '界面里的中文用这个字体', self._font_combo('font_cjk', [('', '默认（微软雅黑）')] +
+        self._row(lay, '中文字体', '界面里的中文用这个字体', self._font_combo('font_cjk', [('', '默认（苹方）' if sysenv.IS_MAC else '默认（微软雅黑）')] +
                                                                 [(f, f) for f in cjk if f != 'Microsoft YaHei UI'], 260))
         self._row(lay, '标题字体', '首页问候语、页面标题等用的衬线字体（英文部分）',
                   self._font_combo('font_serif', [('', '默认（VDSerif，开源）')] + [(f, f) for f in latin], 260))
@@ -401,10 +401,11 @@ class SettingsPanel(ui.Overlay):
 
     def _set_hotkey(self):
         text = self.hotkey_edit.text().strip()
-        ok = not text or hotkey.parse(text) is not None
+        ok = not text or (hotkey.parse(text) is not None if not sysenv.IS_MAC else hotkey.mac_parse_ok(text))
         # 格式不对是错误，一直显示；平时的那句是说明
-        self.hotkey_desc.set_status('' if ok else '格式不对：需要 Ctrl / Alt / Win + 字母、数字或 F1~F12，例如 Ctrl+Alt+D',
-                                    error=not ok)
+        hint = ('格式不对：需要 ⌘ / ⌃ / ⌥ + 字母、数字或 F1~F12，例如 ⌘⇧L' if sysenv.IS_MAC else
+                '格式不对：需要 Ctrl / Alt / Win + 字母、数字或 F1~F12，例如 Ctrl+Alt+D')
+        self.hotkey_desc.set_status('' if ok else hint, error=not ok)
         if ok and text != self.s.hotkey:
             self.s.hotkey = text
             self.win.setting_changed('hotkey')
@@ -435,7 +436,7 @@ class SettingsPanel(ui.Overlay):
                   self._toggle('show_hdr'))
         self._row(lay, '同时保存封面', '下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）',
                   self._toggle('save_cover'))
-        self._row(lay, '把封面写进视频文件', '资源管理器缩略图、播放器里直接显示封面', self._toggle('embed_cover'))
+        self._row(lay, '把封面写进视频文件', '访达 / 资源管理器缩略图、播放器里直接显示封面', self._toggle('embed_cover'))
         self._section(lay, '网盘下载')
         self.pan_spins = {}
         self._row(lay, '同时下载的文件数', '网盘分享里的文件同时下载几个', self._pan_spin('maxConcurrent', 1, 20))
@@ -701,7 +702,7 @@ class SettingsPanel(ui.Overlay):
                     box.addWidget(_btn('退出登录', lambda p=prov: self._pan_logout(p), 'danger'))
                 else:
                     desc.set_tip(a.get('note') or '')
-                    desc.set_status('未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）')
+                    desc.set_status('未登录。登录信息加密保存在本机（只有当前电脑用户能解开）')
                     box.addWidget(_btn('扫码登录', lambda p=prov: self._pan_login(p), 'primary'))
                 desc.show()
         eng.call('accounts', None, done)
@@ -728,7 +729,7 @@ class SettingsPanel(ui.Overlay):
             box.addWidget(_btn('退出登录', self.win.tg_logout, 'danger'))
         else:
             desc.set_tip('解析 Telegram 频道、群组里的视频和音频要先登录（公开频道也要）。可以扫码，也可以用手机号 + 验证码')
-            desc.set_status('未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）' +
+            desc.set_status('未登录。登录信息加密保存在本机（只有当前电脑用户能解开）' +
                             ('' if st.get('hasApi', True) else '；这个版本需要先填 API 凭据（登录窗口里有说明）'))
             box.addWidget(_btn('登录', lambda: self.win.tg_login(), 'primary'))
         desc.show()
@@ -755,7 +756,7 @@ class SettingsPanel(ui.Overlay):
     def _open_cookie_dir(self):
         from . import core
         os.makedirs(core.COOKIE_DIR, exist_ok=True)
-        os.startfile(core.COOKIE_DIR)
+        sysenv.open_path(core.COOKIE_DIR)
 
     def _sync_cookie_widgets(self):
         mode = self.cookie_mode.currentData()
@@ -1044,7 +1045,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
-        box.addWidget(_btn('打开', lambda: os.startfile(DATA)))
+        box.addWidget(_btn('打开', lambda: sysenv.open_path(DATA)))
         box.addWidget(_btn('导入旧版数据…', self._import_legacy))
         self._row(lay, '数据文件夹', '设置、历史记录、登录信息、头像和日志都在这里，卸载或升级软件不会丢：', box, status=DATA)
         lay.addSpacing(18)
@@ -1052,7 +1053,7 @@ class SettingsPanel(ui.Overlay):
         h.setSpacing(8)
         from .gui import GITHUB_URL
         h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
-        h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        h.addWidget(_btn('打开程序文件夹', lambda: sysenv.open_path(ROOT)))
         h.addStretch(1)
         lay.addLayout(h)
 
@@ -1069,7 +1070,7 @@ class SettingsPanel(ui.Overlay):
 
         def work():
             try:
-                self._sig.app_done.emit(app_update.check('windows', proxy=proxy), '')
+                self._sig.app_done.emit(app_update.check(app_update.current(), proxy=proxy), '')
             except Exception as e:  # noqa: BLE001
                 self._sig.app_done.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()

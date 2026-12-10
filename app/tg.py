@@ -43,7 +43,11 @@ def link_key(link):
 
 
 def system_proxy():
-    """Windows「设置 → 网络 → 代理」里设置的代理（Clash、v2rayN 的「系统代理」模式就是这个）。"""
+    """系统里设置的代理（Clash、v2rayN 等的「系统代理」模式就是这个；macOS 读「系统设置 → 网络 → 代理」）。"""
+    from . import sysenv
+    px = sysenv.proxy_for_engine() if sysenv.IS_MAC else ''
+    if px:
+        return px
     try:
         px = urllib.request.getproxies()
     except Exception:  # noqa: BLE001

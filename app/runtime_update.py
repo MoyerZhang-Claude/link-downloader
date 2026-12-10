@@ -2,9 +2,10 @@
 
 yt-dlp 从 2025.11 起解 YouTube 的验证要靠外部 JS 运行时（推荐 Deno）。普通用户的电脑上既没有 Deno 也没有 Node.js，
 YouTube 就会少清晰度或者直接失败。Deno 约 40 MB（解压后 110 MB），所以第一次解析 YouTube 时才下载一次：
-从 Deno 官方 GitHub Releases 下载 Windows 版 zip，用 GitHub API 给出的 sha256（asset.digest）核对后，
-解压到 %APPDATA%\\VideoDownloader\\runtime\\deno.exe；之后每周检查一次新版本。
-启动后第一次使用前还会核对 deno.exe 的哈希（数据目录用户可写，文件被换掉就删除重下，不运行来路不明的程序）。
+从 Deno 官方 GitHub Releases 下载对应系统的 zip（Windows：deno-x86_64-pc-windows-msvc.zip；macOS：
+deno-aarch64-apple-darwin.zip / deno-x86_64-apple-darwin.zip），用 GitHub API 给出的 sha256（asset.digest）核对后，
+解压到数据目录的 runtime/ 下；之后每周检查一次新版本。
+启动后第一次使用前还会核对 deno 的哈希（数据目录用户可写，文件被换掉就删除重下，不运行来路不明的程序）。
 """
 import hashlib
 import json
@@ -17,9 +18,10 @@ import urllib.request
 import zipfile
 
 from .config import DATA
+from . import sysenv
 
 RUNTIME_DIR = os.path.join(DATA, 'runtime')
-DENO = os.path.join(RUNTIME_DIR, 'deno.exe')
+DENO = os.path.join(RUNTIME_DIR, sysenv.exe('deno'))
 META = os.path.join(RUNTIME_DIR, 'runtime.json')
 CHECK_EVERY = 7 * 86400
 
@@ -41,11 +43,20 @@ def _log(level, msg):
 
 def _asset_name():
     arch = 'aarch64' if platform.machine().upper() in ('ARM64', 'AARCH64') else 'x86_64'
+    if sysenv.IS_MAC:
+        return f'deno-{arch}-apple-darwin.zip'
     return f'deno-{arch}-pc-windows-msvc.zip'
 
 
+def _zip_member():
+    """zip 里可执行文件的文件名（Windows：deno.exe；macOS：deno）。"""
+    return sysenv.exe('deno')
+
+
 def supported():
-    """只有 Windows 电脑版需要（安卓版用系统 WebView 的 V8）。"""
+    """只有电脑版（Windows / macOS）需要（安卓版用系统 WebView 的 V8）。"""
+    if sysenv.IS_MAC:
+        return platform.machine().upper() in ('ARM64', 'AARCH64', 'X86_64')
     return os.name == 'nt' and platform.machine().upper() in ('AMD64', 'X86_64', 'ARM64', 'AARCH64')
 
 
@@ -158,9 +169,11 @@ def install(progress=None, proxy=''):
         if h.hexdigest().lower() != sha:
             raise RuntimeError('下载的 YouTube 组件校验不通过（可能下载不完整），请重试')
         tmp_exe = DENO + '.new'
-        with zipfile.ZipFile(part) as z, z.open('deno.exe') as src, open(tmp_exe, 'wb') as dst:
+        with zipfile.ZipFile(part) as z, z.open(_zip_member()) as src, open(tmp_exe, 'wb') as dst:
             while chunk := src.read(1024 * 1024):
                 dst.write(chunk)
+        if sysenv.IS_MAC:
+            os.chmod(tmp_exe, 0o755)
         exe_sha = _sha256(tmp_exe)
         os.replace(tmp_exe, DENO)           # 正在被使用时会失败：下次再装
     finally:

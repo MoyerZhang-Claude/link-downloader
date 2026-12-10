@@ -1,0 +1,8 @@
+# 各平台发布用的二进制不要被换行符处理弄坏
+pan/bin/pan-engine binary
+ffmpeg/ffmpeg binary
+ffmpeg/ffprobe binary
+*.icns binary
+*.ttf binary
+*.png binary
+*.sh text eol=lf

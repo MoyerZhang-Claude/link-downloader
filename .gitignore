@@ -39,8 +39,9 @@ local.properties
 *.apk
 *.aab
 *.zip
-*.exe
-*.dll
+# 只忽略项目根目录的 Windows 构建产物；各平台发布用的二进制（pan/bin/pan-engine、ffmpeg/ffmpeg）要提交
+/*.exe
+/*.dll
 *.bak
 .gradle/
 /android/build/

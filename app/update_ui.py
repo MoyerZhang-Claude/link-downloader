@@ -68,6 +68,10 @@ def installed_copy():
 
 
 def can_install(rel):
+    """能不能在软件里下载并安装新版：目前只有 Windows 的安装包能做到（下载 exe、核对 sha256、静默安装）。
+    macOS 上「下载并安装」会打开下载页，让用户自己从 dmg 安装（安装包里有新的 App）。"""
+    if not sys.platform.startswith('win'):
+        return False
     return bool(installed_copy() and rel.get('digest') and rel.get('download')
                 and (rel.get('name') or '').endswith('-setup.exe'))
 
@@ -230,7 +234,9 @@ class UpdateDialog(ui.Dialog):
         for b, fn in ((self.go_btn, self._go), (self.later_btn, self._later)):
             b.clicked.disconnect()
             b.clicked.connect(fn)
-        if not self.direct and getattr(sys, 'frozen', False) and installed_copy():
+        if not self.direct and not sys.platform.startswith('win'):
+            self._set_status('新版安装包请在下载页下载；也可以留着当前版本继续用，更新内容只是说明。')
+        elif not self.direct and getattr(sys, 'frozen', False) and installed_copy():
             self._set_status('GitHub 没有给出这个安装包的校验值，为安全起见不自动安装：请到下载页手动下载。')
         self.sig = _Sig()
         self.sig.progress.connect(self._on_progress)

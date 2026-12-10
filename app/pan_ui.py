@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import icons, theme, ui
+from . import icons, sysenv, theme, ui
 from .folder_dialog import TextDialog
 from .history import PAN
 from .pan import (
@@ -65,15 +65,15 @@ def reveal(path):
     if not path:
         return
     if os.path.isfile(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        sysenv.reveal(path)
     elif os.path.isdir(path):
-        os.startfile(path)
+        sysenv.open_path(path)
     else:
         parent = os.path.dirname(path)
         while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
             parent = os.path.dirname(parent)
         if parent and os.path.isdir(parent):
-            os.startfile(parent)
+            sysenv.open_path(parent)
 
 
 def pixmap_from_data_uri(uri):
@@ -833,7 +833,7 @@ class PanCard(Card):
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         url = self.link.get('url', '')
         m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(self.share_url()))
-        m.addAction(ic('external'), '在浏览器里打开', lambda: os.startfile(url) if url else None)
+        m.addAction(ic('external'), '在浏览器里打开', lambda: sysenv.open_url(url) if url else None)
         if self.state == 'list':
             m.addAction(ic('refresh'), '重新读取', lambda: self.open())
         m.addSeparator()
@@ -1005,7 +1005,7 @@ class PanBatchView(Card):
         if st['total'] and st['done'] == st['total']:
             path = self.batch.location(self.win.pan)
             if path and os.path.exists(path):
-                os.startfile(path)
+                sysenv.open_path(path)
 
     def _primary(self):
         st = self.batch.stats(self.win.pan)
@@ -1016,7 +1016,7 @@ class PanBatchView(Card):
         elif st['total'] and st['done'] == st['total']:
             path = self.batch.location(self.win.pan)
             if path and os.path.exists(path):
-                os.startfile(path)
+                sysenv.open_path(path)
             else:
                 self.win.notify('文件已被移动或删除', 'error')
 
@@ -1203,7 +1203,7 @@ class QRLoginDialog(QDialog):
         self.status = _label('正在获取二维码…', 'meta')
         self.status.setAlignment(Qt.AlignCenter)
         v.addWidget(self.status)
-        note = _label('登录信息加密保存在本机（只有当前 Windows 用户能解开），只用于下载网盘分享。', 'hint', wrap=True)
+        note = _label('登录信息加密保存在本机（只有当前电脑用户能解开），只用于下载网盘分享。', 'hint', wrap=True)
         v.addWidget(note)
         btns = QHBoxLayout()
         token = _button('粘贴凭证登录…', self._token, 'ghost')
@@ -1521,11 +1521,7 @@ class PanMixin:
                 if self.settings.notify_done and not self.isActiveWindow():
                     self._tray_message(f'{what}下载完成', f'{b.title}（{st["files"]} 个文件）')
                 if self.settings.notify_sound:
-                    try:
-                        import winsound
-                        winsound.MessageBeep(winsound.MB_ICONASTERISK)
-                    except Exception:  # noqa: BLE001
-                        QApplication.beep()
+                    sysenv.beep()
             elif st['failed'] and getattr(b, '_warned', 0) != st['failed']:
                 b._warned = st['failed']
                 what = {'telegram': 'Telegram', 'torrent': 'BT '}.get(b.provider, '网盘')
