@@ -21,6 +21,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from . import APP_NAME, APP_VERSION, app_update, icons, proc_job, ui
+from . import sysenv as sysplat
 from .config import DATA, ROOT
 from .theme import c
 
@@ -64,12 +65,18 @@ def rich(text):
 
 def installed_copy():
     """是不是用安装包装的（程序文件夹里有卸载程序）：只有这种才能用新的安装包直接升级。"""
-    return bool(getattr(sys, 'frozen', False)) and os.path.exists(os.path.join(ROOT, 'unins000.exe'))
+    if not getattr(sys, 'frozen', False):
+        return False
+    if sys.platform == 'win32':
+        return os.path.exists(os.path.join(ROOT, 'unins000.exe'))
+    return os.path.exists(os.path.join(ROOT, 'uninstall'))     # macOS 的 .app / Linux 的安装目录
 
 
 def can_install(rel):
+    """能不能在软件里直接下载并安装：只有 Windows 的安装包（Inno Setup）能这样静默安装。
+    macOS 上没有安装包（目前只有源码运行），一律走「去下载页」。"""
     return bool(installed_copy() and rel.get('digest') and rel.get('download')
-                and (rel.get('name') or '').endswith('-setup.exe'))
+                and (rel.get('name') or '').endswith('-setup.exe') and sys.platform == 'win32')
 
 
 def clean_downloads():
@@ -88,13 +95,14 @@ def clean_downloads():
 
 
 def run_installer(path):
-    """启动安装程序（它不跟着软件一起退出）。/SILENT：不用再点一遍「下一步」，只显示安装进度，装完自动打开新版。"""
+    """启动安装程序（它不跟着软件一起退出）。/SILENT：不用再点一遍「下一步」，只显示安装进度，装完自动打开新版。
+    只有 Windows 能这样装（can_install 已经拦住了别的系统）。"""
     with proc_job.detached():
         try:
             subprocess.Popen([path, '/SILENT', '/NORESTART'], close_fds=True,
                              creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
         except OSError:
-            os.startfile(path, 'open', '/SILENT /NORESTART')
+            sysplat.open_path(path)
 
 
 class UpdateHint(ui._HoverButton):

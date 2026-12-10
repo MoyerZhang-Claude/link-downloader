@@ -93,8 +93,21 @@
 | 方式 | 说明 |
 | --- | --- |
 | 双击 `启动.bat` | 源码版，用项目里的 `.venv` 运行，可在设置里在线更新解析内核；第一次运行会先编译网盘引擎（需要 [Go](https://go.dev/dl/)） |
+| `./启动.command`（macOS / Linux） | 同上，macOS / Linux 用这个：第一次运行建 `.venv`、装依赖、编译网盘引擎（需要 Python 3.11+ 和 [Go](https://go.dev/dl/)），之后直接启动 |
 | `dist\链接解析下载器\链接解析下载器.exe` | 打包版（`打包.bat` 生成），整个 `链接解析下载器` 文件夹可以拷到别的电脑直接用 |
 | `dist\installer\LinkDownloader-x.x.x-windows-setup.exe` | 安装包（`打包.bat` 最后一步用 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 生成，配置在 `installer.iss`） |
+
+**macOS 说明**：源码版可以直接在 macOS 上运行（`./启动.command`），已适配的包括：
+
+- 视频解析 / 下载 / ffmpeg 合并 / 弹幕烧录 / 字幕：用系统里的 `ffmpeg`（`brew install ffmpeg`），没有自带的也能跑；
+- 内置浏览器登录、Cookie 刷新、网页资源嗅探：用本机的 Google Chrome / Microsoft Edge（和 Windows 一样通过 CDP）；
+- 登录信息加密：随机密钥存在登录钥匙串（Keychain），数据用 AES-256-GCM 加密；设置 / 历史 / 网盘数据放在
+  `~/Library/Application Support/VideoDownloader`；
+- 网盘引擎：`pan-engine`（Go 编译，macOS 上没有 `.exe` 后缀），百度网盘 / 夸克 / 123 / Mega / BT / Telegram 与 Windows 版同一套；
+- YouTube 组件：第一次解析 YouTube 时自动下载 Deno 的 macOS 版。
+
+暂未适配：全局快捷键（macOS 上需要申请辅助功能 / 事件监听权限，目前不注册）、Windows 安装包自动升级
+（macOS 上没有安装包，更新只提示到发布页）。打包成 `.app` / `.dmg` 也还没做。
 
 ## 使用
 
@@ -117,7 +130,7 @@
 ## 网盘分享
 
 支持 **百度网盘、夸克网盘、123云盘、Mega**。网盘部分来自同一作者的 [PanDL 网盘下载器](https://github.com/MoyerZhang-Claude/cloud-drive-link-parsing)，
-它的下载核心（Go 编写，源码在 `pan\`）编译成 `pan-engine.exe` 在后台运行，界面和视频部分是同一套。
+它的下载核心（Go 编写，源码在 `pan\`）编译成 `pan-engine.exe`（macOS / Linux 上是 `pan-engine`）在后台运行，界面和视频部分是同一套。
 
 1. 粘贴分享链接，提取码写在链接里（`?pwd=xxxx`）或文字里（「提取码：xxxx」）都能自动识别；没有提取码时卡片里会让你输入。
 2. 卡片里列出分享的文件：勾选文件或整个文件夹（点开文件夹才会读取里面的内容，可以只勾其中几个），点 **下载**。

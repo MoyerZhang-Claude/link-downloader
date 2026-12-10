@@ -2,17 +2,22 @@
 
 B站登录、网站 Cookie 这类能直接当成账号用的东西不落明文：
 - Windows：用系统的 DPAPI 加密，只有当前 Windows 用户能解开（和谷歌云盘令牌、网盘账号同一种做法）。
+- macOS：随机生成一把 256 位密钥存在登录钥匙串（Keychain，只有当前用户能读），数据用 AES-256-GCM 加密。
+  这样拷走数据目录也解不开；和 Windows 的 DPAPI 一样是「本机本用户」级别。
 - 安卓：android_bridge 启动时用 set_backend() 装上 Kotlin 端的加解密（密钥在 Android Keystore 里，导不出来）。
 文件格式：4 字节标记 + 密文。读出来只放在内存里，不写临时文件。
 """
 import ctypes
+import ctypes.util
 import http.cookiejar
 import json
 import os
+import sys
 import threading
 
 MAGIC = b'VDS1'             # 加密的
 MAGIC_PLAIN = b'VDS0'       # 这个平台没有可用的加密（只在开发环境里出现）
+MAGIC_MAC = b'VDM1'         # macOS：Keychain 里的密钥 + AES-256-GCM
 
 _backend = None             # (加密函数, 解密函数)：bytes -> bytes
 _lock = threading.Lock()
@@ -46,8 +51,81 @@ def dpapi(data, protect):
 
 
 def available():
-    """这台设备能不能真的加密（安卓装了 Keystore 后端，或者是 Windows）"""
-    return bool(_backend) or os.name == 'nt'
+    """这台设备能不能真的加密（安卓装了 Keystore 后端、Windows 有 DPAPI、macOS 有钥匙串）"""
+    return bool(_backend) or os.name == 'nt' or sys.platform == 'darwin'
+
+
+# ---------------------------------------------------------------- macOS：钥匙串里的密钥 + AES-256-GCM
+_KEYCHAIN_SERVICE = 'LinkDownloader'
+_KEYCHAIN_ACCOUNT = 'secure-store-key'
+_mac_key = None
+
+
+def _keychain():
+    """Security.framework：读 / 写登录钥匙串。找不到库时返回 None（开发环境不至于崩）。"""
+    try:
+        return ctypes.CDLL(ctypes.util.find_library('Security'))
+    except (OSError, TypeError):
+        return None
+
+
+def _keychain_get(sec):
+    """读出钥匙串里的密钥；没有返回 None。"""
+    length, data = ctypes.c_uint32(), ctypes.c_void_p()
+    svc, acct = _KEYCHAIN_SERVICE.encode(), _KEYCHAIN_ACCOUNT.encode()
+    st = sec.SecKeychainFindGenericPassword(None, len(svc), svc, len(acct), acct,
+                                           ctypes.byref(length), ctypes.byref(data), None)
+    if st != 0 or not data:
+        return None
+    try:
+        return ctypes.string_at(data, length.value)
+    finally:
+        sec.SecKeychainItemFreeContent(None, data)
+
+
+def _keychain_set(sec, key):
+    """把密钥写进钥匙串（已经有了就覆盖）。返回是否成功。"""
+    svc, acct = _KEYCHAIN_SERVICE.encode(), _KEYCHAIN_ACCOUNT.encode()
+    item = ctypes.c_void_p()
+    st = sec.SecKeychainFindGenericPassword(None, len(svc), svc, len(acct), acct, None, None, ctypes.byref(item))
+    if st == 0:
+        return sec.SecKeychainItemModifyContent(item, None, len(key), key) == 0
+    return sec.SecKeychainAddGenericPassword(None, len(svc), svc, len(acct), acct, len(key), key,
+                                             ctypes.byref(item)) == 0
+
+
+def _mac_cipher_key(create=True):
+    """这台 Mac 上的加密密钥（32 字节）。第一次用时随机生成并存进登录钥匙串。
+    钥匙串不可用时返回 None，调用方退回不解密 / 明文（见 protect）。"""
+    global _mac_key
+    if _mac_key is not None:
+        return _mac_key
+    from . import _aes  # 延后导入：只有 macOS 才用
+    sec = _keychain()
+    if sec is None:
+        return None
+    with _lock:
+        if _mac_key is not None:
+            return _mac_key
+        key = _keychain_get(sec)
+        if key is None:
+            if not create:
+                return None
+            key = os.urandom(32)
+            if not _keychain_set(sec, key):
+                return None
+        if len(key) != 32:
+            return None
+        _mac_key = key
+    return _mac_key
+
+
+def _mac_protect(data, protect):
+    key = _mac_cipher_key(create=protect)
+    if key is None:
+        return None
+    from . import _aes
+    return _aes.gcm_encrypt(key, data) if protect else _aes.gcm_decrypt(key, data)
 
 
 def protect(data):
@@ -55,6 +133,10 @@ def protect(data):
         return MAGIC + _backend[0](data)
     if os.name == 'nt':
         return MAGIC + dpapi(data, True)
+    if sys.platform == 'darwin':
+        blob = _mac_protect(data, True)
+        if blob is not None:
+            return MAGIC_MAC + blob
     return MAGIC_PLAIN + data
 
 
@@ -62,6 +144,14 @@ def unprotect(blob):
     head, body = blob[:4], blob[4:]
     if head == MAGIC_PLAIN:
         return body
+    if head == MAGIC_MAC:
+        try:
+            out = _mac_protect(body, False)
+        except Exception as e:  # noqa: BLE001 - 换了 Mac / 钥匙串里没这把钥匙
+            raise OSError('这台设备解不开这个文件') from e
+        if out is None:
+            raise OSError('这台设备解不开这个文件')
+        return out
     if head != MAGIC:
         raise ValueError('不是加密的登录信息文件')
     if _backend:

@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import urllib.request
 
 from . import APP_VERSION
@@ -33,9 +34,19 @@ _API = f'https://api.github.com/repos/{REPO}/releases/latest'
 _ASSET = {
     'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-windows(?:-setup\.exe|\.zip)$'),
     'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
+    # 还没有 macOS 安装包：发布页上有的话自动认出来（和 Windows 一样带版本号）
+    'macos': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-macos(?:-setup\.(?:dmg|pkg|zip)|\.(?:dmg|pkg|zip))$'),
 }
-_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
+_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'macos': ('电脑版', 'macOS', 'Mac', '桌面版'),
+                  'android': ('安卓版', 'Android', '手机版', '移动版')}
+# 「电脑版」这类标签是 Windows 和 macOS 共用的：过滤时不能把它当成另一端独有的，否则 Windows 会把电脑版条目跳过去
+_TAG_FAMILY = {'windows': 'desktop', 'macos': 'desktop', 'android': 'mobile'}
 GROUPS = ('新功能', '改进', '修复')
+
+
+def current_platform():
+    """当前系统对应的发布包里那一端的名字。Linux 暂时跟着 Windows 的判断走（会提示去下载页）。"""
+    return 'macos' if sys.platform == 'darwin' else 'windows'
 
 
 def _norm(v):
@@ -53,7 +64,10 @@ def parse_notes(body, platform):
                     and not lines[i].strip().startswith('###')), len(lines))
         lines = lines[start + 1:end]
     mine = _PLATFORM_TAGS.get(platform, ())
-    others = [t for p, tags in _PLATFORM_TAGS.items() if p != platform for t in tags]
+    family = _TAG_FAMILY.get(platform)
+    # 另一端的标签：手机版 / 安卓版 对电脑版是「别人」；电脑版 / 桌面版 对安卓是「别人」。
+    # Windows 和 macOS 同属电脑版，互相不算「别人」。
+    others = [t for p, tags in _PLATFORM_TAGS.items() if _TAG_FAMILY.get(p) != family for t in tags]
     groups, plain = [], []
     cur = None
     skipping = False

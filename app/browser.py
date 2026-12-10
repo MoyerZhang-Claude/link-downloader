@@ -15,10 +15,12 @@
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 
 from .config import DATA
+from . import sysenv as sysplat
 
 PROFILE_DIR = os.path.join(DATA, 'browser')
 _PORT_FILE = os.path.join(PROFILE_DIR, 'DevToolsActivePort')
@@ -48,6 +50,13 @@ def _app_path(exe):
 
 def find_browser():
     """电脑上的 Edge（优先）或 Chrome：返回 (路径, 名字)；都没有返回 (None, '')。"""
+    if sys.platform == 'darwin':
+        for name, app in (('Edge', 'Microsoft Edge.app'), ('Chrome', 'Google Chrome.app')):
+            for root in ('/Applications', os.path.expanduser('~/Applications')):
+                exe = os.path.join(root, app, 'Contents', 'MacOS', app[:-4])
+                if os.path.isfile(exe):
+                    return exe, name
+        return None, ''
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     cands = [('msedge.exe', 'Edge', r'Microsoft\Edge\Application\msedge.exe'),
@@ -63,7 +72,7 @@ def find_browser():
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return sys.platform in ('win32', 'darwin') and bool(find_browser()[0])
 
 
 # ---------------------------------------------------------------- CDP 连接
@@ -236,8 +245,7 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            sysplat.terminate_process(self.proc.pid, force=True, children=True)
         try:
             os.remove(_PORT_FILE)
         except OSError:
@@ -254,6 +262,8 @@ _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 def profile_processes():
     """用这个配置目录运行着的浏览器进程：[(进程号, 是不是主进程)]。"""
+    if sys.platform == 'darwin':
+        return _profile_processes_mac()
     needle = PROFILE_DIR.replace("'", "''")
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
           f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{needle}') }} | "
@@ -268,6 +278,26 @@ def profile_processes():
         parts = line.split()
         if len(parts) == 2 and parts[0].isdigit():
             rows.append((int(parts[0]), parts[1] == '1'))
+    return rows
+
+
+def _profile_processes_mac():
+    """macOS：ps 列出所有进程，按命令行里有没有 --user-data-dir=<本软件的配置目录> 过滤；
+    没有 --type= 的是主进程（浏览器主进程不带这个参数）。"""
+    try:
+        out = subprocess.run(['ps', '-axo', 'pid=,args='], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.splitlines():
+        line = line.strip()
+        pid, _, args = line.partition(' ')
+        if not pid.isdigit() or PROFILE_DIR not in args:
+            continue
+        if 'Google Chrome' not in args and 'Microsoft Edge' not in args and 'Chromium' not in args \
+                and 'chrome' not in args and 'msedge' not in args:
+            continue
+        rows.append((int(pid), '--type=' not in args))
     return rows
 
 
@@ -295,13 +325,13 @@ def close_plain(timeout=10):
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            sysplat.terminate_process(pid, force=False)
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        sysplat.terminate_process(pid, force=True, children=True)
     if procs:
         time.sleep(1)
 

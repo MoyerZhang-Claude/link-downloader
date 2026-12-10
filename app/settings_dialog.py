@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
+from . import sysenv as sysplat
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
@@ -268,7 +269,7 @@ class SettingsPanel(ui.Overlay):
         seg = Segmented([('system', 'monitor', '跟随系统'), ('light', 'sun', '浅色'), ('dark', 'moon', '深色')],
                         self.s.theme)
         seg.changed.connect(self.win.apply_theme)
-        self._row(lay, '主题', '跟随 Windows 的浅色 / 深色设置，或固定一种', seg)
+        self._row(lay, '主题', f'跟随 {("Windows" if sys.platform == "win32" else "系统")} 的浅色 / 深色设置，或固定一种', seg)
         self._row(lay, '深色时用纯黑（OLED）', '背景变成纯黑，OLED 屏上黑色部分不发光、更省电。已针对纯黑做了护眼处理：'
                   '文字不用纯白、滚动的内容放在深灰卡片上减少拖影、用细边框分层。看久了累眼可以关掉，用官方的深灰色',
                   self._toggle('dark_oled', on_change=self.win.apply_oled))
@@ -298,13 +299,19 @@ class SettingsPanel(ui.Overlay):
         nick.editingFinished.connect(set_nick)
         self._row(lay, '首页该怎么称呼你？', '显示在首页的问候语里，比如「晚上好，Moyer」；留空就只打招呼', nick)
         self._section(lay, '后台与快捷键')
-        self._row(lay, '关闭窗口时缩小到托盘', '下载在后台继续；右键托盘图标选「退出」才会真正退出', self._toggle('close_to_tray'))
+        self._row(lay, '关闭窗口时缩小到托盘',
+                  '下载在后台继续；右键菜单栏里的托盘图标选「退出」才会真正退出' if sys.platform == 'darwin'
+                  else '下载在后台继续；右键托盘图标选「退出」才会真正退出', self._toggle('close_to_tray'))
         self.hotkey_edit = QLineEdit(self.s.hotkey)
         self.hotkey_edit.setPlaceholderText('例如 Ctrl+Alt+D')
         self.hotkey_edit.setFixedWidth(180)
+        self.hotkey_edit.setEnabled(hotkey.supported())
         self.hotkey_edit.editingFinished.connect(self._set_hotkey)
-        self.hotkey_desc = self._row(lay, '全局快捷键', '在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用',
-                                     self.hotkey_edit)
+        self.hotkey_desc = self._row(
+            lay, '全局快捷键',
+            '在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用' if hotkey.supported()
+            else '这个系统暂不支持全局快捷键（目前只有 Windows）。可以点首页的「粘贴并解析」按钮',
+            self.hotkey_edit)
         self._row(lay, '剪贴板提示', '复制了新链接、切回本窗口时，在输入框上方提示是否解析',
                   self._toggle('auto_parse_clipboard'))
 
@@ -325,8 +332,8 @@ class SettingsPanel(ui.Overlay):
         latin = [f for f in fams if not f.startswith('@')]
         self._row(lay, '英文字体', '界面里的英文和数字用这个字体；中文不受影响。可以选电脑上已经安装的任何字体',
                   self._font_combo('font_latin', [('', '默认（VDSans，开源）')] + [(f, f) for f in latin], 260))
-        self._row(lay, '中文字体', '界面里的中文用这个字体', self._font_combo('font_cjk', [('', '默认（微软雅黑）')] +
-                                                                [(f, f) for f in cjk if f != 'Microsoft YaHei UI'], 260))
+        self._row(lay, '中文字体', '界面里的中文用这个字体', self._font_combo('font_cjk',
+                  [('', f'默认（{theme.DEFAULT_CJK_NAME}）')] + [(f, f) for f in cjk], 260))
         self._row(lay, '标题字体', '首页问候语、页面标题等用的衬线字体（英文部分）',
                   self._font_combo('font_serif', [('', '默认（VDSerif，开源）')] + [(f, f) for f in latin], 260))
         self._section(lay, '预览')
@@ -755,7 +762,7 @@ class SettingsPanel(ui.Overlay):
     def _open_cookie_dir(self):
         from . import core
         os.makedirs(core.COOKIE_DIR, exist_ok=True)
-        os.startfile(core.COOKIE_DIR)
+        sysplat.open_path(core.COOKIE_DIR)
 
     def _sync_cookie_widgets(self):
         mode = self.cookie_mode.currentData()
@@ -1044,7 +1051,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
-        box.addWidget(_btn('打开', lambda: os.startfile(DATA)))
+        box.addWidget(_btn('打开', lambda: sysplat.open_path(DATA)))
         box.addWidget(_btn('导入旧版数据…', self._import_legacy))
         self._row(lay, '数据文件夹', '设置、历史记录、登录信息、头像和日志都在这里，卸载或升级软件不会丢：', box, status=DATA)
         lay.addSpacing(18)
@@ -1052,7 +1059,7 @@ class SettingsPanel(ui.Overlay):
         h.setSpacing(8)
         from .gui import GITHUB_URL
         h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
-        h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        h.addWidget(_btn('打开程序文件夹', lambda: sysplat.open_path(ROOT)))
         h.addStretch(1)
         lay.addLayout(h)
 
@@ -1069,7 +1076,7 @@ class SettingsPanel(ui.Overlay):
 
         def work():
             try:
-                self._sig.app_done.emit(app_update.check('windows', proxy=proxy), '')
+                self._sig.app_done.emit(app_update.check(app_update.current_platform(), proxy=proxy), '')
             except Exception as e:  # noqa: BLE001
                 self._sig.app_done.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()

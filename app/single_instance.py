@@ -28,8 +28,14 @@ def default_name():
 class SingleInstance:
     def __init__(self, name=None):
         name = name or default_name()
+        self._name = name
+        self._lock_path = None
         self._mutex = self._event = None
+        self._lock_fd = None
         self.primary = True
+        if sys.platform == 'darwin' or sys.platform.startswith('linux'):
+            self._acquire_posix(name)
+            return
         if sys.platform != 'win32':
             return
         self._kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -63,10 +69,51 @@ class SingleInstance:
             self.close()
             raise
 
+    def _acquire_posix(self, name):
+        """macOS / Linux：数据目录里放一个锁文件，用 flock 独占（进程退出、崩溃时由系统自动释放）。
+        拿不到锁说明已经有一份在跑：只通知它显示窗口，自己不当主进程。"""
+        import fcntl
+        from .config import DATA
+        os.makedirs(DATA, exist_ok=True)
+        path = os.path.join(DATA, name.replace('/', '_') + '.lock')
+        self._lock_path = path
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._lock_fd = fd          # 别关：关了会释放锁（本来也没拿到）
+            self.primary = False
+            self._signal_existing(path)
+            return
+        self._lock_fd = fd
+        self.primary = True
+
+    def _signal_existing(self, path):
+        """让已经在跑的那份显示窗口：往锁文件旁边写一个「唤醒」文件，主进程每 150ms 看一次。"""
+        try:
+            open(path + '.activate', 'w').close()
+        except OSError:
+            pass
+
     def activation_requested(self):
+        if self._lock_path is not None:
+            path = self._lock_path + '.activate'
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return True
+            return False
         return bool(self._event and self._kernel.WaitForSingleObject(self._event, 0) == 0)
 
     def close(self):
+        if self._lock_fd is not None:
+            try:
+                os.close(self._lock_fd)       # 关掉 fd 就释放 flock
+            except OSError:
+                pass
+            self._lock_fd = None
         if self._mutex:
             if self.primary:
                 self._kernel.ReleaseMutex(self._mutex)

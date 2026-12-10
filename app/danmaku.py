@@ -3,6 +3,7 @@
 生成的 .ass 与视频同名放在一起，PotPlayer、MPC-HC、VLC、mpv 等播放器会自动加载，离线观看也有弹幕。
 """
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 SCROLL_SECONDS = 8.0      # 滚动弹幕从右到左用时
@@ -53,7 +54,11 @@ def parse_xml(data):
     return items
 
 
-def to_ass(items, width=1920, height=1080, font='Microsoft YaHei', base_size=None):
+_DEFAULT_FONT = 'Microsoft YaHei' if sys.platform == 'win32' else ('PingFang SC' if sys.platform == 'darwin' else
+                                                                   'Noto Sans CJK SC')
+
+
+def to_ass(items, width=1920, height=1080, font=_DEFAULT_FONT, base_size=None):
     width, height = int(width or 1920), int(height or 1080)
     base = base_size or _base_size(width, height)
     alpha = f'{round((1 - OPACITY) * 255):02X}'
@@ -235,6 +240,8 @@ def _work_dir(out_path):
 
 def _encoder_args(ffprobe, video, fps):
     kbps = 0
+    if not ffprobe:
+        return _encoder_args_plain(fps)
     try:
         out = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                               'stream=bit_rate:format=bit_rate', '-of', 'default=nw=1:nk=1', video],
@@ -247,7 +254,15 @@ def _encoder_args(ffprobe, video, fps):
             '-pix_fmt:v:0', 'yuv420p']
 
 
+def _encoder_args_plain(fps):
+    cap = min(16000, max(3000, int(1700 * 3.5 * (1.4 if fps > 60 else 1.0))))
+    return ['-c:v:0', 'libx264', '-preset', 'faster', '-crf', '23', '-maxrate', f'{cap}k', '-bufsize', f'{cap * 2}k',
+            '-pix_fmt:v:0', 'yuv420p']
+
+
 def _has_cover(ffprobe, video):
+    if not ffprobe:
+        return False
     try:
         out = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v', '-show_entries',
                               'stream_disposition=attached_pic', '-of', 'csv=p=0', video],
@@ -257,6 +272,13 @@ def _has_cover(ffprobe, video):
         return False
 
 
+def _ffprobe(ffmpeg):
+    """和 ffmpeg 放在一起的 ffprobe（Windows 是 ffprobe.exe）。找不到时返回 None，调用方当没有封面处理。"""
+    name = 'ffprobe.exe' if sys.platform == 'win32' else 'ffprobe'
+    path = os.path.join(os.path.dirname(ffmpeg), name)
+    return path if os.path.isfile(path) else None
+
+
 def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=None, should_stop=None):
     """把 ASS 弹幕按 fps 帧率画进视频；被取消时抛 InterruptedError。"""
     work = _work_dir(out_path)
@@ -264,13 +286,13 @@ def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=N
         # ass 滤镜对路径里的盘符冒号、方括号等很敏感：复制成简单文件名，并在临时目录里运行
         shutil.copyfile(ass_file, os.path.join(work, 'dm.ass'))
         tmp_out = os.path.join(work, 'out.mp4')
-        has_cover = _has_cover(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video))
+        has_cover = _has_cover(_ffprobe(ffmpeg), os.path.abspath(video))
         # 弹幕只画到主画面上；原视频里嵌的封面（attached_pic）原样带过去，资源管理器里照样显示封面
         maps = ['-map', '0:v:0', '-map', '0:a?'] + (
             ['-map', '0:v:1', '-c:v:1', 'copy', '-disposition:v:1', 'attached_pic'] if has_cover else [])
         cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-i', os.path.abspath(video), *maps,
                '-filter:v:0', f'fps={fps},ass=dm.ass',
-               *_encoder_args(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video), fps),
+               *_encoder_args(_ffprobe(ffmpeg), os.path.abspath(video), fps),
                '-c:a', 'copy', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp_out]
         proc = subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=_NO_WINDOW | _LOW_PRIORITY, text=True, encoding='utf-8', errors='replace')

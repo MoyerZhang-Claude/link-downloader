@@ -27,7 +27,9 @@ from .config import ROOT
 log = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(USER_DIR, 'pan')
-OLD_PANDL_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'PanDL')
+# 老版 PanDL 网盘下载器的数据目录（它只在 Windows 上发布过；别的系统上这个路径不存在，import 时会跳过）
+OLD_PANDL_DIR = (os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'PanDL')
+                 if sys.platform == 'win32' else '')
 
 # 平台 ID → 名称（顺序就是界面里的顺序）
 PROVIDERS = {'baidu': '百度网盘', 'quark': '夸克网盘', 'pan123': '123云盘', 'mega': 'Mega',
@@ -71,14 +73,18 @@ def magnet_links(text):
 
 
 def engine_path():
-    """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。"""
+    """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。
+    Windows 的文件名是 pan-engine.exe，macOS / Linux 是 pan-engine。"""
+    name = 'pan-engine.exe' if sys.platform == 'win32' else 'pan-engine'
     if getattr(sys, 'frozen', False):
-        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), 'pan-engine.exe')
-    return os.path.join(ROOT, 'pan', 'bin', 'pan-engine.exe')
+        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), name)
+    return os.path.join(ROOT, 'pan', 'bin', name)
 
 
 def migrate_pandl_accounts():
     """用过 PanDL 网盘下载器时，把它保存的网盘账号复制过来（同一个 Windows 用户才能解密，换电脑无效）。"""
+    if not OLD_PANDL_DIR:
+        return
     src = os.path.join(OLD_PANDL_DIR, 'accounts.dat')
     dst = os.path.join(DATA_DIR, 'accounts.dat')
     if os.path.isfile(src) and not os.path.exists(dst):

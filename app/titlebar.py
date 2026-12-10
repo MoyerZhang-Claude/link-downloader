@@ -13,9 +13,10 @@ from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QHBo
 
 from .theme import c
 
-TITLE_H = 36            # 顶部可以拖动窗口的高度（逻辑像素）：和 Claude 桌面 App 主窗口的标题栏一样高
+TITLE_H = 0 if sys.platform != 'win32' else 36   # 顶部可以拖动窗口的高度（逻辑像素）：和 Claude 桌面 App 主窗口的标题栏一样高。
+# macOS / Linux 用系统自带的标题栏，界面里不再预留这一行（否则顶上空出一条 36px 的空白带）。
 BTN_W = 46
-CAPTION_W = BTN_W * 3   # 右上角三个窗口按钮占的宽度：放在标题栏这一行的页面按钮要让开这一段
+CAPTION_W = 0 if sys.platform != 'win32' else BTN_W * 3   # 右上角三个窗口按钮占的宽度：放在标题栏这一行的页面按钮要让开这一段
 
 WM_NCCALCSIZE, WM_NCHITTEST = 0x0083, 0x0084
 WM_POWERBROADCAST, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC = 0x0218, 0x0007, 0x0012

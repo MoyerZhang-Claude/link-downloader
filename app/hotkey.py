@@ -1,4 +1,6 @@
-"""Windows 全局快捷键（RegisterHotKey）：软件在后台或最小化到托盘时也能响应。"""
+"""全局快捷键（RegisterHotKey）：软件在后台或最小化到托盘时也能响应。
+
+Windows 用 RegisterHotKey；macOS / Linux 目前没有实现（注册返回 False，界面会提示去设置里换一个）。"""
 import ctypes
 import sys
 from ctypes import wintypes
@@ -11,8 +13,13 @@ _MODS = {'ctrl': MOD_CONTROL, 'control': MOD_CONTROL, 'alt': MOD_ALT, 'shift': M
 HOTKEY_ID = 0xB17E
 
 
+def supported():
+    """这台系统有没有全局快捷键（目前只有 Windows 有实现）。"""
+    return sys.platform == 'win32'
+
+
 def parse(seq):
-    """'Ctrl+Alt+D' → (修饰键, 虚拟键码)；格式不对返回 None。"""
+    """'Ctrl+Alt+D' → (修饰键, 虚拟键码)；格式不对返回 None。macOS 上 Cmd（⌘）也认作 win 修饰键。"""
     parts = [p.strip().lower() for p in (seq or '').replace(' ', '').split('+') if p.strip()]
     if len(parts) < 2:
         return None
@@ -59,9 +66,9 @@ class GlobalHotkey(QObject):
             app.installNativeEventFilter(self._filter)
 
     def register(self, seq):
-        """注册（会先取消旧的）。返回 True / False（快捷键格式不对或已被其它程序占用）。"""
+        """注册（会先取消旧的）。返回 True / False（快捷键格式不对、已被其它程序占用、或这个系统不支持）。"""
         self.unregister()
-        if sys.platform != 'win32' or not seq:
+        if not supported() or not seq:
             return False
         parsed = parse(seq)
         if not parsed:

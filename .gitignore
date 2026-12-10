@@ -64,3 +64,6 @@ pan/internal/provider/telegram/builtin/api.txt
 
 # 开发交接记录（本地用，含测试账号/链接说明）
 /开发交接/
+
+# 编译出来的网盘引擎（各平台自己编，见 编译网盘引擎.bat / 启动.command）
+pan/bin/

@@ -13,9 +13,17 @@ def app_root():
 
 
 def data_root():
-    """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
-    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
-    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    """用户数据目录：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
+    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。
+    - Windows：%APPDATA%\\VideoDownloader
+    - macOS：~/Library/Application Support/VideoDownloader
+    - 其它（Linux）：$XDG_DATA_HOME/VideoDownloader 或 ~/.local/share/VideoDownloader"""
+    if sys.platform == 'win32':
+        return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    if sys.platform == 'darwin':
+        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'VideoDownloader')
+    return os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'share'),
+                        'VideoDownloader')
 
 
 ROOT = app_root()
@@ -219,7 +227,11 @@ class Settings:
 
 
 def ffmpeg_dir():
+    """ffmpeg / ffprobe 所在的目录：优先用程序目录里自带的（Windows 安装包带 ffmpeg\\ffmpeg.exe），
+    没有就找系统 PATH 里的 ffmpeg（macOS 用 Homebrew 装的、Linux 用包管理器装的）。都找不到返回 None。"""
+    exe = 'ffmpeg.exe' if sys.platform == 'win32' else 'ffmpeg'
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, exe)):
             return d
-    return None
+    found = shutil.which('ffmpeg')
+    return os.path.dirname(found) if found else None

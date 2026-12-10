@@ -23,6 +23,7 @@ _PARAM = re.compile(r'(?i)(?<![\w.\-])(' + '|'.join(re.escape(n) for n in sorted
                     + r'|__secure-[\w\-]+)=([^&;\s\'"<>#]+)')
 _HEADER = re.compile(r'(?i)\b((?:set-)?cookie|authorization)\b(["\']?\s*[:=]\s*)[^\r\n]+')
 _HOME = re.compile(r'(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\s:*?"<>|]+')
+_HOME_POSIX = re.compile(r'(?i)(?<![\w.\-])/(?:Users|home)/[^/\s:*?"<>|\'"]+')     # macOS / Linux 的用户目录
 
 
 def redact(text):
@@ -34,6 +35,8 @@ def redact(text):
         text = _HEADER.sub(lambda m: f'{m.group(1)}{m.group(2)}***', text)
     if ':' in text:
         text = _HOME.sub('%USERPROFILE%', text)
+    if '/Users/' in text or '/home/' in text or '/users/' in text.lower():
+        text = _HOME_POSIX.sub('%USERPROFILE%', text)
     return text
 
 

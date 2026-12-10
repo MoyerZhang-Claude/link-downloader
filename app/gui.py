@@ -27,6 +27,7 @@ from . import (
     APP_NAME, APP_VERSION, avatar, bilibili, core, core_update, greetings, icons, pan, proc_job, runtime_update,
     logsafe, task_store, theme, ui,
 )
+from . import sysenv as sysplat
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
 from .episode_dialog import EpisodeDialog
@@ -36,6 +37,7 @@ from .pan_ui import PanMixin
 from .search_panel import SearchPanel
 from .history import PAN, VIDEO, History, video_key
 from .hotkey import GlobalHotkey
+from . import hotkey as hotkeylib
 from .section_dialog import SectionDialog
 from .settings_dialog import SettingsPanel
 from .theme import c
@@ -101,10 +103,7 @@ greeting = greetings.greeting       # 首页问候语：按时间、星期、节
 
 
 def reveal_in_explorer(path):
-    if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-    elif path and os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
+    sysplat.reveal(path)
 
 
 def app_icon_path():
@@ -489,7 +488,7 @@ class HistoryRow(QWidget):
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(2)
         for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
+                ('play_circle', '打开', lambda: sysplat.open_path(h['filepath']), exists),
                 ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
                 ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
                 ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
@@ -517,7 +516,7 @@ class HistoryRow(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         if self.exists:
-            os.startfile(self.h['filepath'])
+            sysplat.open_path(self.h['filepath'])
 
     def paintEvent(self, e):
         if self.underMouse():
@@ -1254,7 +1253,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _open_recent(self, h):
         if h['filepath'] and os.path.exists(h['filepath']):
-            os.startfile(h['filepath'])
+            sysplat.open_path(h['filepath'])
         else:
             self.notify('文件已被移动或删除，可以右键「重新解析」再下载一次', 'error')
 
@@ -1263,7 +1262,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         exists = bool(h['filepath']) and os.path.exists(h['filepath'])
-        a = m.addAction(ic('play_circle'), '打开', lambda: os.startfile(h['filepath']))
+        a = m.addAction(ic('play_circle'), '打开', lambda: sysplat.open_path(h['filepath']))
         a.setEnabled(exists)
         a = m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']))
         a.setEnabled(exists)
@@ -1822,7 +1821,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _page_header(self, title, right_widgets=(), sub=None):
         w = clear_widget()
         v = QVBoxLayout(w)
-        # 大标题放在标题栏那一行（TITLE_H）下面再空 12px：窗口窄时右边的按钮正好在最小化 / 关闭下面，不能挨着
+        # 大标题放在标题栏那一行（TITLE_H）下面再空 12px：窗口窄时右边的按钮正好在最小化 / 关闭下面，不能挨着。
+        # 有系统标题栏的平台（macOS / Linux）TITLE_H 是 0，只要那 12px 就够了。
         v.setContentsMargins(0, TITLE_H + 12, 0, 12)
         v.setSpacing(6)
         h = QHBoxLayout()
@@ -2732,7 +2732,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                             f'{when} 下载的：{os.path.basename(done_before[0]["filepath"])}',
                             (('取消', None, ''), ('重新下载', 'again', ''), ('打开已有文件', 'open', 'primary')), width=520)
             if choice == 'open':
-                os.startfile(done_before[0]['filepath'])
+                sysplat.open_path(done_before[0]['filepath'])
                 return False
             if choice != 'again':
                 return False
@@ -2905,7 +2905,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
         path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
         if path and os.path.exists(path):
-            os.startfile(path)
+            sysplat.open_path(path)
         else:
             self.notify('文件不存在（可能已被移动或删除）', 'error')
 
@@ -3257,11 +3257,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.hotkey.unregister()
             return
         if not self.hotkey.register(seq):
-            msg = f'全局快捷键 {seq} 注册失败（可能被其它程序占用），可在设置里换一个'
+            if hotkeylib.supported():
+                msg = f'全局快捷键 {seq} 注册失败（可能被其它程序占用），可在设置里换一个'
+            else:
+                msg = '这个系统还不支持全局快捷键，解析剪贴板里的链接请用「粘贴并解析」按钮'
             self._append_log('warning', msg)
             if not silent:
                 self.notify(msg, 'error')
-            else:
+            elif hotkeylib.supported():
                 QTimer.singleShot(1500, lambda: self.notify(msg, 'error'))
 
     # ------------------------------------------------------------ 解析内核更新
@@ -3394,7 +3397,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         args = [sys.executable, *sys.argv[1:]] if getattr(sys, 'frozen', False) else [sys.executable, *sys.argv]
         try:
             with proc_job.detached():   # 不跟着本进程一起被结束
-                subprocess.Popen(args, cwd=os.getcwd(), close_fds=True)
+                subprocess.Popen(args, cwd=os.getcwd(), close_fds=True,
+                                 start_new_session=True)      # 开新会话：终端关掉时不会被 SIGHUP 带走
         except OSError as e:
             log.warning('重启失败: %s', e)
 
@@ -3433,7 +3437,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             if clean:
                 update_ui.clean_downloads()
             try:
-                rel = app_update.check('windows', proxy=proxy)
+                rel = app_update.check(app_update.current_platform(), proxy=proxy)
             except Exception as e:  # noqa: BLE001
                 self.bridge.log.emit('info', f'检查软件新版本失败：{e}')
                 return
@@ -3548,7 +3552,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
-                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
+                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: sysplat.open_path(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
                     lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
@@ -3586,7 +3590,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _open_dir(self):
         d = self.settings.download_dir
         os.makedirs(d, exist_ok=True)
-        os.startfile(d)
+        sysplat.open_path(d)
 
     def _open_settings(self, page=None):
         if self.settings_panel is None:
@@ -3793,6 +3797,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if state == Qt.ApplicationActive:
             self._refresh_greeting()
             self._bili_recheck_soon()
+            if sysplat.IS_MACOS and not self.isVisible():
+                self._show_from_tray()          # macOS 关窗口是缩小到托盘：点 Dock 图标时把窗口叫回来
         if state != Qt.ApplicationActive or not self.settings.auto_parse_clipboard:
             return
         text = QGuiApplication.clipboard().text()
@@ -3917,12 +3923,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         self._save_settings()
         self._save_tasks()
-        self.pan.stop()
-        if 'app.browser' in sys.modules:        # 用过内置浏览器：关掉还开着的窗口（它开着调试端口，不能留下）
-            try:
-                sys.modules['app.browser'].shutdown()
-            except Exception as e:  # noqa: BLE001
-                log.warning('关闭内置浏览器失败: %s', e)
+        self._stop_children()
         self.hotkey.unregister()
         if self.tray:
             self.tray.hide()
@@ -3931,6 +3932,28 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self._restart_pending = False
             self._spawn_self()
         QApplication.instance().quit()
+
+    def _quit_cleanup(self):
+        """macOS 上 Cmd+Q / 菜单「退出」不会走 closeEvent：在这里把这些数据至少存一遍。
+        都有幂等保护（设置、任务重复保存没关系；网盘引擎、浏览器已经关了就跳过）。"""
+        try:
+            self._save_settings()
+            self._save_tasks(wait=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning('退出时保存设置 / 任务失败: %s', e)
+        self._stop_children()
+
+    def _stop_children(self):
+        """退出时关掉网盘引擎和内置浏览器（closeEvent 和 Cmd+Q 都走这里，重复调用无副作用）。"""
+        try:
+            self.pan.stop()
+        except Exception as e:  # noqa: BLE001
+            log.warning('退出时停止网盘引擎失败: %s', e)
+        if 'app.browser' in sys.modules:
+            try:
+                sys.modules['app.browser'].shutdown(plain=True)
+            except Exception as e:  # noqa: BLE001
+                log.warning('关闭内置浏览器失败: %s', e)
 
 
 def _setup_logging():
@@ -4001,6 +4024,9 @@ def run(instance=None):
     proc_job.install()                      # 之后启动的 ffmpeg、网盘引擎等子进程跟着软件一起退出
     win = MainWindow(instance)
     win.show()
+    if sysplat.IS_MACOS:
+        # Cmd+Q / 菜单「退出」不经过 closeEvent：在这里兜底保存数据和关掉子进程
+        app.aboutToQuit.connect(win._quit_cleanup)
     if instance is not None:
         activation_timer = QTimer(win)
         activation_timer.timeout.connect(

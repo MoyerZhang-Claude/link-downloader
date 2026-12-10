@@ -20,6 +20,8 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
+import sys
 import threading
 import time
 import urllib.parse
@@ -147,6 +149,21 @@ def file_md5(path, cancelled=lambda: False):
 
 def to_recycle_bin(path):
     """移到回收站（可以恢复）；失败返回 False。"""
+    if sys.platform == 'darwin':
+        # macOS 没有现成的命令行「移入废纸篓」：移到 ~/.Trash（访达的废纸篓，可以恢复）
+        try:
+            trash = os.path.expanduser('~/.Trash')
+            os.makedirs(trash, exist_ok=True)
+            name = os.path.basename(path)
+            stem, ext = os.path.splitext(name)
+            dest, n = os.path.join(trash, name), 1
+            while os.path.exists(dest):
+                dest = os.path.join(trash, f'{stem} {n}{ext}')
+                n += 1
+            shutil.move(path, dest)
+            return True
+        except OSError:
+            return False
     if os.name != 'nt':
         return False
 
