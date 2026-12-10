@@ -10,6 +10,10 @@
 
 2.0 起由「视频解析下载器」和「PanDL 网盘下载器」合并而成，改名为「链接解析下载器」（电脑版和安卓版都是）。
 
+**这是 [MoyerZhang-Claude/link-downloader](https://github.com/MoyerZhang-Claude/link-downloader) 的 fork，新增了 macOS 版**：
+Windows 上的功能在 Mac 上都能用（包括网盘、Telegram、磁力种子、B站 弹幕版），界面按 macOS 习惯调整——系统红绿灯按钮、侧边栏铺满窗口、
+中文用苹方、`⌘` 快捷键，登录信息用系统钥匙串加密。Windows 版的行为没有改动，改动说明见下面的「macOS 版」和 [MACOS.md](MACOS.md)。
+
 这个软件的代码几乎全部由 Claude 编写，图标和界面都向 Claude 应用致敬（原创设计，不是 Anthropic 官方作品）。
 
 ![电脑版界面](界面设计/电脑版界面预览.png)
@@ -77,6 +81,30 @@
 - **网页资源嗅探**：没有专门解析器的网站，把网页地址发过来，App 会读网页源码找出里面的视频直接解析（不开浏览器；
   要等播放器运行才出现地址的网页手机上找不到，请用电脑版）。
 - HLS 格式会自动转成标准 MP4；选中的清晰度下载失败时，会自动换同一视频的其它格式再试。
+
+## macOS 版（本 fork 新增）
+
+macOS 12 以上（Apple 芯片）。从本仓库的 dist 安装包或自带的 dmg 安装，用法和 Windows 版一样。和 Windows 版不同的地方：
+
+| 项目 | Windows | macOS |
+| --- | --- | --- |
+| 安装 | `setup.exe` 或免安装文件夹 | 安装包 `LinkDownloader-x.x.x-macos-arm64.dmg`，拖进「应用程序」 |
+| 数据目录 | `%APPDATA%\VideoDownloader` | `~/Library/Application Support/VideoDownloader` |
+| 登录信息加密 | Windows DPAPI | 系统钥匙串（Keychain）里的随机密钥 |
+| 关闭窗口 | 缩小到系统托盘 | 缩小到菜单栏图标 |
+| 默认全局快捷键 | `Ctrl+Alt+D` | `⌘⇧L`（另有 `⌘,` `⌘K` `⌘L` `⌘[` `⌘]`） |
+| 网站登录 / 内置浏览器 | 自动找 Edge / Chrome | 需要电脑上装了 Chrome / Edge / Brave / Chromium（或导入 cookies.txt） |
+| 软件更新 | 软件内下载并静默安装 | 跳到下载页下载 dmg 覆盖安装 |
+
+- **安装**：打开 dmg，把「链接解析下载器」拖进「应用程序」即可。程序没有 Apple 开发者证书（只做了本地 ad-hoc 签名），
+  第一次打开时 macOS 会提示「无法验证开发者」：先双击一次让提示出现，再到「系统设置 → 隐私与安全性」最下面点「仍要打开」。
+- **功能**：视频 / 图文 / 网盘 / Telegram / 磁力种子、多连接下载、B站 登录与弹幕版、字幕、网站登录、解析内核在线更新、软件更新都在；
+  网盘引擎（Go）用同一份源码编译，下载能力和 Windows 版一样。
+- **界面**：保留系统红绿灯按钮，标题栏透明、侧边栏铺到窗口顶部；中文用苹方，英文仍用自带的 VDSans / VDSerif；
+  浅色 / 深色跟随系统。
+- **已在本机验证**：解析 YouTube / B站，真实下载并转 MP3，BT 种子下载，Telegram 登录卡片，打包后 App 的自检。
+  网盘下载（需要账号扫码）、Telegram 登录（需要手机号和 API 凭据）、内置浏览器登录（本机没装 Chromium 浏览器）还需要在真机上试。
+- **开发和打包**：需要 Xcode 命令行工具、Python 3.13、Go 1.24+，构建方法、依赖版本和 macOS 打包时的坑都写在 [MACOS.md](MACOS.md)。
 
 ## 启动（本地开发）
 
