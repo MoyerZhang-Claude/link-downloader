@@ -46,8 +46,28 @@ python -m app.cli download "https://example.com/v" --save-cover
 ```
 
 A result's `kind` is `video`, `collection` (a playlist/collection listing with
-`entries`), or `error` (core-produced message only). `download --json` prints
-`{"command": "download", "status", "paths", "bytes", "selected", "error", ...}`.
+`entries`), or `error` (core-produced message only). `download --json` always
+prints the full shape — on success, on errors, and on interruption:
+
+```json
+{"command": "download", "url": "https://example.com/v", "title": "...",
+ "selected": {"index": 0, "tag": "1080p-h264", "label": "1080p",
+   "kind": "video", "res": 1080, "size": 12345},
+ "status": "done", "paths": ["/path/to/file.mp4"], "bytes": 12345,
+ "error": "", "exit_code": 0}
+```
+
+All of `command`, `url`, `title`, `selected`, `status`, `paths`, `bytes`,
+`error`, and `exit_code` are present in every `download --json` document;
+on error/interruption they carry the defaults (`url` may be `null`,
+`title`/`error` may be empty, `selected` may be `null`, `status` is
+`failed`/`canceled`, `paths`/`bytes` reflect any partial download).
+An unknown-quality error additionally carries `valid_quality` (the list of
+valid tags, also listed in the `error` text). `parse --json` errors before
+any result (e.g. no URL found, interruption) print the consistent shape
+`{"command": "parse", "results": [], "error": "...", "exit_code": N}`.
+Parse and timeout failures preserve the real core message (URLs in messages
+are redacted to `[url]` so no signed media URLs leak).
 
 With `--json`, stdout contains only the final JSON document; all logs and
 progress go to stderr. Human mode (no `--json`) prints concise lines.
@@ -57,8 +77,9 @@ progress go to stderr. Human mode (no `--json`) prints concise lines.
 - `best` (default): the first video option; falls back to the first option.
 - An exact, case-insensitive tag or label: `--quality 1080p-h264`.
 - `--audio-only`: first audio option; an explicit video quality together with
-  `--audio-only` is rejected.
-- An unknown quality fails before any download starts and lists the valid tags.
+  `--audio-only` is rejected as a usage error (exit 2).
+- An unknown quality fails before any download starts and lists the valid tags
+  (in the `error` text and as `valid_quality` in `download --json`).
 
 ## Playlists
 

@@ -29,9 +29,13 @@ TERMINAL = {core.DONE, core.EXISTS, core.FAILED, core.CANCELED}
 
 
 class CLIError(Exception):
-    def __init__(self, message, code=EXIT_FAIL):
+    def __init__(self, message, code=EXIT_FAIL, valid_quality=None):
         super().__init__(message)
         self.code = code
+        # Structured (not substring-derived) list of valid quality tags,
+        # populated for unknown-quality errors so callers can emit it
+        # in JSON output without re-parsing the message text.
+        self.valid_quality = list(valid_quality) if valid_quality is not None else None
 
 
 def _safe_text(text, limit=500):
@@ -110,25 +114,76 @@ def shutdown_parser(parser):
         pool.shutdown(wait=False)
 
 
-def _parse_one(parser, url, timeout, log):
+def _submit_parse(parser, url):
+    """Submit one URL to the parser without waiting for its result.
+
+    Returns (box, done): box is filled by the callbacks with
+    'kind' ('video'/'collection'/'error') and 'value' (the live
+    ParsedVideo / collection dict / original error message), and
+    done is set when a callback fires. The original error message
+    is retained verbatim in box['value'] (sanitisation happens
+    only when serialising for output).
+    """
     box, done = {}, threading.Event()
 
     def ok(_u, video):
-        box.setdefault('r', _video_result(url, video))
+        box.setdefault('kind', 'video')
+        box.setdefault('value', video)
         done.set()
 
     def err(_u, msg, _raw):
-        box.setdefault('r', _error_result(url, msg))
+        box.setdefault('kind', 'error')
+        box.setdefault('value', msg)
         done.set()
 
     def expand(_u, col):
-        box.setdefault('r', _collection_result(url, col))
+        box.setdefault('kind', 'collection')
+        box.setdefault('value', col)
         done.set()
 
     parser.submit(url, ok, err, expand, probe=False)
+    return box, done
+
+
+def _outcome_result(url, box, done, timeout):
+    """Wait for one submitted parse and build its safe serialized result."""
     if not done.wait(timeout):
-        return _error_result(url, f'parse timed out after {timeout:.0f}s')
-    return box['r']
+        message = f'parse timed out after {timeout:g}s'
+        return {'kind': 'error', 'value': message,
+                'result': _error_result(url, message)}
+    kind, value = box['kind'], box['value']
+    if kind == 'video':
+        result = _video_result(url, value)
+    elif kind == 'collection':
+        result = _collection_result(url, value)
+    else:
+        result = _error_result(url, value)
+    return {'kind': kind, 'value': value, 'result': result}
+
+
+def _parse_all(parser, urls, timeout):
+    """Submit ALL URLs first, then wait for each result in order.
+
+    Submitting everything up front is what makes multi-URL parsing
+    concurrent: the parser's worker pool can work on every URL while
+    we wait, instead of serialising submit+wait per URL.
+    """
+    pending = []
+    for url in urls:  # submit everything before waiting on anything
+        box, done = _submit_parse(parser, url)
+        pending.append((url, box, done))
+    return [_outcome_result(url, box, done, timeout) for url, box, done in pending]
+
+
+def _parse_single(parser, url, timeout):
+    """One extraction for a single URL: live value + serialized result."""
+    box, done = _submit_parse(parser, url)
+    return _outcome_result(url, box, done, timeout)
+
+
+def _parse_one(parser, url, timeout, log):
+    # Backwards-compatible single-URL helper (serialized result only).
+    return _parse_single(parser, url, timeout)['result']
 
 
 def parse_text(text, timeout, log):
@@ -140,9 +195,10 @@ def parse_text(text, timeout, log):
     settings = Settings.load()
     parser = _make_parser(settings, log)
     try:
-        return [_parse_one(parser, u, timeout, log) for u in urls]
+        outcomes = _parse_all(parser, urls, timeout)
     finally:
         shutdown_parser(parser)
+    return [outcome['result'] for outcome in outcomes]
 
 
 # ---------------------------------------------------------------- quality
@@ -153,14 +209,17 @@ def select_quality(options, quality, audio_only):
     if not options:
         raise CLIError('no downloadable quality options for this video')
     tags = ', '.join(o.tag for o in options)
+    valid_tags = [o.tag for o in options]
     want = (quality or 'best').strip()
     if audio_only and want.lower() != 'best':
         opt = _match(options, want)
         if opt is None:
-            raise CLIError(f'unknown quality: {quality!r} (valid: {tags})', EXIT_USAGE)
+            raise CLIError(f'unknown quality: {quality!r} (valid: {tags})', EXIT_USAGE,
+                           valid_quality=valid_tags)
         if opt.kind != 'audio':
             raise CLIError('--audio-only conflicts with video quality '
-                           f'{quality!r}; audio-only chooses the first audio option')
+                           f'{quality!r}; audio-only chooses the first audio option',
+                           EXIT_USAGE)
         return opt
     if audio_only:
         for opt in options:
@@ -174,7 +233,8 @@ def select_quality(options, quality, audio_only):
         return options[0]
     opt = _match(options, want)
     if opt is None:
-        raise CLIError(f'unknown quality: {quality!r} (valid: {tags})', EXIT_USAGE)
+        raise CLIError(f'unknown quality: {quality!r} (valid: {tags})', EXIT_USAGE,
+                       valid_quality=valid_tags)
     return opt
 
 
@@ -239,32 +299,48 @@ def _stderr_log(err):
     return log
 
 
+def _download_payload(error='', exit_code=EXIT_FAIL, status='failed'):
+    """The full download JSON shape; every field is always present."""
+    return {'command': 'download', 'url': None, 'title': '', 'selected': None,
+            'status': status, 'paths': [], 'bytes': 0,
+            'error': error, 'exit_code': exit_code}
+
+
+def _parse_payload(results, error='', exit_code=EXIT_OK):
+    return {'command': 'parse', 'results': results,
+            'error': error, 'exit_code': exit_code}
+
+
 def _download_json(args, output_dir, timeout, log):
-    base = {'command': 'download', 'url': None, 'title': '', 'selected': None,
-            'status': 'failed', 'paths': [], 'bytes': 0, 'error': '', 'exit_code': EXIT_FAIL}
+    base = _download_payload()
     try:
-        results = parse_text(args.text, timeout, log)
-        if len(results) != 1:
-            raise CLIError(f'download needs exactly one URL, found {len(results)}', EXIT_USAGE)
-        result = results[0]
-        base['url'] = result['url']
-        base['title'] = result.get('title') or ''
-        if result['kind'] != 'video':
-            if result['kind'] == 'collection':
-                raise CLIError('playlists/collections cannot be downloaded in this version; '
-                               'lists can only be shown with parse', EXIT_USAGE)
-            raise CLIError(f"parse failed: {result.get('error') or 'unknown error'}")
-        # Obtain the live ParsedVideo object for the download manager.
+        urls = core.extract_urls(args.text)
+        if not urls:
+            raise CLIError('no URL found in input text', EXIT_USAGE)
+        if len(urls) != 1:
+            raise CLIError(f'download needs exactly one URL, found {len(urls)}', EXIT_USAGE)
+        url = urls[0]
+        base['url'] = url
+        # ONE extraction: the live ParsedVideo (for DownloadManager) and
+        # its safe serialized result come from the same parse outcome.
         from .config import Settings
 
         settings = Settings.load()
         parser = _make_parser(settings, log)
         try:
-            kind, value = _parse_live(parser, result['url'], timeout)
+            outcome = _parse_single(parser, url, timeout)
         finally:
             shutdown_parser(parser)
-        if kind != 'video':
-            raise CLIError('parse failed unexpectedly')
+        serialized = outcome['result']
+        base['title'] = serialized.get('title') or ''
+        if outcome['kind'] == 'collection':
+            raise CLIError('playlists/collections cannot be downloaded in this version; '
+                           'lists can only be shown with parse', EXIT_USAGE)
+        if outcome['kind'] != 'video':
+            # Preserve the real parse/timeout message from core.
+            raise CLIError(str(outcome['value'] or 'unknown error'))
+        value = outcome['value']
+        base['title'] = value.title or base['title']
         option = select_quality(value.options, args.quality, args.audio_only)
         base['selected'] = _option_dict(value.options.index(option), option)
         task = DownloadTask(value, option, output_dir, save_cover=args.save_cover)
@@ -297,40 +373,15 @@ def _download_json(args, output_dir, timeout, log):
     except CLIError as e:
         base['error'] = _safe_text(str(e))
         base['exit_code'] = e.code
-        # Invalid quality errors must list the valid tags.
-        if 'unknown quality' in str(e):
-            base['valid_quality'] = [o['tag'] for o in _last_options[0]]
+        # Unknown-quality errors carry the valid tags structurally.
+        if getattr(e, 'valid_quality', None) is not None:
+            base['valid_quality'] = list(e.valid_quality or [])
         return base
     except KeyboardInterrupt:
+        base['status'] = 'canceled'
         base['error'] = 'interrupted by user'
         base['exit_code'] = EXIT_INTERRUPT
         return base
-
-
-_last_options = [[]]
-
-
-def _parse_live(parser, url, timeout):
-    box, done = {}, threading.Event()
-
-    def ok(_u, video):
-        box['r'] = ('video', video)
-        done.set()
-
-    def err(_u, msg, _raw):
-        box['r'] = ('error', msg)
-        done.set()
-
-    def expand(_u, col):
-        box['r'] = ('collection', col)
-        done.set()
-
-    parser.submit(url, ok, err, expand, probe=False)
-    if not done.wait(timeout):
-        return 'error', f'parse timed out after {timeout:.0f}s'
-    _last_options[0] = ([{'tag': o.tag} for o in box['r'][1].options]
-                        if box['r'][0] == 'video' else [])
-    return box['r']
 
 
 def _paths(task):
@@ -372,21 +423,25 @@ def main(argv=None, stdout=None, stderr=None):
         return cmd_download(args, out, err)
     except CLIError as e:
         if getattr(args, 'json', False):
-            cmd = 'parse' if args.command == 'parse' else 'download'
-            payload = {'command': cmd, 'results': [], 'error': _safe_text(str(e)),
-                       'exit_code': e.code}
-            if cmd == 'download':
-                payload = {'command': 'download', 'url': None, 'title': '', 'selected': None,
-                           'status': 'failed', 'paths': [], 'bytes': 0,
-                           'error': _safe_text(str(e)), 'exit_code': e.code}
+            if args.command == 'parse':
+                payload = _parse_payload([], error=_safe_text(str(e)), exit_code=e.code)
+            else:
+                payload = _download_payload(error=_safe_text(str(e)), exit_code=e.code)
+                if getattr(e, 'valid_quality', None) is not None:
+                    payload['valid_quality'] = list(e.valid_quality or [])
             print(json.dumps(payload, ensure_ascii=False, indent=2), file=out)
         else:
             print(f'error: {e}', file=err)
         return e.code
     except KeyboardInterrupt:
         if getattr(args, 'json', False):
-            print(json.dumps({'command': args.command, 'error': 'interrupted by user',
-                              'exit_code': EXIT_INTERRUPT}, ensure_ascii=False), file=out)
+            if args.command == 'parse':
+                payload = _parse_payload([], error='interrupted by user',
+                                         exit_code=EXIT_INTERRUPT)
+            else:
+                payload = _download_payload(error='interrupted by user',
+                                            exit_code=EXIT_INTERRUPT, status='canceled')
+            print(json.dumps(payload, ensure_ascii=False, indent=2), file=out)
         else:
             print('interrupted', file=err)
         return EXIT_INTERRUPT
