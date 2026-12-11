@@ -380,6 +380,9 @@ fun TgLoginDialog(l: TgLogin, vm: MainViewModel) {
                     }
                     else -> {
                         Text("手机号（带国家代码；中国大陆的 11 位号码可以直接填）", fontSize = 13.sp, color = P.text3)
+                        // 有人以为要填手机短信里的验证码：发验证码之前就说清楚
+                        if (l.stage != "code") Text("验证码一般不是短信：Telegram 会把它发到你已经登录的 Telegram App 里（一条来自官方账号「Telegram」的消息），去 App 里看", fontSize = 13.sp, color = P.text3, lineHeight = 19.sp,
+                            modifier = Modifier.padding(top = 4.dp))
                         Spacer(Modifier.height(6.dp))
                         OutlinedTextField(phone, { phone = it.take(24) }, singleLine = true, shape = RoundedCornerShape(12.dp),
                             placeholder = { Text("+86 138 0000 0000") }, enabled = l.stage != "code",

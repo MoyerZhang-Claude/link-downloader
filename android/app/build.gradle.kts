@@ -14,8 +14,8 @@ android {
         applicationId = "com.videodl.app"
         minSdk = 29                 // Android 10+：可以免权限写入「下载」文件夹
         targetSdk = 36
-        versionCode = 18
-        versionName = "2.7.0"
+        versionCode = 19
+        versionName = "2.7.1"
         ndk {
             abiFilters += listOf("arm64-v8a")     // 手机基本都是 arm64，只打这一种，安装包小一半
         }
@@ -32,6 +32,10 @@ android {
                 storePassword = p.getProperty("storePassword")
                 keyAlias = p.getProperty("keyAlias")
                 keyPassword = p.getProperty("keyPassword")
+                // minSdk >= 24 时 Gradle 默认只签 v2；vivo、OPPO 等的安装器会检查 v1（JAR）证书，没有就报
+                //「缺少开发者证书 / 安装包无效」装不上。v1、v2 都签
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }

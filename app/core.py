@@ -42,12 +42,24 @@ def preload():
 # ---------------------------------------------------------------- 链接提取
 
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
+# 链接，或者单独复制的 B站 BV 号（「BV1xx411c7mD」，不带网址）：BV 号补成视频链接。
+# 现在的 BV 号都是 BV1 开头、一共 12 位；前后不能紧挨着字母数字（免得把长串里的一截认成 BV 号），区分大小写
+_LINK_RE = re.compile(_URL_RE.pattern + r'|(?<![A-Za-z0-9])(?-i:(BV1[0-9A-Za-z]{9}))(?![A-Za-z0-9])', re.I)
 
 
 def extract_urls(text):
-    """从分享文本中提取所有链接（去重、保持顺序）。"""
+    """从分享文本中提取所有链接（去重、保持顺序）。单独的 B站 BV 号也算，补成视频链接。"""
     urls, seen = [], set()
-    for m in _URL_RE.finditer(text or ''):
+    for m in _LINK_RE.finditer(text or ''):
+        if m.group(1):                                  # BV 号：同一个视频的完整链接已经在前面出现过就不重复
+            bv = m.group(1)
+            if any(bv in x for x in urls):
+                continue
+            u = f'https://www.bilibili.com/video/{bv}'
+            if u not in seen:
+                seen.add(u)
+                urls.append(u)
+            continue
         u = m.group(0)
         # 去掉结尾粘上的标点；括号只去不配对的那个（「…/movie_(cut)」是完整链接，「(见 https://a.com/x)」才要去）
         while u and u[-1] in '.,;:!?\'")]}':

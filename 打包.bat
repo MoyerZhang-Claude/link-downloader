@@ -81,5 +81,5 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo 完成：%OUT%\链接解析下载器.exe
+echo 完成：%OUT%\LinkDownloader.exe
 pause

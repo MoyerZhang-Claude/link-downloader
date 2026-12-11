@@ -12,6 +12,8 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDER_NAME = '链接解析下载器'
+EXE_NAME = 'LinkDownloader.exe'          # exe 用英文名（中文 exe 名在部分电脑上一启动就闪退，见 build.spec）
+OLD_EXE_NAME = FOLDER_NAME + '.exe'      # 2.7.0 及以前的 exe 名，不能再打进 zip
 
 # 个人数据：文件名 / 文件夹名（不区分大小写）
 _PERSONAL_FILES = re.compile(r'^(config\.json|history\.db(-journal|-wal|-shm)?|tasks\.json|retry_urls\.json|comment_exports\.json'
@@ -54,8 +56,11 @@ def make_zip(folder, out_path):
 
 def main():
     folder = os.path.join(ROOT, 'dist', FOLDER_NAME)
-    if not os.path.isfile(os.path.join(folder, FOLDER_NAME + '.exe')):
-        print(f'没有找到 {folder}\\{FOLDER_NAME}.exe：先打包')
+    if not os.path.isfile(os.path.join(folder, EXE_NAME)):
+        print(f'没有找到 {folder}\\{EXE_NAME}：先打包')
+        return 1
+    if os.path.exists(os.path.join(folder, OLD_EXE_NAME)):
+        print(f'程序文件夹里还有旧的 {OLD_EXE_NAME}：删掉后重新运行打包')
         return 1
     hits = find_personal(folder)
     if hits:

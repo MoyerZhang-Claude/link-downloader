@@ -42,8 +42,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -51,6 +55,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -506,8 +511,13 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
             }
         }
     }
-    if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = P.bg) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 28.dp).verticalScroll(rememberScrollState())) {
+    // 有用户反馈：选项比屏幕稍高时，滑到底继续往上拖面板会来回抖（面板的展开位置、高度和里面的滚动互相影响）。
+    // 所以：一打开就全展开（不停在半屏），高度固定为可用高度的 90%（顶部不碰状态栏），
+    // 里面滚到底以后剩下的上拖距离自己吃掉、不交给面板；往下拖照样能把面板拖下去关掉
+    if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = P.bg,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxHeight(0.9f).nestedScroll(KeepUpwardScroll)
+            .padding(start = 16.dp, end = 16.dp, bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("下载选项", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = P.text,
                 modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
             SettingsGroup { DownloadOptionRows(vm) }
@@ -515,6 +525,15 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
             SettingsGroup { BackgroundRows(vm) }
         }
     }
+}
+
+/** 底部面板里的滚动内容：滚到底后剩下的「往上拖 / 往上甩」自己吃掉，不交给外层面板（往下的照常交给面板，好拖下去关掉） */
+private val KeepUpwardScroll = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
 }
 
 @Composable

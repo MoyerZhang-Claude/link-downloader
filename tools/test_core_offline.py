@@ -161,6 +161,23 @@ class ExtractUrlsTest(unittest.TestCase):
         for text, want in cases.items():
             self.assertEqual(core.extract_urls(text), [want], text)
 
+    def test_bare_bv_id(self):
+        """单独复制的 BV 号补成 B站 视频链接；链接里的 BV 号、长串里碰巧的一截不算"""
+        v = 'https://www.bilibili.com/video/BV1xx411c7mD'
+        cases = {
+            'BV1xx411c7mD': [v],
+            '【毛骨悚然】BV1xx411c7mD，好看': [v],
+            '看这个 BV1xx411c7mD 和 https://b23.tv/abc': [v, 'https://b23.tv/abc'],
+            'https://www.bilibili.com/video/BV1xx411c7mD?p=2 BV1xx411c7mD': [v + '?p=2'],
+            'BV1xx411c7mD BV1xx411c7mD': [v],
+            'xBV1xx411c7mD': [],                 # 前面紧挨着字母
+            'BV1xx411c7mDx': [],                 # 太长
+            'bv1xx411c7mD': [],                  # 小写开头不是 BV 号
+            'BV2xx411c7mD': [],                  # 不是 BV1 开头
+        }
+        for text, want in cases.items():
+            self.assertEqual(core.extract_urls(text), want, text)
+
 
 # ---------------------------------------------------------------- 谷歌云盘
 
@@ -816,7 +833,7 @@ class PortableZipTest(unittest.TestCase):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import make_portable_zip as mpz
         d = tempfile.mkdtemp(dir=_TMP)
-        for rel in ('链接解析下载器.exe', '_internal/app/fonts/OFL.txt', '_internal/certifi/cacert.pem', 'ffmpeg/ffmpeg.exe'):
+        for rel in ('LinkDownloader.exe', '_internal/app/fonts/OFL.txt', '_internal/certifi/cacert.pem', 'ffmpeg/ffmpeg.exe'):
             os.makedirs(os.path.dirname(os.path.join(d, rel)) or d, exist_ok=True)
             open(os.path.join(d, rel), 'wb').close()
         self.assertEqual(mpz.find_personal(d), [])

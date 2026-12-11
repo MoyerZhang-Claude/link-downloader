@@ -14,7 +14,7 @@ import os
 import re
 
 import shiboken6
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
@@ -898,6 +898,21 @@ class TgCard(Card):
 
 # ---------------------------------------------------------------- 登录
 
+class _LoginPage(QWidget):
+    """登录窗口里的一页。QStackedLayout 算高度（heightForWidth）时会把所有页都问一遍、取最高的，
+    不看 _fit_stack 设的 Ignored：页里有自动换行的文字时，每一页都被撑到二维码页那么高，下面空一大块。
+    所以不是当前页（Ignored）时不参与。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('clear')
+
+    def heightForWidth(self, w):
+        if self.sizePolicy().verticalPolicy() == QSizePolicy.Ignored:
+            return -1
+        return super().heightForWidth(w)
+
+
 class TgLoginDialog(QDialog):
     """登录 Telegram：扫码（手机上的 Telegram → 设置 → 设备 → 连接桌面设备）或手机号 + 验证码，
     开了两步验证的再输入密码。exec() 返回真表示登录成功（账号在 self.user）。"""
@@ -939,6 +954,7 @@ class TgLoginDialog(QDialog):
         self.stack.addWidget(self._phone_page())
         self.stack.addWidget(self._password_page())
         self.stack.addWidget(self._api_page())
+        self._fit_stack(self.stack.currentIndex())     # 后加的几页也设好（当前页没变时不会再触发 currentChanged）
         self.status = _label('', 'meta', wrap=True)
         v.addWidget(self.status)
         note = _label('登录信息加密保存在本机（只有当前 Windows 用户能解开），只用来读取你打开的频道和下载里面的文件，'
@@ -961,6 +977,20 @@ class TgLoginDialog(QDialog):
         else:
             self._mode('qr')
 
+    def sizeHint(self):
+        # adjustSize 按 sizeHint 的宽度算自动换行文字的高度；这个宽度比窗口最小宽度窄，文字会多算几行，下面多出空白
+        return super().sizeHint().expandedTo(QSize(self.minimumWidth(), 0))
+
+    def event(self, e):
+        # 内容变多（出现验证码那一段、状态文字变长）时窗口跟着长高：有自动换行的文字时 Qt 不会自己把窗口撑够高。
+        # 只长不缩；换页时 _fit_stack 再按当前这一页定高度
+        r = super().event(e)
+        if e.type() == QEvent.LayoutRequest and self.layout() is not None:
+            h = self.layout().totalHeightForWidth(self.width())
+            if h > self.height():
+                self.resize(self.width(), h)
+        return r
+
     def _fit_stack(self, idx):
         """窗口按当前这一页的高度来（不然所有页都按最高的二维码页留空）。"""
         for i in range(self.stack.count()):
@@ -971,7 +1001,7 @@ class TgLoginDialog(QDialog):
 
     # ---- 页面
     def _qr_page(self):
-        w = _clear()
+        w = _LoginPage()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(8)
@@ -984,11 +1014,13 @@ class TgLoginDialog(QDialog):
         return w
 
     def _phone_page(self):
-        w = _clear()
+        w = _LoginPage()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(8)
         v.addWidget(_label('手机号（带国家代码；中国大陆的 11 位号码可以直接填）', 'rowDesc', wrap=True))
+        # 有人以为要填手机短信里的验证码：发验证码之前就说清楚
+        v.addWidget(_label('验证码一般不是短信：Telegram 会把它发到你已经登录的 Telegram App 里（一条来自官方账号「Telegram」的消息），去 App 里看', 'rowDesc', wrap=True))
         row = QHBoxLayout()
         row.setSpacing(6)
         self.phone = QLineEdit()
@@ -1022,7 +1054,7 @@ class TgLoginDialog(QDialog):
         return w
 
     def _password_page(self):
-        w = _clear()
+        w = _LoginPage()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(8)
@@ -1042,7 +1074,7 @@ class TgLoginDialog(QDialog):
         return w
 
     def _api_page(self):
-        w = _clear()
+        w = _LoginPage()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(8)
