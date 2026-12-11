@@ -15,6 +15,7 @@
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -48,6 +49,12 @@ def _app_path(exe):
 
 def find_browser():
     """电脑上的 Edge（优先）或 Chrome：返回 (路径, 名字)；都没有返回 (None, '')。"""
+    if sys.platform == 'darwin':
+        for name, path in (('Chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+                           ('Edge', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge')):
+            if os.path.isfile(path):
+                return path, name
+        return None, ''
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     cands = [('msedge.exe', 'Edge', r'Microsoft\Edge\Application\msedge.exe'),
@@ -63,7 +70,7 @@ def find_browser():
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return (os.name == 'nt' or sys.platform == 'darwin') and bool(find_browser()[0])
 
 
 # ---------------------------------------------------------------- CDP 连接

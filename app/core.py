@@ -1651,7 +1651,7 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not os.path.isfile(ff):
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60

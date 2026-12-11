@@ -1057,6 +1057,9 @@ class SettingsPanel(ui.Overlay):
         lay.addLayout(h)
 
     def _check_app(self):
+        if sys.platform == 'darwin':
+            self.app_update_row.set_status('macOS 版本暂不支持软件自动更新')
+            return
         from . import app_update
         self._app_rel = getattr(self, '_app_rel', None)
         if self._app_rel:           # 已经查到新版：按钮变成「查看更新」

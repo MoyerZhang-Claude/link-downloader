@@ -10,6 +10,7 @@ import http.cookiejar
 import json
 import os
 import threading
+import sys
 
 MAGIC = b'VDS1'             # 加密的
 MAGIC_PLAIN = b'VDS0'       # 这个平台没有可用的加密（只在开发环境里出现）
@@ -47,7 +48,7 @@ def dpapi(data, protect):
 
 def available():
     """这台设备能不能真的加密（安卓装了 Keystore 后端，或者是 Windows）"""
-    return bool(_backend) or os.name == 'nt'
+    return bool(_backend) or os.name == 'nt' or sys.platform == 'darwin'
 
 
 def protect(data):
@@ -55,6 +56,9 @@ def protect(data):
         return MAGIC + _backend[0](data)
     if os.name == 'nt':
         return MAGIC + dpapi(data, True)
+    if sys.platform == 'darwin':
+        from .macos_security import encrypt
+        return MAGIC + encrypt(data)
     return MAGIC_PLAIN + data
 
 
@@ -68,6 +72,9 @@ def unprotect(blob):
         return _backend[1](body)
     if os.name == 'nt':
         return dpapi(body, False)
+    if sys.platform == 'darwin':
+        from .macos_security import decrypt
+        return decrypt(body)
     raise OSError('这台设备解不开这个文件')
 
 

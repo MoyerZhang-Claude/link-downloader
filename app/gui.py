@@ -808,7 +808,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self._app_checked = self._core_checked = 0.0     # 上次检查软件 / 解析内核新版本的时间
         if self.settings.check_core_update:
             QTimer.singleShot(8000, self._check_core_update)
-        if self.settings.check_app_update:
+        if self.settings.check_app_update and sys.platform == 'win32':
             QTimer.singleShot(5000, self._check_app_update)
         self._bili_gen = 0                     # 登录 / 退出一次加一：之前发出去的检查，结果回来时作废
         self._bili_checking = False
@@ -3724,7 +3724,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             return
         now = time.time()
         s = self.settings
-        if s.check_app_update and self._app_rel is None and now - self._app_checked > 12 * 3600:
+        if sys.platform == 'win32' and s.check_app_update and self._app_rel is None and now - self._app_checked > 12 * 3600:
             self._check_app_update(clean=False)
         if (s.check_core_update and not self._core_pending and not self._core_updating
                 and now - self._core_checked > 20 * 3600):
