@@ -71,6 +71,11 @@ are redacted to `[url]` so no signed media URLs leak).
 
 With `--json`, stdout contains only the final JSON document; all logs and
 progress go to stderr. Human mode (no `--json`) prints concise lines.
+Unexpected internal errors (e.g. a corrupt settings file) follow the same
+contract: in `--json` mode the same parse/download error shape with
+`exit_code` 1 on stdout, otherwise a one-line `error: ...` on stderr —
+never a traceback. JSON is emitted with `ensure_ascii=True`, so stdout is
+pure ASCII and encodable on non-UTF8 Windows consoles.
 
 ## Quality selection
 
@@ -94,6 +99,29 @@ partials are kept there. `--timeout` (parse timeout, seconds) defaults to the
 `LINKDL_PARSE_TIMEOUT` environment variable, then 120.
 
 Exit codes: 0 ok, 1 failure, 2 usage error, 130 interrupted (Ctrl-C).
+
+## Timeout and Ctrl-C: what is bounded, and what is not
+
+`--timeout` bounds how long the CLI waits for parse results: all URLs in
+one `parse` invocation share a single monotonic deadline computed at
+submission time, so the total wait is at most `--timeout` seconds rather
+than per-URL. Likewise, Ctrl-C during a download cancels the task and the
+CLI then waits for the worker's actual terminal state before reporting
+status/paths/bytes (130 is reported only if the real terminal status is
+`canceled`).
+
+These bounds apply to *result delivery*: the CLI will not wait longer than
+the deadline to produce its JSON/human result. They do **not** guarantee
+prompt process exit. The underlying yt-dlp parser runs on a core
+`ThreadPoolExecutor`; Python joins executor threads at interpreter exit,
+so a hung parser thread (e.g. a stuck network extraction) can delay
+process termination beyond the timeout or Ctrl-C even though the result
+has already been delivered or abandoned. Parser shutdown is
+non-blocking (`wait=False, cancel_futures=True`) and the CLI does not (and
+in this CLI-only change, must not) modify the core's threading model to
+force-kill such a thread. In short: timeout/Ctrl-C bound how long you
+wait for an answer, not how long a hung upstream thread can keep the
+process alive at exit.
 
 ## Out of scope
 

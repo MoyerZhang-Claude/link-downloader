@@ -128,6 +128,41 @@ class FakeManager:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def cancel(self, task):
+        task.status = core.CANCELED
+        self.on_update(task)
+
+
+def _status_manager(status, downloaded=0, filepath='', error='', burned_path=''):
+    """Fake DownloadManager whose worker reaches `status` on add()."""
+    class M:
+        last = None
+
+        def __init__(self, get_settings, on_update, log, **kw):
+            self.on_update = on_update
+            self.log = log
+            self.task = None
+            M.last = self
+
+        def add(self, task):
+            self.task = task
+
+            def run():
+                task.status = status
+                task.filepath = filepath
+                task.downloaded = downloaded
+                task.error = error
+                task.burned_path = burned_path
+                self.on_update(task)
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def cancel(self, task):
+            task.status = core.CANCELED
+            self.on_update(task)
+
+    return M
+
 
 def run_cli(argv, parser=None, manager_cls=None, env=None):
     """Run cli.main with patched deps; returns (code, stdout, stderr)."""
@@ -402,6 +437,261 @@ class InterruptTests(unittest.TestCase):
         data = json.loads(out)
         assert_download_fields(self, data)
         self.assertEqual(data['exit_code'], 130)
+
+
+class EnvTimeoutFiniteTests(unittest.TestCase):
+    def test_flag_nan_inf_rejected(self):
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with self.assertRaises(cli.CLIError) as cm:
+                cli.resolve_timeout(bad, {})
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_env_nan_inf_rejected(self):
+        for bad in ('nan', 'inf', '-inf', 'Infinity'):
+            with self.assertRaises(cli.CLIError) as cm:
+                cli.resolve_timeout(None, {'LINKDL_PARSE_TIMEOUT': bad})
+            self.assertEqual(cm.exception.code, 2)
+
+
+class DeadlineTests(unittest.TestCase):
+    def test_shared_monotonic_deadline_not_per_url(self):
+        """Total wait bounded by one deadline: recorded waits shrink to 0.
+
+        Deterministic: fake clock + fake done-events, no sleeping.
+        Clock sequence: deadline calc (100) -> first remaining (100)
+        -> second remaining (110, i.e. deadline exhausted).
+        """
+        waits = []
+
+        class FakeDone:
+            def wait(self, timeout):
+                waits.append(timeout)
+                return False
+
+        def fake_submit(_parser, _url):
+            return {}, FakeDone()
+
+        clock_values = iter([100.0, 100.0, 110.0])
+        with unittest.mock.patch.object(cli, '_submit_parse', fake_submit):
+            outcomes = cli._parse_all(object(), ['https://example.com/a', 'https://example.com/b'],
+                                      10, clock=lambda: next(clock_values))
+        self.assertEqual(waits, [10.0, 0.0])  # not [10, 10] (N*timeout)
+        self.assertEqual([o['kind'] for o in outcomes], ['error', 'error'])
+        self.assertTrue(all('timed out after 10s' in o['result']['error'] for o in outcomes))
+
+
+class _ScriptedEvent:
+    """Event double: each wait() replays the next scripted action."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.waits = []
+
+    def wait(self, timeout):
+        self.waits.append(timeout)
+        action = self.script.pop(0)
+        if action == 'raise':
+            raise KeyboardInterrupt
+        return action
+
+
+class _FakeTask:
+    status = core.RUNNING
+    filepath = ''
+    burned_path = ''
+    downloaded = 0
+    error = ''
+
+
+class _CancelManager:
+    """cancel() drives the task to its scripted final state + terminal."""
+
+    def __init__(self, task, event, final_status, **final):
+        self.task, self.event = task, event
+        self.final_status, self.final = final_status, final
+        self.cancel_calls = 0
+
+    def cancel(self, task):
+        self.cancel_calls += 1
+        task.status = self.final_status
+        for k, v in self.final.items():
+            setattr(task, k, v)
+        self.event.script.append(True)  # terminal callback fires
+
+
+class WaitCancelTests(unittest.TestCase):
+    def test_ctrl_c_cancels_then_waits_for_terminal_then_snapshots(self):
+        task = _FakeTask()
+        event = _ScriptedEvent(['raise'])
+        manager = _CancelManager(task, event, core.CANCELED,
+                                 filepath='/tmp/dl/part.mp4', downloaded=77)
+        interrupted = cli._wait_for_terminal(task, manager, event, wait_slice=0.5)
+        self.assertTrue(interrupted)
+        self.assertEqual(manager.cancel_calls, 1)
+        # Snapshot happens only after terminal: sees post-cancel values.
+        base = cli._snapshot_download(cli._download_payload(), task, interrupted=interrupted)
+        self.assertEqual(base['status'], 'canceled')
+        self.assertEqual(base['paths'], ['/tmp/dl/part.mp4'])
+        self.assertEqual(base['bytes'], 77)
+        self.assertEqual(base['error'], 'interrupted by user')
+        self.assertEqual(base['exit_code'], 130)
+
+    def test_completion_race_wins_over_cancel(self):
+        """Worker reaches DONE before honoring cancel: no 130, success."""
+        task = _FakeTask()
+        event = _ScriptedEvent(['raise'])
+        manager = _CancelManager(task, event, core.DONE,
+                                 filepath='/tmp/dl/file.mp4', downloaded=999)
+        interrupted = cli._wait_for_terminal(task, manager, event, wait_slice=0.5)
+        self.assertTrue(interrupted)
+        base = cli._snapshot_download(cli._download_payload(), task, interrupted=interrupted)
+        self.assertEqual(base['status'], 'done')
+        self.assertEqual(base['exit_code'], 0)
+        self.assertEqual(base['bytes'], 999)
+        self.assertEqual(base['error'], '')
+
+    def test_no_interrupt_no_cancel(self):
+        task = _FakeTask()
+        task.status = core.EXISTS
+        event = _ScriptedEvent([False, True])
+        manager = _CancelManager(task, event, core.CANCELED)
+        interrupted = cli._wait_for_terminal(task, manager, event, wait_slice=0.5)
+        self.assertFalse(interrupted)
+        self.assertEqual(manager.cancel_calls, 0)
+        base = cli._snapshot_download(cli._download_payload(), task, interrupted=interrupted)
+        self.assertEqual(base['status'], 'exists')
+        self.assertEqual(base['exit_code'], 0)
+
+    def test_snapshot_status_mapping(self):
+        for status, code in [(core.DONE, 0), (core.EXISTS, 0),
+                             (core.FAILED, 1), (core.CANCELED, 130)]:
+            task = _FakeTask()
+            task.status = status
+            base = cli._snapshot_download(cli._download_payload(), task)
+            self.assertEqual(base['status'], status)
+            self.assertEqual(base['exit_code'], code)
+
+
+class WorkerStatusTests(unittest.TestCase):
+    def _parser(self):
+        return FakeParser({'https://example.com/v1': ('video', _video())})
+
+    def test_failed_maps_to_1_with_partial_paths(self):
+        mgr = _status_manager(core.FAILED, downloaded=42, filepath='/tmp/dl/partial.mp4',
+                              error='disk full https://signed.example/x?sig=SECRET')
+        code, out, _ = run_cli(['download', 'https://example.com/v1', '--json', '--output-dir', '/tmp/dl'],
+                               parser=self._parser(), manager_cls=mgr)
+        data = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(data['status'], 'failed')
+        self.assertEqual(data['paths'], ['/tmp/dl/partial.mp4'])
+        self.assertEqual(data['bytes'], 42)
+        self.assertNotIn('SECRET', out)
+        self.assertNotIn('signed.example', out)
+
+    def test_exists_maps_to_0(self):
+        mgr = _status_manager(core.EXISTS, downloaded=123, filepath='/tmp/dl/file.mp4')
+        code, out, _ = run_cli(['download', 'https://example.com/v1', '--json', '--output-dir', '/tmp/dl'],
+                               parser=self._parser(), manager_cls=mgr)
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(data['status'], 'exists')
+
+    def test_worker_canceled_maps_to_130(self):
+        mgr = _status_manager(core.CANCELED, downloaded=5, filepath='/tmp/dl/part.mp4')
+        code, out, _ = run_cli(['download', 'https://example.com/v1', '--json', '--output-dir', '/tmp/dl'],
+                               parser=self._parser(), manager_cls=mgr)
+        data = json.loads(out)
+        self.assertEqual(code, 130)
+        self.assertEqual(data['status'], 'canceled')
+
+    def test_burned_path_included_and_deduped(self):
+        mgr = _status_manager(core.DONE, downloaded=123, filepath='/tmp/dl/file.mp4',
+                              burned_path='/tmp/dl/file-burned.mp4')
+        code, out, _ = run_cli(['download', 'https://example.com/v1', '--json', '--output-dir', '/tmp/dl'],
+                               parser=self._parser(), manager_cls=mgr)
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(data['paths'], ['/tmp/dl/file.mp4', '/tmp/dl/file-burned.mp4'])
+
+    def test_paths_helper(self):
+        t = _FakeTask()
+        t.filepath, t.burned_path = '/a.mp4', ''
+        self.assertEqual(cli._paths(t), ['/a.mp4'])
+        t.filepath, t.burned_path = '/a.mp4', '/a.mp4'
+        self.assertEqual(cli._paths(t), ['/a.mp4'])  # dedupe
+        t.filepath, t.burned_path = '', '/b.mp4'
+        self.assertEqual(cli._paths(t), ['/b.mp4'])
+        t.filepath, t.burned_path = '/a.mp4', '/b.mp4'
+        self.assertEqual(cli._paths(t), ['/a.mp4', '/b.mp4'])
+
+
+class AsciiJsonTests(unittest.TestCase):
+    def test_cjk_parse_payload_is_ascii_escaped(self):
+        v = _video()
+        v.title = '你好世界'
+        v.uploader = '上传者'
+        p = FakeParser({'https://example.com/v1': ('video', v)})
+        code, out, _ = run_cli(['parse', 'https://example.com/v1', '--json'], parser=p)
+        self.assertEqual(code, 0)
+        out.encode('ascii')  # must not raise on non-UTF8 consoles
+        self.assertIn('\\u4f60', out)
+        data = json.loads(out)
+        self.assertEqual(data['results'][0]['title'], '你好世界')
+
+    def test_no_ensure_ascii_false_in_cli(self):
+        import pathlib
+        src = pathlib.Path(cli.__file__).read_text(encoding='utf-8')
+        self.assertNotIn('ensure_ascii=False', src)
+        self.assertFalse(hasattr(cli, '_parse_one'))
+
+
+class StderrLogTests(unittest.TestCase):
+    def test_core_log_redacts_signed_urls(self):
+        err = io.StringIO()
+        log = cli._stderr_log(err)
+        log('info', 'fetching https://signed.example/x?sig=SECRET done')
+        self.assertNotIn('SECRET', err.getvalue())
+        self.assertNotIn('signed.example', err.getvalue())
+        self.assertIn('[url]', err.getvalue())
+
+
+class UnexpectedExceptionTests(unittest.TestCase):
+    def _corrupt_settings(self):
+        return unittest.mock.patch(
+            'app.config.Settings.load',
+            side_effect=RuntimeError('corrupt config https://signed.example/x?sig=SECRET'))
+
+    def test_parse_json_shape_exit_1_no_traceback(self):
+        with self._corrupt_settings():
+            code, out, err = run_cli(['parse', 'https://example.com/v1', '--json'],
+                                     parser=FakeParser({}))
+        self.assertEqual(code, 1)
+        data = json.loads(out)  # stdout is pure JSON
+        self.assertEqual(data['command'], 'parse')
+        self.assertEqual(data['results'], [])
+        self.assertEqual(data['exit_code'], 1)
+        self.assertIn('corrupt config', data['error'])
+        self.assertNotIn('SECRET', out)
+        self.assertNotIn('Traceback', out + err)
+
+    def test_download_json_shape_exit_1_no_traceback(self):
+        with self._corrupt_settings():
+            code, out, err = run_cli(['download', 'https://example.com/v1', '--json'],
+                                     parser=FakeParser({}), manager_cls=FakeManager)
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        assert_download_fields(self, data)
+        self.assertEqual(data['exit_code'], 1)
+        self.assertNotIn('Traceback', out + err)
+
+    def test_human_mode_stderr_exit_1_no_traceback(self):
+        with self._corrupt_settings():
+            code, out, err = run_cli(['parse', 'https://example.com/v1'],
+                                     parser=FakeParser({}))
+        self.assertEqual(code, 1)
+        self.assertIn('corrupt config', err)
+        self.assertNotIn('Traceback', err + out)
 
 
 if __name__ == '__main__':

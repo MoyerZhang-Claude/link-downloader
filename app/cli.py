@@ -11,9 +11,11 @@ never raw extractor info, signed media URLs, cookies or request headers.
 """
 import argparse
 import json
+import math
 import os
 import sys
 import threading
+import time
 
 from . import core
 from .core import DownloadManager, DownloadTask, Parser
@@ -49,16 +51,20 @@ def _safe_text(text, limit=500):
 def resolve_timeout(flag, env=None):
     env = os.environ if env is None else env
     if flag is not None:
-        if flag <= 0:
+        try:
+            value = float(flag)
+        except (TypeError, ValueError):
             raise CLIError('--timeout must be a positive number of seconds', EXIT_USAGE)
-        return float(flag)
+        if not math.isfinite(value) or value <= 0:
+            raise CLIError('--timeout must be a positive number of seconds', EXIT_USAGE)
+        return value
     raw = env.get('LINKDL_PARSE_TIMEOUT')
     if raw:
         try:
             value = float(raw)
         except ValueError:
             raise CLIError(f'invalid LINKDL_PARSE_TIMEOUT: {raw!r}', EXIT_USAGE)
-        if value <= 0:
+        if not math.isfinite(value) or value <= 0:
             raise CLIError('LINKDL_PARSE_TIMEOUT must be a positive number', EXIT_USAGE)
         return value
     return 120.0
@@ -145,9 +151,18 @@ def _submit_parse(parser, url):
     return box, done
 
 
-def _outcome_result(url, box, done, timeout):
-    """Wait for one submitted parse and build its safe serialized result."""
-    if not done.wait(timeout):
+def _outcome_result(url, box, done, timeout, clock=time.monotonic, deadline=None):
+    """Wait for one submitted parse and build its safe serialized result.
+
+    ``deadline`` (monotonic) optionally bounds this wait together with
+    sibling waits from the same batch: the effective wait is the time
+    remaining until the shared deadline, clamped at zero. Without it,
+    a fresh deadline of ``timeout`` seconds from now is used.
+    """
+    if deadline is None:
+        deadline = clock() + timeout
+    remaining = max(0.0, deadline - clock())
+    if not done.wait(remaining):
         message = f'parse timed out after {timeout:g}s'
         return {'kind': 'error', 'value': message,
                 'result': _error_result(url, message)}
@@ -161,29 +176,30 @@ def _outcome_result(url, box, done, timeout):
     return {'kind': kind, 'value': value, 'result': result}
 
 
-def _parse_all(parser, urls, timeout):
+def _parse_all(parser, urls, timeout, clock=time.monotonic):
     """Submit ALL URLs first, then wait for each result in order.
 
     Submitting everything up front is what makes multi-URL parsing
     concurrent: the parser's worker pool can work on every URL while
     we wait, instead of serialising submit+wait per URL.
+
+    One monotonic deadline is computed at submission time and shared
+    by every wait, so the total wait is bounded by ``timeout`` rather
+    than by ``len(urls) * timeout``.
     """
+    deadline = clock() + timeout
     pending = []
     for url in urls:  # submit everything before waiting on anything
         box, done = _submit_parse(parser, url)
         pending.append((url, box, done))
-    return [_outcome_result(url, box, done, timeout) for url, box, done in pending]
+    return [_outcome_result(url, box, done, timeout, clock=clock, deadline=deadline)
+            for url, box, done in pending]
 
 
 def _parse_single(parser, url, timeout):
     """One extraction for a single URL: live value + serialized result."""
     box, done = _submit_parse(parser, url)
     return _outcome_result(url, box, done, timeout)
-
-
-def _parse_one(parser, url, timeout, log):
-    # Backwards-compatible single-URL helper (serialized result only).
-    return _parse_single(parser, url, timeout)['result']
 
 
 def parse_text(text, timeout, log):
@@ -272,8 +288,10 @@ def cmd_parse(args, out, err):
     log = _stderr_log(err)
     results = parse_text(args.text, timeout, log)
     if args.json:
+        # ensure_ascii=True (the default) keeps stdout pure ASCII so it
+        # encodes on non-UTF8 Windows consoles (e.g. cp1252 / GBK).
         print(json.dumps({'command': 'parse', 'results': results},
-                         ensure_ascii=False, indent=2), file=out)
+                         ensure_ascii=True, indent=2), file=out)
     else:
         _print_human(results, out)
     return EXIT_FAIL if any(r['kind'] == 'error' for r in results) else EXIT_OK
@@ -285,7 +303,7 @@ def cmd_download(args, out, err):
     log = _stderr_log(err)
     payload = _download_json(args, output_dir, timeout, log)
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2), file=out)
+        print(json.dumps(payload, ensure_ascii=True, indent=2), file=out)
     else:
         print(f"{payload['status']}: {payload['paths'][0] if payload['paths'] else '-'}", file=out)
     if payload['error']:
@@ -295,7 +313,8 @@ def cmd_download(args, out, err):
 
 def _stderr_log(err):
     def log(level, msg):
-        print(msg, file=err)
+        # Core logs may carry signed URLs; never write them raw to stderr.
+        print(_safe_text(msg), file=err)
     return log
 
 
@@ -309,6 +328,58 @@ def _download_payload(error='', exit_code=EXIT_FAIL, status='failed'):
 def _parse_payload(results, error='', exit_code=EXIT_OK):
     return {'command': 'parse', 'results': results,
             'error': error, 'exit_code': exit_code}
+
+
+def _exit_code_for_status(status):
+    if status in (core.DONE, core.EXISTS):
+        return EXIT_OK
+    if status == core.CANCELED:
+        return EXIT_INTERRUPT
+    return EXIT_FAIL
+
+
+def _snapshot_download(base, task, interrupted=False):
+    """Snapshot paths/bytes/status/error/exit from the task's real state.
+
+    Must only be called after a terminal state has been reached, so the
+    snapshot reflects the final outcome. 130 is used only when the real
+    terminal status is CANCELED (actual cancel/interrupt); a completion
+    that wins the race against Ctrl-C keeps its success exit code.
+    """
+    base['status'] = task.status
+    base['paths'] = _paths(task)
+    base['bytes'] = task.downloaded
+    if interrupted and task.status == core.CANCELED:
+        base['error'] = _safe_text(task.error) or 'interrupted by user'
+    else:
+        base['error'] = _safe_text(task.error)
+    base['exit_code'] = _exit_code_for_status(task.status)
+    return base
+
+
+def _wait_for_terminal(task, manager, on_terminal, wait_slice=0.5):
+    """Wait for the download's terminal state; return True if interrupted.
+
+    On KeyboardInterrupt, cancel the task and then WAIT for the worker's
+    actual terminal callback before returning, so callers snapshot the
+    real final status/paths/bytes. A completion racing the interrupt
+    (worker reaches DONE before honoring cancel) is observed as DONE.
+    Further Ctrl-C presses during the drain re-issue cancel and keep
+    waiting rather than abandoning the wait.
+    """
+    try:
+        while not on_terminal.wait(wait_slice):
+            pass
+        return False
+    except KeyboardInterrupt:
+        manager.cancel(task)
+        while True:
+            try:
+                if on_terminal.wait(wait_slice):
+                    break
+            except KeyboardInterrupt:
+                manager.cancel(task)
+        return True
 
 
 def _download_json(args, output_dir, timeout, log):
@@ -352,24 +423,8 @@ def _download_json(args, output_dir, timeout, log):
 
         manager = DownloadManager(lambda: settings, on_update, log)
         manager.add(task)
-        try:
-            while not on_terminal.wait(0.5):
-                pass
-        except KeyboardInterrupt:
-            manager.cancel(task)
-            base['status'] = 'canceled'
-            base['error'] = 'interrupted by user'
-            base['exit_code'] = EXIT_INTERRUPT
-            base['paths'] = _paths(task)
-            base['bytes'] = task.downloaded
-            return base
-        base['status'] = task.status
-        base['paths'] = _paths(task)
-        base['bytes'] = task.downloaded
-        base['error'] = _safe_text(task.error)
-        base['exit_code'] = (EXIT_OK if task.status in (core.DONE, core.EXISTS)
-                             else EXIT_INTERRUPT if task.status == core.CANCELED else EXIT_FAIL)
-        return base
+        interrupted = _wait_for_terminal(task, manager, on_terminal)
+        return _snapshot_download(base, task, interrupted=interrupted)
     except CLIError as e:
         base['error'] = _safe_text(str(e))
         base['exit_code'] = e.code
@@ -429,7 +484,7 @@ def main(argv=None, stdout=None, stderr=None):
                 payload = _download_payload(error=_safe_text(str(e)), exit_code=e.code)
                 if getattr(e, 'valid_quality', None) is not None:
                     payload['valid_quality'] = list(e.valid_quality or [])
-            print(json.dumps(payload, ensure_ascii=False, indent=2), file=out)
+            print(json.dumps(payload, ensure_ascii=True, indent=2), file=out)
         else:
             print(f'error: {e}', file=err)
         return e.code
@@ -441,10 +496,24 @@ def main(argv=None, stdout=None, stderr=None):
             else:
                 payload = _download_payload(error='interrupted by user',
                                             exit_code=EXIT_INTERRUPT, status='canceled')
-            print(json.dumps(payload, ensure_ascii=False, indent=2), file=out)
+            print(json.dumps(payload, ensure_ascii=True, indent=2), file=out)
         else:
             print('interrupted', file=err)
         return EXIT_INTERRUPT
+    except Exception as e:  # noqa: BLE001 - contract: never leak a traceback
+        # Unexpected failures (e.g. corrupt Settings) must keep the
+        # documented output contract: pure JSON + exit 1 in --json mode,
+        # a one-line human error on stderr otherwise. No traceback.
+        message = _safe_text(str(e)) or type(e).__name__
+        if getattr(args, 'json', False):
+            if args.command == 'parse':
+                payload = _parse_payload([], error=message, exit_code=EXIT_FAIL)
+            else:
+                payload = _download_payload(error=message, exit_code=EXIT_FAIL)
+            print(json.dumps(payload, ensure_ascii=True, indent=2), file=out)
+        else:
+            print(f'error: {message}', file=err)
+        return EXIT_FAIL
 
 
 if __name__ == '__main__':
