@@ -740,7 +740,7 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
         }
         if (item.state == "ok") {
             val canComments = (item.platform.startsWith("B站") || item.platform == "YouTube") && commentSupported(item.url)
-            val hasChips = item.history.isNotEmpty() || item.subs.isNotEmpty() || item.collection != null || item.danmaku || canComments
+            val hasChips = item.history.isNotEmpty() || item.subs.isNotEmpty() || item.collections.isNotEmpty() || item.danmaku || canComments
             if (hasChips) FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (item.history.isNotEmpty()) Tag("✓ 已下载 " + item.history.joinToString("、") { it.quality }, P.tintOk, P.ok)
@@ -755,14 +755,14 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     LIcon(LineIcons.Chat, P.text2, 13.dp)
                     Text(" 评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "", fontSize = 12.sp, color = P.text2)
                 }
-                item.collection?.let { c ->
+                for (c in item.collections) {
                     val pos = when {
                         c.count < 0 -> ""
                         c.current >= 0 -> " ${c.current + 1}/${c.count}"
                         else -> " ${c.count} 个"
                     }
                     Row(Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(6.dp))
-                        .clickable { vm.openCollection(item) }.padding(horizontal = 7.dp, vertical = 2.dp),
+                        .clickable { vm.openCollection(c) }.padding(horizontal = 7.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         LIcon(LineIcons.List, P.text2, 13.dp)
                         Text(" ${c.kind}$pos · 选集", fontSize = 12.sp, color = P.text2)

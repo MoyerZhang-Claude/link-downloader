@@ -12,25 +12,27 @@ MAX_ENTRIES = 1000
 
 
 def probe(info, url, flat_extract):
-    """flat_extract(url) -> yt-dlp 平铺解析的播放列表 info（只取标题/链接，不解析每个视频）。"""
+    """返回当前视频可打开的选集列表。flat_extract 只取标题/链接，不解析每个视频。"""
     key = info.get('extractor_key') or ''
     try:
         if key.startswith('BiliBili'):
             return _bilibili(info, url)
         if key == 'Youtube':
-            return _youtube(info, url, flat_extract)
+            col = _youtube(info, url, flat_extract)
+            return [col] if col else []
     except Exception:  # noqa: BLE001 - 识别失败只是不显示「选集」，不影响当前视频
-        return None
-    return None
+        pass
+    return []
 
 
 def _bilibili(info, url):
     m = re.search(r'BV[0-9A-Za-z]{10}', url) or re.search(r'BV[0-9A-Za-z]{10}', info.get('webpage_url') or '')
     if not m:
-        return None
+        return []
     bvid = m.group(0)
     data = bilibili._session_with_cookies().get(
         'https://api.bilibili.com/x/web-interface/view', params={'bvid': bvid}, timeout=10).json().get('data') or {}
+    lists = []
     season = data.get('ugc_season')
     if season:
         eps = [e for sec in season.get('sections') or [] for e in sec.get('episodes') or []]
@@ -39,16 +41,16 @@ def _bilibili(info, url):
                         'title': e.get('title') or e['bvid'], 'duration': (e.get('arc') or {}).get('duration')}
                        for e in eps if e.get('bvid')][:MAX_ENTRIES]
             cur = next((i for i, e in enumerate(entries) if e['id'] == bvid), -1)
-            return {'kind': '合集', 'title': season.get('title') or '', 'current': cur, 'entries': entries}
-    pages = data.get('pages') or []
+            lists.append({'kind': '合集', 'title': season.get('title') or '', 'current': cur, 'entries': entries})
+    pages = (data.get('pages') or [])[:MAX_ENTRIES]
     if len(pages) > 1:
         p = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get('p', ['1'])[0]
         entries = [{'url': f'https://www.bilibili.com/video/{bvid}/?p={pg["page"]}', 'id': f'{bvid}_p{pg["page"]}',
                     'title': f'P{pg["page"]}  {pg.get("part") or ""}'.strip(), 'duration': pg.get('duration')}
-                   for pg in pages][:MAX_ENTRIES]
+                   for pg in pages]
         cur = next((i for i, pg in enumerate(pages) if str(pg.get('page')) == p), 0)
-        return {'kind': '分P', 'title': data.get('title') or '', 'current': cur, 'entries': entries}
-    return None
+        lists.append({'kind': '分P', 'title': data.get('title') or '', 'current': cur, 'entries': entries})
+    return lists
 
 
 def _youtube(info, url, flat_extract):

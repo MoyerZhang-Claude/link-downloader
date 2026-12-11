@@ -31,7 +31,7 @@ data class AppRelease(val version: String, val page: String, val download: Strin
 
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int)
 data class HistoryHit(val quality: String, val uri: String, val ts: Double)
-data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int)
+data class CollectionInfo(val key: String, val kind: String, val current: Int, val count: Int)
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false)
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
@@ -65,7 +65,7 @@ class VideoItem(val id: Long, val url: String) {
     var selected by mutableStateOf(0)
     var subs by mutableStateOf(listOf<String>())
     var history by mutableStateOf(listOf<HistoryHit>())
-    var collection by mutableStateOf<CollectionInfo?>(null)
+    var collections by mutableStateOf(emptyList<CollectionInfo>())
     var gallery by mutableStateOf("")              // 图文帖：「17 张图片」（空 = 视频）
     var danmaku by mutableStateOf(false)           // B站 视频有弹幕（可以生成弹幕版）
     var commentCount by mutableStateOf(0)          // B站显示的评论数（可以抓取评论区）
@@ -1014,9 +1014,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.history = r.optJSONArray("history")?.let { a ->
             List(a.length()) { a.getJSONObject(it).let { h -> HistoryHit(h.getString("quality"), h.getString("uri"), h.getDouble("ts")) } }
         }?.filter { uriExists(it.uri) } ?: emptyList()
-        item.collection = r.optJSONObject("collection")?.let {
-            CollectionInfo(it.getString("kind"), it.optString("title"), it.optInt("current", -1), it.optInt("count", -1))
-        }
+        item.collections = r.optJSONArray("collections")?.let { arr ->
+            List(arr.length()) { i -> arr.getJSONObject(i).let {
+                CollectionInfo(it.getString("key"), it.getString("kind"), it.optInt("current", -1), it.optInt("count", -1))
+            } }
+        } ?: emptyList()
         item.selected = 0
         item.state = "ok"
         afterParseRecorded()        // 解析成功会记一条解析记录（Python 那边记的），刷新历史记录
@@ -1065,12 +1067,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.sheet?.let { episodeSheet = sheetOf(it) }
     }
 
-    fun openCollection(item: VideoItem) {
+    fun openCollection(collection: CollectionInfo) {
         if (loadingEpisodes) return
         loadingEpisodes = true
-        if (item.collection?.count == -1) toast("正在获取视频列表…")
+        if (collection.count == -1) toast("正在获取视频列表…")
         viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { PyBridge.collectionEntries(item.key) }.getOrElse { JSONObject().put("error", it.message) }
+            val r = runCatching { PyBridge.collectionEntries(collection.key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
                 loadingEpisodes = false
                 if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else episodeSheet = sheetOf(r)

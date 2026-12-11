@@ -2284,11 +2284,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         tip = '，解析完自动下载' if dlg.auto_download else ''
         self.notify(f'已加入 {n} 个视频{tip}' if n else '选中的视频都已经在列表里了', 'ok' if n else 'info')
 
-    def _open_collection(self, token):
+    def _open_collection(self, token, col):
         row = self.rows.get(token)
-        if not (row and row.video and row.video.collection):
+        if not (row and row.video):
             return
-        col = row.video.collection
         if col.get('entries') is not None:
             self._choose_episodes(col)
             return
@@ -2375,20 +2374,19 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                               '点这里读网页源码、必要时在后台打开网页播放一下，把里面的视频地址都找出来（不会弹出窗口）')
                 sb.clicked.connect(lambda: self.sniff_start(row.url))
                 line.addWidget(sb)
-            colinfo = v.collection
-            if colinfo and colinfo.get('entries') is None:
-                cb = Chip('频道视频 · 选集', 'list', height=24, font_px=12,
-                          tip=f'列出频道「{colinfo.get("title") or ""}」的全部视频（最多 1000 个），勾选要下载的\n'
-                              '（YouTube 的分享按钮会去掉列表信息；想下载某个播放列表，请复制浏览器地址栏里带 list= 的链接）')
-                cb.clicked.connect(lambda: self._open_collection(token))
-                line.addWidget(cb)
-            elif colinfo:
-                pos = f'{colinfo["current"] + 1}/{len(colinfo["entries"])}' if colinfo.get('current', -1) >= 0 \
-                    else f'{len(colinfo["entries"])} 个'
-                cb = Chip(f'{colinfo["kind"]} {pos} · 选集', 'list', height=24, font_px=12,
-                          tip=f'{colinfo["kind"]}「{colinfo.get("title") or ""}」共 {len(colinfo["entries"])} 个视频，'
-                              '点击选择要下载哪几个')
-                cb.clicked.connect(lambda: self._open_collection(token))
+            for colinfo in v.collections:
+                entries = colinfo.get('entries')
+                if entries is None:
+                    cb = Chip('频道视频 · 选集', 'list', height=24, font_px=12,
+                              tip=f'列出频道「{colinfo.get("title") or ""}」的全部视频（最多 1000 个），勾选要下载的\n'
+                                  '（YouTube 的分享按钮会去掉列表信息；想下载某个播放列表，请复制浏览器地址栏里带 list= 的链接）')
+                else:
+                    current = colinfo.get('current', -1)
+                    pos = f'{current + 1}/{len(entries)}' if current >= 0 else f'{len(entries)} 个'
+                    cb = Chip(f'{colinfo["kind"]} {pos} · 选集', 'list', height=24, font_px=12,
+                              tip=f'{colinfo["kind"]}「{colinfo.get("title") or ""}」共 {len(entries)} 个视频，'
+                                  '点击选择要下载哪几个')
+                cb.clicked.connect(lambda _=False, c=colinfo: self._open_collection(token, c))
                 line.addWidget(cb)
             gallery = core.is_gallery(v.info)
             if gallery:

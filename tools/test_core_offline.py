@@ -15,12 +15,41 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest.mock import Mock, patch
 
 _TMP = tempfile.mkdtemp(prefix='vd-test-')
 os.environ['APPDATA'] = _TMP          # 数据目录放到临时文件夹：不动本机的设置和历史
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import comments, core, fastdl, gdrive, page_sniff, task_store  # noqa: E402
+from app import collection, comments, core, fastdl, gdrive, page_sniff, task_store  # noqa: E402
+
+
+class BilibiliCollectionTest(unittest.TestCase):
+    def test_video_can_have_both_collection_and_parts(self):
+        bvid = 'BV19E411D78Q'
+        url = f'https://www.bilibili.com/video/{bvid}/?p=2'
+        pages = [{'page': n, 'part': f'第 {n} 讲', 'duration': 10} for n in (1, 2, 3)]
+        season = {'title': '课程合集', 'sections': [{'episodes': [
+            {'bvid': 'BV1b7411N798', 'title': '数据结构'}, {'bvid': bvid, 'title': '计算机网络'},
+        ]}]}
+        for has_season, has_parts in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(has_season=has_season, has_parts=has_parts):
+                data = {'title': '计算机网络', 'pages': pages if has_parts else pages[:1]}
+                if has_season:
+                    data['ugc_season'] = season
+                session = Mock()
+                session.get.return_value.json.return_value = {'data': data}
+                with patch.object(collection.bilibili, '_session_with_cookies', return_value=session):
+                    lists = {c['kind']: c for c in collection.probe({'extractor_key': 'BiliBili'}, url, None)}
+                session.get.assert_called_once()
+                self.assertEqual(set(lists), ({'合集'} if has_season else set()) | ({'分P'} if has_parts else set()))
+                if has_season:
+                    self.assertEqual(lists['合集']['current'], 1)
+                    self.assertEqual(lists['合集']['entries'][1]['url'], f'https://www.bilibili.com/video/{bvid}/')
+                if has_parts:
+                    self.assertEqual(lists['分P']['current'], 1)
+                    self.assertEqual([e['url'] for e in lists['分P']['entries']],
+                                     [f'https://www.bilibili.com/video/{bvid}/?p={n}' for n in (1, 2, 3)])
 
 
 # ---------------------------------------------------------------- 工具
