@@ -1,0 +1,4 @@
+# Headless (no-GUI) runtime dependencies — pinned to match requirements.txt.
+yt-dlp[default,curl-cffi]==2026.11.23
+yt-dlp-ejs==0.8.0
+curl_cffi==0.16.3

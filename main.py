@@ -1,18 +1,79 @@
 import os
 import sys
 
-# pythonw / 打包后的窗口程序没有控制台，给标准输出一个去处，避免第三方库写入时报错
-if sys.stdout is None or sys.stderr is None:
-    _devnull = open(os.devnull, 'w', encoding='utf-8')
-    sys.stdout = sys.stdout or _devnull
-    sys.stderr = sys.stderr or _devnull
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 if getattr(sys, 'frozen', False):
     # 打包版：如果在设置里更新过解析内核，优先使用 core_update 文件夹里的新版本
+    # （CLI 与 GUI 两条路径都适用，必须在 --cli 分发之前安装好。）
     from app import core_update
     core_update.install_override()
+
+
+def _cli_dispatch(argv):
+    """``LinkDownloader.exe --cli ...`` -> (prog, args_after_--cli) or None.
+
+    Only an exact ``--cli`` as the first argument selects CLI mode, so
+    every existing GUI / ``--selftest`` invocation is untouched.
+    ``prog`` keeps the exe name for argparse help/errors, e.g.
+    ``LinkDownloader.exe --cli``.
+    """
+    if len(argv) > 1 and argv[1] == '--cli':
+        # basename that also splits Windows '\' separators (tests run
+        # on POSIX, the exe runs on Windows).
+        prog = argv[0].replace('\\', '/').rsplit('/', 1)[-1] if argv and argv[0] else 'LinkDownloader.exe'
+        return (f'{prog} --cli', list(argv[2:]))
+    return None
+
+
+def _prepare_cli_stdio():
+    """Return (stdout, stderr) for CLI mode, preparing them first if needed.
+
+    Frozen Win32 (windowed exe): build usable streams around the
+    inherited OS handles / attached parent console -- see
+    ``app.cli_stdio``.  Source runs: keep the interpreter's streams;
+    ``app.cli.main`` reconfigures them to UTF-8 when supported.
+    Assigned to ``sys.stdout``/``sys.stderr`` so argparse help/errors
+    also land on the prepared streams.  Never called on the GUI path.
+    """
+    if getattr(sys, 'frozen', False) and sys.platform == 'win32':
+        from app.cli_stdio import prepare_windows_stdio
+
+        out, err = prepare_windows_stdio()
+        sys.stdout, sys.stderr = out, err
+        return out, err
+    return sys.stdout, sys.stderr
+
+
+def run_cli(prog, cli_args):
+    """CLI entry: stdio first, then app.cli.main -- nothing else.
+
+    Deliberately no SingleInstance, no Qt/GUI import, and no devnull
+    fallback here: streams are prepared (frozen Win32) or inherited
+    (source) before dispatch, so output cannot go to the wrong place.
+    """
+    out, err = _prepare_cli_stdio()
+    from app.cli import main as cli_main
+
+    return cli_main(cli_args, stdout=out, stderr=err, prog=prog)
+
+
+# Frozen CLI dispatch FIRST: windowed-exe --cli must never pass through
+# the GUI devnull-stdio block below (an initialization traceback there
+# would be silently swallowed into devnull).  The GUI / --selftest
+# paths fall through to the devnull block and the __main__ block below.
+if __name__ == '__main__':
+    _dispatch = _cli_dispatch(sys.argv)
+    if _dispatch is not None:
+        sys.exit(run_cli(*_dispatch))
+
+
+# pythonw / 打包后的窗口程序没有控制台，给标准输出一个去处，避免第三方库写入时报错
+# （仅 GUI 路径：--cli 已在上面分发走，不经过这里。）
+if sys.stdout is None or sys.stderr is None:
+    _devnull = open(os.devnull, 'w', encoding='utf-8')
+    sys.stdout = sys.stdout or _devnull
+    sys.stderr = sys.stderr or _devnull
 
 
 def selftest(out_path, urls):
@@ -63,6 +124,8 @@ def selftest(out_path, urls):
 
 
 if __name__ == '__main__':
+    # --cli was already dispatched (and exited) above; only the GUI /
+    # --selftest paths reach here.
     if len(sys.argv) > 2 and sys.argv[1] == '--selftest':
         selftest(sys.argv[2], sys.argv[3:])
     else:
