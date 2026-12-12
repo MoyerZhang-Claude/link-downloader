@@ -28,7 +28,7 @@ from . import (
     logsafe, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
-from .config import DATA, ROOT, Settings, ffmpeg_dir
+from .config import DANMAKU_MODES, DATA, ROOT, Settings, ffmpeg_dir
 from .episode_dialog import EpisodeDialog
 from .folder_dialog import FolderDialog, TextDialog
 from .cloud_ui import CloudMixin, task_cloud_text
@@ -347,7 +347,7 @@ class TaskView(Card):
         task = self.task
         s = self.win.settings
         extras = ['封面'] if task.save_cover else []
-        if task.save_danmaku and s.save_danmaku and core.has_danmaku(task.video.info):
+        if task.danmaku_mode != 'only' and task.save_danmaku and core.has_danmaku(task.video.info):
             extras.append('弹幕')
         if task.save_subs and s.save_subs and any(core.pick_subtitles(task.video.info, s.sub_langs)):
             extras.append('字幕')
@@ -1663,13 +1663,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.composer.plus.setToolTip('粘贴、从文件导入链接…')
         self.composer.plus.clicked.connect(self._plus_menu)
         self.chip_cover = Chip('封面', 'image', checkable=True, tip='下载视频时，把封面另存为与视频同名的 JPG')
-        self.chip_dm = Chip('弹幕', 'danmaku', checkable=True,
-                            tip='B站视频同时下载弹幕（.danmaku.ass；可在设置里生成「弹幕版」视频）')
+        self.chip_dm = Chip('', 'danmaku', checkable=True, tip='选择 B站视频和弹幕的保存方式')
+        self.chip_dm.clicked.connect(self._danmaku_menu)
+        self._sync_danmaku_chip()
         self.chip_sub = Chip('字幕', 'subtitles', checkable=True,
                              tip='同时下载字幕（B站 CC 字幕、YouTube 字幕等，SRT 格式；语言可在设置里选）')
-        for chip, key in ((self.chip_cover, 'save_cover'), (self.chip_dm, 'save_danmaku'), (self.chip_sub, 'save_subs')):
-            chip.setChecked(getattr(self.settings, key))
-            chip.toggled.connect(lambda on, k=key: self._toggle_setting(k, on))
+        for chip, key in ((self.chip_cover, 'save_cover'), (self.chip_dm, None), (self.chip_sub, 'save_subs')):
+            if key:
+                chip.setChecked(getattr(self.settings, key))
+                chip.toggled.connect(lambda on, k=key: self._toggle_setting(k, on))
             self.composer.left.addWidget(chip)
         self.chip_hdr = Chip('HDR', 'sun', checkable=True,
                              tip='打开：清晰度列表里多出 HDR / 杜比视界版本（任何电脑都能下载，在 HDR 屏幕上看效果最好）；关闭：只列普通版本')
@@ -1773,6 +1775,26 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _preset_value(self):
         return PRESET_BY_KEY.get(self.settings.preset, PRESET_BY_KEY['pick'])[1]
+
+    def _sync_danmaku_chip(self):
+        mode = self.settings.danmaku_mode
+        self.chip_dm.setText(DANMAKU_MODES[mode][0] + ' ▾')
+        self.chip_dm.setChecked(mode != 'clean')
+
+    def _danmaku_menu(self):
+        self._sync_danmaku_chip()
+        m = ui.popup_menu(self)
+        group = QActionGroup(m)
+        for key, (_, title) in DANMAKU_MODES.items():
+            a = m.addAction(title)
+            a.setCheckable(True)
+            a.setChecked(key == self.settings.danmaku_mode)
+            a.setData(key)
+            group.addAction(a)
+        chosen = m.exec(self.chip_dm.mapToGlobal(QPoint(0, self.chip_dm.height() + 4)))
+        if chosen:
+            self.settings.danmaku_mode = chosen.data()
+            self.setting_changed('danmaku_mode')
 
     def _preset_menu(self):
         m = ui.popup_menu(self)
@@ -2713,8 +2735,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if option is None:
             return False
         # 同一个视频：用「网站 + id」认（不同网站的 id 可能一样）；只下载其中一段的任务不算（整段还是可以下）
+        task = core.DownloadTask(row.video, option, self.settings.download_dir, save_cover=self.settings.save_cover)
+        task.set_danmaku(self.settings)
         key = video_key(row.video.info)
         for t in self.manager.tasks:
+            if t.tag != task.tag:
+                continue
             if video_key(t.video.info) == key and t.option.format == option.format and not t.section and t.status in (
                     core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED):
                 if not quiet:
@@ -2723,12 +2749,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         overwrite = False
         # 「全部下载」时用后台查好的记录（几百张卡片逐个查数据库、看文件在不在会卡住界面）；单独点「下载」时现查
         hist = row.hist if quiet else self._history_of(row.video)
-        done_before = [h for h in hist if h['quality'] == option.tag and h['exists']]
+        done_before = [h for h in hist if h['quality'] == task.tag and h['exists']]
         if done_before:
             if quiet:
                 return False
             when = datetime.datetime.fromtimestamp(done_before[0]['ts']).strftime('%m-%d %H:%M')
-            choice = ui.ask(self, f'「{option.tag}」已经下载过了',
+            choice = ui.ask(self, f'「{task.tag}」已经下载过了',
                             f'{when} 下载的：{os.path.basename(done_before[0]["filepath"])}',
                             (('取消', None, ''), ('重新下载', 'again', ''), ('打开已有文件', 'open', 'primary')), width=520)
             if choice == 'open':
@@ -2737,11 +2763,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             if choice != 'again':
                 return False
             overwrite = True
-        task = core.DownloadTask(row.video, option, self.settings.download_dir, save_cover=self.settings.save_cover)
         task.cloud = self.cloud_wanted()
         task.overwrite = overwrite
         task.save_subs = self.settings.save_subs
-        task.save_danmaku = self.settings.save_danmaku
         self.task_row[task.id] = token
         self.manager.add(task)
         if not quiet:
@@ -2761,7 +2785,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         task.cloud = self.cloud_wanted()
         task.section, task.precise = dlg.section, dlg.precise
         task.save_subs = False
-        task.save_danmaku = self.settings.save_danmaku
+        task.set_danmaku(self.settings)
         self.task_row[task.id] = token
         self.manager.add(task)
         self.notify('已加入片段下载', 'ok')
@@ -3610,8 +3634,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             for row in self.rows.values():
                 if row.state == 'ok':
                     self._render_result(row)
-        elif key in ('save_cover', 'save_danmaku', 'save_subs') or (key == 'cloud_upload' and self.chip_cloud):
-            chip = {'save_cover': self.chip_cover, 'save_danmaku': self.chip_dm, 'save_subs': self.chip_sub,
+        elif key == 'danmaku_mode':
+            self._sync_danmaku_chip()
+        elif key in ('save_cover', 'save_subs') or (key == 'cloud_upload' and self.chip_cloud):
+            chip = {'save_cover': self.chip_cover, 'save_subs': self.chip_sub,
                     'cloud_upload': self.chip_cloud}[key]
             chip.blockSignals(True)
             chip.setChecked(getattr(s, key))

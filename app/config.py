@@ -130,6 +130,15 @@ SUB_LANG_MODES = {
 BROWSERS = ['firefox', 'edge', 'chrome', 'brave', 'opera', 'vivaldi', 'chromium']
 
 
+DANMAKU_MODES = {
+    'clean': ('无弹幕', '无弹幕版（仅原视频）'),
+    'burn': ('弹幕版', '原版（弹幕压入视频）'),
+    'only': ('仅弹幕', '仅弹幕文件（ASS + XML）'),
+    'sidecar': ('外挂弹幕', '原视频 + 外挂弹幕'),
+    'both': ('两版', '原视频 + 弹幕版 + 外挂弹幕'),
+}
+
+
 @dataclass
 class Settings:
     download_dir: str = DEFAULT_DOWNLOAD_DIR
@@ -151,6 +160,7 @@ class Settings:
     open_dir_when_done: bool = False
     save_danmaku: bool = True     # B站弹幕转 ASS
     burn_danmaku: bool = True     # 另外生成弹幕画进视频的高帧率「弹幕版」，任何播放器都流畅
+    danmaku_only: bool = False
     danmaku_fps: int = 60
     danmaku_4k_60: bool = True    # 4K 及以上的视频，弹幕版最高 60 帧（4K 120 帧软件编码极慢，很多设备硬件解码不了）
     keep_original: bool = False   # 生成弹幕版后是否保留原视频和外挂弹幕
@@ -181,6 +191,24 @@ class Settings:
     preset: str = 'pick'          # 输入框下方的清晰度预设
     window_geometry: str = ''
     extra: dict = field(default_factory=dict)
+
+    @property
+    def danmaku_mode(self):
+        # 兼容旧设置，避免升级时重置用户的选择。
+        if not self.save_danmaku:
+            return 'clean'
+        if self.danmaku_only:
+            return 'only'
+        if not self.burn_danmaku:
+            return 'sidecar'
+        return 'both' if self.keep_original else 'burn'
+
+    @danmaku_mode.setter
+    def danmaku_mode(self, mode):
+        self.save_danmaku = mode != 'clean'
+        self.danmaku_only = mode == 'only'
+        self.burn_danmaku = mode in ('burn', 'both')
+        self.keep_original = mode == 'both'
 
     @classmethod
     def load(cls):

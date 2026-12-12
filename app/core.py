@@ -1040,23 +1040,33 @@ class DownloadTask:
         self.overwrite = False     # 用户确认「重新下载」时覆盖已有文件
         self.save_subs = True
         self.save_danmaku = True
+        self.danmaku_mode = None  # 旧队列沿用设置
         self.extras = []
         self.burned_path = ''
         self.danmaku_xml = ''
         self.section = None        # (开始秒, 结束秒)：只下载这一段
         self.precise = False       # 精确剪切（切点附近重新编码）
 
+    def set_danmaku(self, settings):
+        self.save_danmaku = settings.save_danmaku
+        if self.option.kind == 'video' and ((self.video.platform or '').startswith('B站') or has_danmaku(self.video.info)):
+            self.danmaku_mode = settings.danmaku_mode
+            if self.danmaku_mode == 'only':
+                self.save_cover = self.save_subs = False
+                self.total = 0
+
     @property
     def tag(self):
         """清晰度标签；片段任务带上起止时间（写进文件名、历史记录）。"""
+        suffix = {'clean': '] [无弹幕', 'only': '] [仅弹幕'}.get(self.danmaku_mode, '')
         if not self.section:
-            return self.option.tag
+            return self.option.tag + suffix
         def t(sec):
             sec = int(sec)
             h, rem = divmod(sec, 3600)
             m, s = divmod(rem, 60)
             return f'{h}h{m:02d}m{s:02d}s' if h else f'{m}m{s:02d}s'
-        return f'{self.option.tag}] [片段 {t(self.section[0])}-{t(self.section[1])}'
+        return f'{self.option.tag}] [片段 {t(self.section[0])}-{t(self.section[1])}{suffix}'
 
     @property
     def active(self):
@@ -1064,6 +1074,8 @@ class DownloadTask:
 
     def estimated_size(self):
         """预估大小。清晰度选项里的大小是整个视频的：片段任务按片段占整个视频的比例折算"""
+        if self.danmaku_mode == 'only':
+            return 0
         size = self.option.size or 0
         dur = self.video.duration or self.video.info.get('duration') or 0
         if self.section and dur and size:
@@ -1312,6 +1324,9 @@ class DownloadManager:
     def _outtmpl(task, s):
         """输出文件名模板（完整路径，yt-dlp 格式）：下载目录 [/平台[/作者]]/文件名模板"""
         tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', task.tag.replace('%', '%%'))
+        if s.filename_template != 'title_quality' and task.danmaku_mode in ('clean', 'only'):
+            suffix = '无弹幕' if task.danmaku_mode == 'clean' else '仅弹幕'
+            tmpl = tmpl.replace('.%(ext)s', f' [{suffix}].%(ext)s')
         # 自动分文件夹：平台名是我们自己的中文名，作者交给 yt-dlp 模板（会自动去掉非法字符）
         platform_dir = re.sub(r'[\\/:*?"<>|]+', ' ', task.video.platform or '其它').strip().replace('%', '%%')
         if s.subfolder == 'platform':
@@ -1387,6 +1402,16 @@ class DownloadManager:
                 with new_ydl(self._build_opts(task, logger)) as ydl:
                     task._expected_name = ydl.prepare_filename(info)
                     first_name = first_name or task._expected_name
+                    if task.danmaku_mode == 'only':
+                        if not has_danmaku(info):
+                            raise ValueError('该视频没有可下载的弹幕')
+                        base = os.path.splitext(task._expected_name)[0]
+                        self._download_extras(task, logger, base)
+                        if 'danmaku' not in task.extras:
+                            raise ValueError('弹幕文件下载或转换失败，请查看日志')
+                        task.filepath = base + '.danmaku.ass'
+                        self._finish(task)
+                        return
                     job = copy.deepcopy(info)
                     for host in pick_fast_urls(job, [fid for fid, _ in task.option.streams], ydl):
                         self.log('info', f'[任务{task.id}] 已选用较快的下载节点 {host}')
@@ -1597,20 +1622,21 @@ class DownloadManager:
             task.downloaded = task.total = size
         task.status = EXISTS if exists else DONE
 
-    def _download_extras(self, task, logger):
+    def _download_extras(self, task, logger, base=None):
         """字幕和弹幕单独下载：失败只记警告，不影响已经下好的视频。"""
         s = self.get_settings()
         info = task.video.info
-        if task.option.kind == 'image' or not task.filepath:
+        if task.option.kind == 'image' or not (base or task.filepath):
             return
         human, autos = pick_subtitles(info, s.sub_langs) if s.save_subs and task.save_subs and not task.section \
             else ([], [])
-        want_dm = s.save_danmaku and task.save_danmaku and has_danmaku(info)
+        mode = task.danmaku_mode or s.danmaku_mode
+        want_dm = mode != 'clean' and task.save_danmaku and has_danmaku(info)
         if not (human or autos or want_dm):
             return
         task.status, task.stage = MERGING, '下载字幕/弹幕'
         self.on_update(task)
-        base = os.path.splitext(task.filepath)[0]
+        base = base or os.path.splitext(task.filepath)[0]
         opts = base_options(s, logger)
         opts.update({
             'skip_download': True, 'writesubtitles': True, 'writeautomaticsub': bool(autos),
@@ -1629,18 +1655,20 @@ class DownloadManager:
         if got:
             self.log('info', f'[任务{task.id}] 已保存字幕：' + '、'.join(sub_name(lang, lang in autos) for lang in got))
         xml = base + '.danmaku.xml'
-        if os.path.exists(xml):
+        converted = False
+        if want_dm and os.path.exists(xml):
             fmt = next((f for f in info.get('formats') or [] if f.get('format_id') == task.option.streams[0][0]),
                        info) if task.option.streams else info
             try:
                 n = danmaku.convert_file(xml, base + '.danmaku.ass', fmt.get('width'), fmt.get('height'),
                                          section=task.section)
                 task.danmaku_xml = self._stash_danmaku_xml(xml, base, task.section)
+                converted = True
                 self.log('info', f'[任务{task.id}] 已保存弹幕 {n} 条 → {os.path.basename(base)}.danmaku.ass')
             except Exception as e:  # noqa: BLE001
                 self.log('warning', f'[任务{task.id}] 弹幕转换失败（保留原始 XML）：{e}')
-        task.extras = got + (['danmaku'] if os.path.exists(base + '.danmaku.ass') else [])
-        if 'danmaku' in task.extras and s.burn_danmaku and task.option.kind == 'video':
+        task.extras = got + (['danmaku'] if converted else [])
+        if 'danmaku' in task.extras and mode in ('burn', 'both') and task.option.kind == 'video':
             self._burn_danmaku(task, base, s)
         task.stage = ''
 
@@ -1683,7 +1711,7 @@ class DownloadManager:
             task.extras.append('burned')
             self.log('info', f'[任务{task.id}] 已生成弹幕版（{fps}帧，用时 {time.monotonic() - t0:.0f} 秒）→ '
                              f'{os.path.basename(out)}')
-            if not s.keep_original:
+            if (task.danmaku_mode or s.danmaku_mode) == 'burn':
                 self._keep_only_burned(task, base, out)
         except InterruptedError:
             raise yt().DownloadCancelled()
