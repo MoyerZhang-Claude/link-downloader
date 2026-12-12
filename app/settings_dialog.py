@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
+    BROWSERS, DANMAKU_MODES, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
@@ -167,6 +167,10 @@ class SettingsPanel(ui.Overlay):
 
     # ------------------------------------------------------------ 框架
     def open_at(self, page=None):
+        # 面板会复用，主界面胶囊可能已改过下载内容。
+        self.dm_combo.blockSignals(True)
+        self.dm_combo.setCurrentIndex(self.dm_combo.findData(self.s.danmaku_mode))
+        self.dm_combo.blockSignals(False)
         self.refresh_account()
         self.refresh_avatar()
         self.refresh_pan_accounts()
@@ -485,10 +489,8 @@ class SettingsPanel(ui.Overlay):
     # ------------------------------------------------------------ 字幕与弹幕
     def _page_danmaku(self, lay):
         self._section(lay, 'B站弹幕', first=True)
-        self._row(lay, '下载弹幕', '转成与视频同名的 .danmaku.ass，PotPlayer / VLC 等播放器自动加载',
-                  self._toggle('save_danmaku'))
-        self._row(lay, '生成「弹幕版」视频', '把弹幕按高帧率画进视频，任何播放器都和网页一样顺滑',
-                  self._toggle('burn_danmaku'))
+        self.dm_combo = self._combo('danmaku_mode', [(k, title) for k, (_, title) in DANMAKU_MODES.items()])
+        self._row(lay, '下载内容', '仅弹幕文件不下载视频。外挂弹幕可在播放器里关闭。', self.dm_combo)
         fps = Combo()
         fps.addItem('60 帧', 60)
         fps.addItem('120 帧（高刷屏更顺，文件更大）', 120)
@@ -502,8 +504,6 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '弹幕版帧率', '', fps)
         self._row(lay, '4K 视频的弹幕版最高 60 帧', '4K 120 帧要用软件逐帧编码，非常慢；生成的文件（H.264 Level 6）很多手机、电视也硬件解码不了。'
                   '关闭后 4K 视频也按上面选的帧率生成', self._toggle('danmaku_4k_60'))
-        self._row(lay, '生成弹幕版后保留原视频', '默认只留流畅的弹幕版，省空间；打开后同时保留原视频和外挂弹幕文件',
-                  self._toggle('keep_original'))
         self._section(lay, '字幕')
         self._row(lay, '下载字幕', 'B站 CC 字幕、YouTube 字幕等，保存为与视频同名的 SRT', self._toggle('save_subs'))
         self._row(lay, '字幕语言', '', self._combo('sub_langs', SUB_LANG_MODES.items(), 380))

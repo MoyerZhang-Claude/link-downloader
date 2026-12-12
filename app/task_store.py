@@ -61,7 +61,8 @@ def _snapshot(tasks):
                       'duration': v.duration, 'uploader': v.uploader, 'locked': v.locked},
             'option': asdict(t.option),
             'out_dir': t.out_dir, 'save_cover': t.save_cover, 'save_subs': t.save_subs,
-            'save_danmaku': t.save_danmaku, 'overwrite': t.overwrite, 'section': t.section, 'precise': t.precise,
+            'save_danmaku': t.save_danmaku, 'danmaku_mode': t.danmaku_mode,
+            'overwrite': t.overwrite, 'section': t.section, 'precise': t.precise,
             'progress': t.progress, 'downloaded': t.downloaded, 'total': t.total,
         })
     return items
@@ -159,6 +160,7 @@ def load():
             t = core.DownloadTask(video, option, it['out_dir'], save_cover=it.get('save_cover', False))
             t.save_subs = it.get('save_subs', True)
             t.save_danmaku = it.get('save_danmaku', True)
+            t.danmaku_mode = it.get('danmaku_mode')
             t.overwrite = it.get('overwrite', False)
             t.section = tuple(it['section']) if it.get('section') else None
             t.precise = it.get('precise', False)

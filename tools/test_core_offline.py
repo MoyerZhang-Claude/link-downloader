@@ -891,6 +891,71 @@ class AndroidMultiVideoTest(unittest.TestCase):
             b._core, b._video_result = saved
 
 
+class DanmakuModeTest(unittest.TestCase):
+    def setUp(self):
+        from app.config import Settings
+        self.s = Settings()
+        self.manager = core.DownloadManager(lambda: self.s, lambda t: None, lambda *args: None)
+
+    def task(self, mode, url='http://127.0.0.1'):
+        self.s.danmaku_mode = mode
+        info = dict(title='test', id='1', ext='mp4', url=url + '/video.mp4', duration=10,
+                    subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}]})
+        option = core.QualityOption('高清', '720p', 'best', 'video')
+        video = core.ParsedVideo(url, info, 'test', 'B站', 10, 'up', [option])
+        task = core.DownloadTask(video, option, tempfile.mkdtemp(dir=_TMP))
+        task.set_danmaku(self.s)
+        return task
+
+    def test_modes(self):
+        from app.config import Settings
+        self.assertEqual(Settings().danmaku_mode, 'burn')
+        self.assertEqual(Settings(save_danmaku=False).danmaku_mode, 'clean')
+        self.assertEqual(Settings(burn_danmaku=False).danmaku_mode, 'sidecar')
+        self.assertEqual(Settings(keep_original=True).danmaku_mode, 'both')
+        task = self.task('only')
+        self.s.danmaku_mode = 'burn'
+        self.assertEqual(task_store._snapshot([task])[0]['danmaku_mode'], 'only')
+        self.assertEqual(task.estimated_size(), 0)
+        self.assertFalse(task.save_subs)
+        self.s.filename_template = 'title'
+        self.assertIn('[无弹幕]', self.manager._outtmpl(self.task('clean'), self.s))
+
+    @unittest.skipUnless(importlib.util.find_spec('yt_dlp'), '需要 yt-dlp')
+    def test_requests(self):
+        def serve(req, n):
+            data = b'<i><d p="3,1,25,16777215,0,0,0,0">hello</d></i>' if req.path == '/dm.xml' else b'video'
+            req.send_response(200)
+            req.send_header('Content-Length', str(len(data)))
+            req.end_headers()
+            req.wfile.write(data)
+
+        server = _Server(serve)
+        self.addCleanup(server.close)
+        missing = self.task('only', f'http://127.0.0.1:{server.port}')
+        missing.video.info.pop('subtitles')
+        self.manager._download(missing)
+        self.assertEqual(missing.status, core.FAILED)
+        self.assertFalse(server.seen)
+        for mode, expected in [('only', {'/dm.xml'}), ('clean', {'/video.mp4'}),
+                               ('sidecar', {'/video.mp4', '/dm.xml'})]:
+            with self.subTest(mode=mode):
+                server.seen.clear()
+                task = self.task(mode, f'http://127.0.0.1:{server.port}')
+                if mode == 'only':
+                    task.section = (2, 5)
+                self.s.danmaku_mode = 'burn'
+                self.manager._download(task)
+                self.assertEqual(task.status, core.DONE, task.error_raw)
+                self.assertEqual({path for _, path, _ in server.seen}, expected)
+                self.assertTrue(os.path.isfile(task.filepath))
+                if mode == 'only':
+                    self.assertTrue(task.filepath.endswith('.danmaku.ass'))
+                    self.assertTrue(os.path.isfile(task.danmaku_xml))
+                    with open(task.filepath, encoding='utf-8-sig') as f:
+                        self.assertIn('0:00:01.00', f.read())
+
+
 class TelegramRoutingTest(unittest.TestCase):
     """Telegram 链接交给 Telegram 部分（不交给视频解析）；文件夹名、卡片的键。"""
 
