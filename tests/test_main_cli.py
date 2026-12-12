@@ -8,6 +8,7 @@ not run); it is not a package module, so it is loaded by path.
 import importlib.util
 import io
 import os
+import pathlib
 import sys
 import unittest
 import unittest.mock
@@ -85,6 +86,24 @@ class DispatchTests(unittest.TestCase):
             out, err = self.main_mod._prepare_cli_stdio()
         self.assertIs(out, sys.stdout)
         self.assertIs(err, sys.stderr)
+
+    def test_main_cli_dispatch_precedes_devnull_block(self):
+        """Ordering: the actual ``__main__`` --cli dispatch must run
+        before the GUI devnull-stdio block, so a frozen CLI can never
+        send an initialization traceback to devnull.  core_update
+        (frozen override) still installs before dispatch, and the
+        normal GUI / --selftest paths are preserved after it."""
+        src = pathlib.Path(ROOT, 'main.py').read_text(encoding='utf-8')
+        dispatch_at = src.index('_cli_dispatch(sys.argv)')
+        devnull_at = src.index('os.devnull')
+        self.assertLess(dispatch_at, devnull_at)
+        # Dispatch is the __main__ entry, after core_update install.
+        self.assertLess(src.index("if __name__ == '__main__':"), dispatch_at)
+        self.assertLess(src.index('core_update.install_override()'), dispatch_at)
+        # GUI / selftest behavior preserved.
+        self.assertIn('def selftest(', src)
+        self.assertIn("'--selftest'", src)
+        self.assertIn('SingleInstance', src)
 
 
 if __name__ == '__main__':

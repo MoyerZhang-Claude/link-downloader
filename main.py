@@ -58,6 +58,16 @@ def run_cli(prog, cli_args):
     return cli_main(cli_args, stdout=out, stderr=err, prog=prog)
 
 
+# Frozen CLI dispatch FIRST: windowed-exe --cli must never pass through
+# the GUI devnull-stdio block below (an initialization traceback there
+# would be silently swallowed into devnull).  The GUI / --selftest
+# paths fall through to the devnull block and the __main__ block below.
+if __name__ == '__main__':
+    _dispatch = _cli_dispatch(sys.argv)
+    if _dispatch is not None:
+        sys.exit(run_cli(*_dispatch))
+
+
 # pythonw / 打包后的窗口程序没有控制台，给标准输出一个去处，避免第三方库写入时报错
 # （仅 GUI 路径：--cli 已在上面分发走，不经过这里。）
 if sys.stdout is None or sys.stderr is None:
@@ -114,9 +124,8 @@ def selftest(out_path, urls):
 
 
 if __name__ == '__main__':
-    _dispatch = _cli_dispatch(sys.argv)
-    if _dispatch is not None:
-        sys.exit(run_cli(*_dispatch))
+    # --cli was already dispatched (and exited) above; only the GUI /
+    # --selftest paths reach here.
     if len(sys.argv) > 2 and sys.argv[1] == '--selftest':
         selftest(sys.argv[2], sys.argv[3:])
     else:

@@ -74,11 +74,11 @@ uv pip install --python .venv-headless\Scripts\python.exe -r requirements-headle
 
 External (not pip) requirements:
 
-- **ffmpeg**: the exe/source looks for `ffmpeg.exe` in a `ffmpeg/`
-  folder next to the program (`<app_root>\ffmpeg\ffmpeg.exe`); without
-  it, formats that need merging/remuxing will fail. On POSIX, an
-  `ffmpeg` on `PATH` is not used by the packaged layout — place the
-  binary in `ffmpeg/` next to the program/source root.
+- **ffmpeg**: on Windows the exe/source looks for `ffmpeg.exe` in a
+  `ffmpeg/` folder next to the program (`<app_root>\ffmpeg\ffmpeg.exe`);
+  without it, formats that need merging/remuxing will fail. On POSIX
+  source, the core / yt-dlp use the system `ffmpeg` and `ffprobe` from
+  `PATH` — no bundled `ffmpeg/` folder is needed there.
 - **JS runtime** (for YouTube signature/n-sig solving): Deno, Node,
   or Bun. Priority: the Deno downloaded on demand into the data
   directory (`%APPDATA%\VideoDownloader` on Windows) > program

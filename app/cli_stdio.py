@@ -63,7 +63,8 @@ def _load_kernel32():
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
     kernel32.DuplicateHandle.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_bool, ctypes.c_ulong]
+        ctypes.POINTER(ctypes.c_void_p), ctypes.c_ulong, ctypes.c_bool,
+        ctypes.c_ulong]
     kernel32.DuplicateHandle.restype = ctypes.c_bool
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     kernel32.CloseHandle.restype = ctypes.c_bool
@@ -86,7 +87,8 @@ def _duplicate_handle(kernel32, handle):
 
     new_handle = ctypes.c_void_p()
     ok = kernel32.DuplicateHandle(
-        proc, handle, proc, new_handle, 0, False, 0x00000002)  # DUPLICATE_SAME_ACCESS
+        proc, handle, proc, ctypes.byref(new_handle), 0, False,
+        0x00000002)  # DUPLICATE_SAME_ACCESS
     if not ok or not new_handle.value:
         raise OSError('DuplicateHandle failed')
     return new_handle.value
@@ -107,10 +109,25 @@ def _stream_from_handle(handle, kernel32):
         raise
     # open_osfhandle() takes ownership of ``dup``: closing the fd (via
     # the FileIO below) closes the duplicate, never the original std
-    # handle.
-    raw = io.FileIO(fd, 'w', closefd=True)
-    return io.TextIOWrapper(io.BufferedWriter(raw), encoding='utf-8',
-                            errors='backslashreplace', line_buffering=True)
+    # handle.  If stream construction fails after the fd exists, close
+    # the fd/raw so the duplicated handle is not leaked; the original
+    # handle is never touched here.
+    raw = None
+    try:
+        raw = io.FileIO(fd, 'w', closefd=True)
+        return io.TextIOWrapper(io.BufferedWriter(raw), encoding='utf-8',
+                                errors='backslashreplace', line_buffering=True)
+    except Exception:
+        if raw is not None:
+            try:
+                raw.close()
+            except Exception:
+                pass
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        raise
 
 
 def configure_stdio_utf8(out=None, err=None):

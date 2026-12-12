@@ -761,6 +761,19 @@ class Utf8StdioTests(unittest.TestCase):
         err.flush()
         self.assertEqual(code, 2)
         self.assertIn('no URL', raw_err.getvalue().decode('utf-8'))
+        # Direct emoji on stderr (not only emoji in the input text):
+        # an error message carrying CJK + emoji must be written to
+        # stderr as UTF-8 bytes under a cp950/strict stream.
+        raw_out, out = self._cp950_stream()
+        raw_err, err = self._cp950_stream()
+        with unittest.mock.patch('app.config.Settings.load',
+                                 side_effect=RuntimeError('失败 🎬 boom')):
+            code = cli.main(['parse', 'https://example.com/v1'],
+                            stdout=out, stderr=err)
+        out.flush()
+        err.flush()
+        self.assertEqual(code, 1)
+        self.assertIn('失败 🎬 boom', raw_err.getvalue().decode('utf-8'))
 
     def test_json_remains_ascii_and_valid_under_cp950(self):
         v = _video()

@@ -4,9 +4,11 @@ Covers: inherited handles inspected first (pipe/file path never calls
 AttachConsole), AttachConsole only when handles are unusable (then
 re-read), devnull fallback, and UTF-8 configuration guards.
 """
+import ctypes
 import io
 import os
 import sys
+import types
 import unittest
 import unittest.mock
 
@@ -107,6 +109,85 @@ class InheritedHandleTests(unittest.TestCase):
         k = FakeKernel32([(111, 222)])
         cli_stdio.prepare_windows_stdio(k, make_stream=_factory_factory(made))
         self.assertNotIn('CloseHandle', [c[0] for c in k.calls])
+
+
+class DuplicateHandleTests(unittest.TestCase):
+    def test_duplicate_handle_writes_through_byref_pointer(self):
+        """Discriminating: the fake only accepts a byref pointer and
+        writes the duplicate value through it.  Passing the c_void_p
+        value/copy directly (old bug) has no ``_obj`` and fails here,
+        while the correct ``ctypes.byref(new_handle)`` call returns
+        exactly the value written through the pointer."""
+        dup_value = 424242
+        seen = {}
+
+        class FakeK32:
+            def GetCurrentProcess(self):
+                return 777
+
+            def DuplicateHandle(self, h_proc, h_source, h_target_proc,
+                                lp_target, access, inherit, options):
+                seen['args'] = (h_proc, h_source, h_target_proc,
+                                access, inherit, options)
+                target = getattr(lp_target, '_obj', None)
+                if target is None or not isinstance(target, ctypes.c_void_p):
+                    raise AssertionError(
+                        'DuplicateHandle output arg must be passed by '
+                        'pointer via ctypes.byref(new_handle), not by value')
+                target.value = dup_value
+                return True
+
+            def CloseHandle(self, handle):
+                raise AssertionError('original handle must not be closed')
+
+        result = cli_stdio._duplicate_handle(FakeK32(), 111)
+        self.assertEqual(result, dup_value)
+        self.assertEqual(seen['args'], (777, 111, 777, 0, False, 0x00000002))
+
+
+class StreamFromHandleCleanupTests(unittest.TestCase):
+    """_stream_from_handle must close its duplicated handle/fd when
+    FileIO/TextIOWrapper construction fails after open_osfhandle, and
+    must never close the original std handle."""
+
+    def _assert_construction_failure_closes_fd(self, patch_target):
+        fd = os.open(os.devnull, os.O_WRONLY)
+        closed_handles = []
+        seen_dup = []
+
+        fake_msvcrt = types.ModuleType('msvcrt')
+
+        def fake_open_osfhandle(dup, flags):
+            seen_dup.append(dup)
+            return fd
+
+        setattr(fake_msvcrt, 'open_osfhandle', fake_open_osfhandle)
+
+        class FakeK32:
+            def CloseHandle(self, handle):
+                closed_handles.append(handle)
+                return True
+
+        with unittest.mock.patch.object(
+                cli_stdio, '_duplicate_handle', return_value=9999), \
+             unittest.mock.patch.dict(sys.modules, {'msvcrt': fake_msvcrt}), \
+             unittest.mock.patch(patch_target, side_effect=OSError('boom')):
+            with self.assertRaises(OSError):
+                cli_stdio._stream_from_handle(111, FakeK32())
+        self.assertEqual(seen_dup, [9999])  # dup was handed to open_osfhandle
+        # The fd (which now owns the duplicate) must be closed: fstat
+        # on it must fail with EBADF.
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        # Original (111) untouched; dup (9999) owned by the fd, so no
+        # CloseHandle call at all after open_osfhandle succeeded.
+        self.assertEqual(closed_handles, [])
+
+    def test_fileio_failure_closes_fd(self):
+        self._assert_construction_failure_closes_fd('io.FileIO')
+
+    def test_textiowrapper_failure_closes_fd(self):
+        self._assert_construction_failure_closes_fd('io.TextIOWrapper')
 
 
 class ConfigureUtf8Tests(unittest.TestCase):
