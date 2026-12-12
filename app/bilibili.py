@@ -1,6 +1,6 @@
 """B站扫码登录 + 登录自动续期。
 
-登录信息保存在用户数据目录（%APPDATA%\\VideoDownloader），源码版和打包版共用一份，也不会随程序文件夹被拷走。
+登录信息保存在用户数据目录（Windows: %APPDATA%\\VideoDownloader，macOS: ~/Library/Application Support/VideoDownloader），源码版和打包版共用一份，也不会随程序文件夹被拷走。
 Cookie 和续期令牌都加密保存（bilibili.bin / bilibili_meta.bin，见 secure_store.py）；2.5 之前的明文文件
 第一次读取时自动加密并删除。
 B站网页登录的 SESSDATA 有效期较短，网页版靠 refresh_token 定期换新；这里按同样的流程自动续期。
@@ -13,9 +13,10 @@ import threading
 import time
 
 from . import secure_store
-from .config import ROOT
+from .config import DATA, ROOT
 
-DATA_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+# 用户数据目录（Windows: %APPDATA%\VideoDownloader，macOS: ~/Library/Application Support/VideoDownloader）
+DATA_DIR = DATA
 COOKIE_PATH = os.path.join(DATA_DIR, 'bilibili.bin')
 META_PATH = os.path.join(DATA_DIR, 'bilibili_meta.bin')
 # 2.5 之前的明文文件（更早的版本还放在程序目录的 cookies 文件夹里）

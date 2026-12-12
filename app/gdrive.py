@@ -146,17 +146,9 @@ def file_md5(path, cancelled=lambda: False):
 
 
 def to_recycle_bin(path):
-    """移到回收站（可以恢复）；失败返回 False。"""
-    if os.name != 'nt':
-        return False
-
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [('hwnd', ctypes.c_void_p), ('wFunc', ctypes.c_uint), ('pFrom', ctypes.c_wchar_p),
-                    ('pTo', ctypes.c_wchar_p), ('fFlags', ctypes.c_uint16), ('fAnyOperationsAborted', ctypes.c_int),
-                    ('hNameMappings', ctypes.c_void_p), ('lpszProgressTitle', ctypes.c_wchar_p)]
-    # FO_DELETE=3；FOF_ALLOWUNDO|FOF_NOCONFIRMATION|FOF_SILENT|FOF_NOERRORUI
-    op = SHFILEOPSTRUCTW(None, 3, os.path.abspath(path) + '\0', None, 0x40 | 0x10 | 0x4 | 0x400, 0, None, None)
-    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not os.path.exists(path)
+    """移到回收站（可以恢复）；失败返回 False。三个平台的行为都收在 sysplat 里。"""
+    from . import sysplat
+    return sysplat.trash_path(path)
 
 
 # ---------------------------------------------------------------- 登录
@@ -196,7 +188,7 @@ class Auth:
         head = blob[:4]
         try:
             if head in (secure_store.MAGIC, secure_store.MAGIC_PLAIN):
-                d = json.loads(secure_store.unprotect(blob))
+                d = json.loads(secure_store.unprotect(blob, TOKEN_PATH))
                 migrate = head == secure_store.MAGIC_PLAIN and secure_store.available()
             else:
                 try:

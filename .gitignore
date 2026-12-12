@@ -64,3 +64,16 @@ pan/internal/provider/telegram/builtin/api.txt
 
 # 开发交接记录（本地用，含测试账号/链接说明）
 /开发交接/
+
+# macOS 移植：本地工具链 / 测试数据 / 生成的图标
+/.toolchain/
+/.hometest/
+/.uvcache/
+/app/icon.icns
+/dist/链接解析下载器.app/
+
+# 截图（本地留档，不进仓库）
+macos-ui-*.png
+
+# 网盘引擎的编译产物（各平台自己编译，见 打包-mac.sh / 编译网盘引擎.bat）
+/pan/bin/

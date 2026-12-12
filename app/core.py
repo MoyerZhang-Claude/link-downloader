@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 
 from . import bilibili, collection, core_update, danmaku, runtime_update, secure_store
+from . import sysplat
 from .config import DATA, FILENAME_TEMPLATES, ROOT, ffmpeg_dir
 
 # yt-dlp 首次导入较慢（冷启动可达数秒），延迟到第一次使用或后台预加载时再导入，让窗口先显示出来
@@ -236,7 +237,7 @@ def _find_js_runtimes(verify=True):
     for name in ('deno', 'node', 'bun'):
         if name in runtimes:
             continue
-        bundled = os.path.join(ROOT, 'runtime', f'{name}.exe')
+        bundled = os.path.join(ROOT, 'runtime', sysplat.exe(name))
         if os.path.isfile(bundled):
             runtimes[name] = {'path': bundled}
         elif shutil.which(name):
@@ -1651,8 +1652,8 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
-        if not os.path.isfile(ff):
+        ff = sysplat.ffmpeg_binary(ffmpeg_dir())
+        if not ff:
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60
         if fps > 60 and s.danmaku_4k_60:

@@ -1,7 +1,7 @@
 """界面主题：向 Claude 应用看齐的暖色调浅色 / 深色主题。
 
 - 颜色全部是「令牌」（P['text']、P['surface'] …），样式表和自绘控件都从这里取色，切换深浅色只要重新 apply()。
-- 中文用微软雅黑；英文正文 VDSans、标题 VDSerif（程序自带的开源字体，最接近 Claude 的字体）。
+- 中文用系统黑体（Windows 微软雅黑 / macOS 苹方）；英文正文 VDSans、标题 VDSerif（程序自带的开源字体，最接近 Claude 的字体）。
 - 带透明度的颜色写成 Qt 的 #AARRGGBB，样式表和 QColor 都认。
 """
 import os
@@ -98,11 +98,14 @@ PLATFORM_COLORS = {
 STATUS_ROLE = {'running': 'brand', 'merging': 'info', 'done': 'ok', 'exists': 'ok', 'failed': 'err',
                'paused': 'text3', 'canceled': 'text4', 'queued': 'text3'}
 
-# 字体和 Claude 应用一样：中文一律用系统黑体（微软雅黑），英文正文用 VDSans、标题用 VDSerif（最接近 Claude 的开源字体）。
+# 字体和 Claude 应用一样：中文一律用系统黑体，英文正文用 VDSans、标题用 VDSerif（最接近 Claude 的开源字体）。
 # Claude 的「周一快乐，Moyer」就是中文黑体 + 英文衬线。
 SERIF = 'VDSerif'
 LATIN = 'VDSans'
-SANS = 'Microsoft YaHei UI'
+# 中文黑体：Windows 微软雅黑、macOS 苹方（系统自带，不需要额外装字体）
+SANS = 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei UI'
+# 等宽字体（日志页）：macOS 用 SF Mono / Menlo，Windows 用 Consolas
+MONO = 'Menlo' if sys.platform == 'darwin' else 'Consolas'
 
 # 字体设置（设置 → 字体）：整体字号、侧边栏字号（在整体的基础上再调）、自选字体。启动时由 set_font_prefs 设好，改了要重启。
 FONT = {'scale': 1.0, 'side': 1.0, 'latin': '', 'cjk': '', 'serif': ''}
@@ -179,7 +182,7 @@ def font_dirs():
 
 
 def load_fonts():
-    """注册自带的英文字体（VDSans / VDSerif）；万一没找到，英文退回 Segoe UI / Georgia。"""
+    """注册自带的英文字体（VDSans / VDSerif）；万一没找到，英文退回系统字体（macOS: Helvetica Neue，Windows: Segoe UI）。"""
     global SERIF, LATIN
     if _state['fonts']:
         return
@@ -196,7 +199,7 @@ def load_fonts():
     if 'VDSerif' not in fams:
         SERIF = 'Georgia'
     if 'VDSans' not in fams:
-        LATIN = 'Segoe UI'
+        LATIN = 'Helvetica Neue' if sys.platform == 'darwin' else 'Segoe UI'
     # 设置里选了电脑上装的字体（比如自己装的 Anthropic Sans）：装了才用，卸掉了就退回默认
     global SANS
     installed = set(QFontDatabase.families())
@@ -379,7 +382,7 @@ QPlainTextEdit#composer {{
 }}
 QPlainTextEdit#log {{
     background: transparent; border: none; padding: 4px; color: {p['text2']};
-    font-family: Consolas, "{SANS}"; font-size: 12px; selection-background-color: {p['selection']};
+    font-family: "{MONO}", "{SANS}"; font-size: 12px; selection-background-color: {p['selection']};
 }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
 
