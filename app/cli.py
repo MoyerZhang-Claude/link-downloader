@@ -70,11 +70,25 @@ def resolve_timeout(flag, env=None):
     return 120.0
 
 
-def resolve_output_dir(flag, env=None):
+def resolve_output_dir(flag, env=None, settings=None):
+    """Download-dir precedence: --output-dir > LINKDL_DOWNLOAD_DIR >
+    GUI Settings.download_dir > platform default (~/Downloads/link-downloader).
+
+    ``settings`` is the already-loaded Settings object (loaded once per
+    download); a settings object without a usable ``download_dir``
+    falls through to the platform default.
+    """
     env = os.environ if env is None else env
-    path = flag or env.get('LINKDL_DOWNLOAD_DIR') or os.path.join(
-        os.path.expanduser('~'), 'Downloads', 'link-downloader')
-    return os.path.abspath(os.path.expanduser(path))
+    if flag:
+        return os.path.abspath(os.path.expanduser(flag))
+    env_dir = env.get('LINKDL_DOWNLOAD_DIR') if env else None
+    if env_dir:
+        return os.path.abspath(os.path.expanduser(env_dir))
+    settings_dir = getattr(settings, 'download_dir', None) if settings is not None else None
+    if settings_dir:
+        return os.path.abspath(os.path.expanduser(settings_dir))
+    return os.path.abspath(os.path.join(
+        os.path.expanduser('~'), 'Downloads', 'link-downloader'))
 
 
 # ---------------------------------------------------------------- parsing
@@ -299,9 +313,11 @@ def cmd_parse(args, out, err):
 
 def cmd_download(args, out, err):
     timeout = resolve_timeout(args.timeout)
-    output_dir = resolve_output_dir(args.output_dir)
     log = _stderr_log(err)
-    payload = _download_json(args, output_dir, timeout, log)
+    # Output dir is resolved inside _download_json, after the single
+    # per-download Settings.load(), so the GUI Settings.download_dir
+    # fallback participates in the precedence chain.
+    payload = _download_json(args, timeout, log)
     if args.json:
         print(json.dumps(payload, ensure_ascii=True, indent=2), file=out)
     else:
@@ -382,7 +398,7 @@ def _wait_for_terminal(task, manager, on_terminal, wait_slice=0.5):
         return True
 
 
-def _download_json(args, output_dir, timeout, log):
+def _download_json(args, timeout, log, settings=None):
     base = _download_payload()
     try:
         urls = core.extract_urls(args.text)
@@ -394,9 +410,13 @@ def _download_json(args, output_dir, timeout, log):
         base['url'] = url
         # ONE extraction: the live ParsedVideo (for DownloadManager) and
         # its safe serialized result come from the same parse outcome.
-        from .config import Settings
+        # Settings is loaded once per download (here) and reused for
+        # the parser, the download manager, and the output-dir fallback.
+        if settings is None:
+            from .config import Settings
 
-        settings = Settings.load()
+            settings = Settings.load()
+        output_dir = resolve_output_dir(args.output_dir, settings=settings)
         parser = _make_parser(settings, log)
         try:
             outcome = _parse_single(parser, url, timeout)
@@ -450,8 +470,8 @@ def _paths(task):
 # ---------------------------------------------------------------- entry
 
 
-def _build_parser():
-    p = argparse.ArgumentParser(prog='app.cli', description='Headless link downloader')
+def _build_parser(prog=None):
+    p = argparse.ArgumentParser(prog=prog or 'app.cli', description='Headless link downloader')
     sub = p.add_subparsers(dest='command', required=True)
     pp = sub.add_parser('parse', help='parse URLs in TEXT (safe metadata only)')
     pp.add_argument('text')
@@ -468,10 +488,21 @@ def _build_parser():
     return p
 
 
-def main(argv=None, stdout=None, stderr=None):
+def main(argv=None, stdout=None, stderr=None, prog=None):
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
-    args = _build_parser().parse_args(argv)
+    # Streams exist by now (frozen Win32: prepared by main.py's CLI
+    # dispatch; source runs: the interpreter's streams). Configure BOTH
+    # as UTF-8/backslashreplace before any output or argparse error
+    # handling, so CJK/emoji human output cannot fail on cp950/cp1252
+    # consoles. Unsupported/None streams are skipped inside.
+    try:
+        from .cli_stdio import configure_stdio_utf8
+
+        configure_stdio_utf8(out, err)
+    except Exception:  # never let stream setup break the CLI contract
+        pass
+    args = _build_parser(prog=prog).parse_args(argv)
     try:
         if args.command == 'parse':
             return cmd_parse(args, out, err)

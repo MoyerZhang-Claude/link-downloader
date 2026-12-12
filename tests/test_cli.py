@@ -694,5 +694,116 @@ class UnexpectedExceptionTests(unittest.TestCase):
         self.assertNotIn('Traceback', err + out)
 
 
+class OutputDirConfiguredTests(unittest.TestCase):
+    def test_settings_download_dir_fallback(self):
+        class S:
+            download_dir = '/gui/settings-dir'
+        self.assertEqual(cli.resolve_output_dir(None, {}, settings=S()), '/gui/settings-dir')
+
+    def test_flag_and_env_beat_settings(self):
+        class S:
+            download_dir = '/gui/settings-dir'
+        self.assertEqual(cli.resolve_output_dir('/flag', {'LINKDL_DOWNLOAD_DIR': '/env'}, settings=S()), '/flag')
+        self.assertEqual(cli.resolve_output_dir(None, {'LINKDL_DOWNLOAD_DIR': '/env'}, settings=S()), '/env')
+
+    def test_empty_settings_dir_falls_to_platform_default(self):
+        class S:
+            download_dir = ''
+        d = cli.resolve_output_dir(None, {}, settings=S())
+        self.assertTrue(d.endswith(os.path.join('Downloads', 'link-downloader')))
+
+    def test_download_uses_settings_dir_and_loads_settings_once(self):
+        """Configured fallback end-to-end (mocked): no flag/env ->
+        Settings.download_dir, Settings.load called exactly once."""
+        p = FakeParser({'https://example.com/v1': ('video', _video())})
+        fake_settings = unittest.mock.Mock()
+        fake_settings.download_dir = '/gui/settings-dir'
+        with unittest.mock.patch('app.config.Settings.load', return_value=fake_settings) as load:
+            code, out, _ = run_cli(['download', 'https://example.com/v1', '--json'],
+                                   parser=p, manager_cls=FakeManager)
+        self.assertEqual(code, 0)
+        self.assertEqual(load.call_count, 1)
+        self.assertIsNotNone(FakeManager.last.task)
+        self.assertEqual(FakeManager.last.task.out_dir, '/gui/settings-dir')
+
+
+class Utf8StdioTests(unittest.TestCase):
+    """Regression: CJK+emoji human output on a cp950 (strict) console
+    must not turn a success into exit 1; bytes must be UTF-8."""
+
+    def _cp950_stream(self):
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding='cp950', errors='strict', line_buffering=True)
+        return raw, stream
+
+    def test_human_cjk_emoji_stdout_utf8_exit_0(self):
+        v = _video()
+        v.title = '你好世界 🎬'
+        v.uploader = '上传者😀'
+        p = FakeParser({'https://example.com/v1': ('video', v)})
+        raw_out, out = self._cp950_stream()
+        raw_err, err = self._cp950_stream()
+        with unittest.mock.patch.object(cli, '_make_parser', lambda s, log: p):
+            code = cli.main(['parse', 'https://example.com/v1'], stdout=out, stderr=err)
+        out.flush()
+        err.flush()
+        self.assertEqual(code, 0)
+        text = raw_out.getvalue().decode('utf-8')  # UTF-8 bytes, not cp950
+        self.assertIn('你好世界 🎬', text)
+        self.assertIn('上传者😀', text)
+
+    def test_human_cjk_emoji_stderr_utf8(self):
+        # Error path writes to stderr: cp950/strict must not crash it.
+        raw_out, out = self._cp950_stream()
+        raw_err, err = self._cp950_stream()
+        code = cli.main(['parse', 'no links 🎬'], stdout=out, stderr=err)
+        out.flush()
+        err.flush()
+        self.assertEqual(code, 2)
+        self.assertIn('no URL', raw_err.getvalue().decode('utf-8'))
+
+    def test_json_remains_ascii_and_valid_under_cp950(self):
+        v = _video()
+        v.title = '你好世界 🎬'
+        p = FakeParser({'https://example.com/v1': ('video', v)})
+        raw_out, out = self._cp950_stream()
+        raw_err, err = self._cp950_stream()
+        with unittest.mock.patch.object(cli, '_make_parser', lambda s, log: p):
+            code = cli.main(['parse', 'https://example.com/v1', '--json'],
+                            stdout=out, stderr=err)
+        out.flush()
+        self.assertEqual(code, 0)
+        raw_out.getvalue().decode('ascii')  # pure ASCII
+        data = json.loads(raw_out.getvalue().decode('utf-8'))
+        self.assertEqual(data['results'][0]['title'], '你好世界 🎬')
+
+    def test_configure_skips_none_and_unsupported_streams(self):
+        from app import cli_stdio
+
+        cli_stdio.configure_stdio_utf8(None, None)
+        s = io.StringIO()  # no reconfigure attribute
+        cli_stdio.configure_stdio_utf8(s, None)  # must not raise
+        s.write('ok')
+        self.assertEqual(s.getvalue(), 'ok')
+
+    def test_main_default_prog_unchanged(self):
+        import contextlib
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                cli.main(['--help'])
+        self.assertIn('app.cli', buf.getvalue())
+
+    def test_main_custom_prog_in_help(self):
+        import contextlib
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                cli.main(['--help'], prog='LinkDownloader.exe --cli')
+        self.assertIn('LinkDownloader.exe --cli', buf.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
