@@ -240,18 +240,16 @@ def _merged_ext(info, opt):
     return 'webm' if v.get(_CONTAINER) == 'webm' else 'mp4'
 
 
-def _col_summary(col):
-    if not col:
-        return None
+def _col_summary(key, col):
     entries = col.get('entries')
-    return {'kind': col['kind'], 'title': col.get('title') or '', 'current': col.get('current', -1),
+    return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': col.get('current', -1),
             'count': len(entries) if entries is not None else -1}
 
 
 def parse(url, probe=True):
     """解析链接，返回 JSON 字符串。
 
-    单个视频：{key, title, platform, uploader, duration, thumbnail, options, subs, history, collection?}
+    单个视频：{key, title, platform, uploader, duration, thumbnail, options, subs, history, collections}
     一个链接里有好几个视频（一条推文里的几个视频 / 动图等）：{videos: [单个视频, …]}，和电脑版一样一个视频一张卡片
     播放列表/收藏夹等：{playlist: {kind, title, entries}}（和 videos 可能同时有）
     出错：{error}
@@ -409,14 +407,13 @@ def _video_result(info, url, s, logger, probe=True):
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
     key = f'{info.get("extractor_key")}:{info.get("id")}'
-    col = None
+    cols = {}
     if probe:
         from app import collection
-        col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
+        cols = {f'{key}:{col["kind"]}': col for col in collection.probe(info, url, lambda u: core.Parser._flat(u, s))}
     with _lock:
         _infos[key] = (info, options)
-        if col:
-            _cols[key] = col
+        _cols.update(cols)
     human, autos = core.pick_subtitles(info, 'zh_orig')
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
     hist = []
@@ -449,7 +446,7 @@ def _video_result(info, url, s, logger, probe=True):
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,
         'history': hist,
-        'collection': _col_summary(col),
+        'collections': [_col_summary(col_key, col) for col_key, col in cols.items()],
         'gallery': core.gallery_summary(info) if core.is_gallery(info) else '',      # 图文帖：「17 张图片」
         'options': [{'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
                      'streams': len(o.streams)} for o in options],

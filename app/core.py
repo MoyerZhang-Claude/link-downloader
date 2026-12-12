@@ -874,7 +874,7 @@ class ParsedVideo:
     uploader: str
     options: list
     locked: str = ''       # 需要登录/会员才能获取的清晰度（B站）
-    collection: dict = None    # 所属的合集/分P/播放列表（见 collection.py）
+    collections: list = field(default_factory=list)    # 所属的合集/分P/播放列表（见 collection.py）
 
 
 class Parser:
@@ -958,7 +958,7 @@ class Parser:
             on_error(url, HDR_ONLY_MSG, '')
             return
         if probe:      # 从选集里加入的视频不用再查一遍所属合集
-            video.collection = collection.probe(info, url, lambda u: self._flat(u, settings))
+            video.collections = collection.probe(info, url, lambda u: self._flat(u, settings))
         on_result(url, video)
 
     def _bili_list(self, url, settings, on_expand, on_error, on_status=None):
