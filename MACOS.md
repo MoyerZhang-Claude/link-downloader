@@ -1,7 +1,8 @@
 # macOS 移植说明
 
-> 上游（`MoyerZhang-Claude/link-downloader`）只维护 Windows 和 Android，README 明确写了不接收 macOS 的 PR。
-> 这份移植是在**本机 macOS（Apple Silicon，macOS 27.3）**上做的 fork，尽量只动「平台层」，方便以后同步上游。
+> 背景：上游 README 写明目前只维护 Windows 和 Android，macOS 的 PR 默认不合并。这份改动在**本机 macOS
+> （Apple Silicon，macOS 27.3）**上实测通过，做法是「平台差异全部收进平台层」，Windows / Android 的行为不变，
+> 方便维护者评估，也方便以后同步上游。
 
 ## 一、现在能做什么
 
