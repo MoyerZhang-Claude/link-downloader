@@ -47,6 +47,24 @@
 
 程序没有代码签名，Windows 若提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
 
+## Headless / CLI 使用方式
+
+不想开界面、只想在终端里解析或下载视频时，用同一个 `LinkDownloader.exe` 加 `--cli` 参数即可（不另生成第二个可执行文件）。在终端里运行：
+
+```bat
+LinkDownloader.exe --cli parse "把分享文本粘贴进来 https://example.com/video"
+LinkDownloader.exe --cli parse "https://example.com/video" --json
+LinkDownloader.exe --cli download "https://example.com/video" --output-dir ./Downloads
+```
+
+从源码运行（Windows）：先按 [HEADLESS.md](HEADLESS.md) 用 uv 建好 `.venv-headless`，再直接调用它的解释器：
+
+```bat
+.venv-headless\Scripts\python.exe -m app.cli parse "https://example.com/video" --json
+```
+
+`--json` 时 stdout 只输出一份 JSON，日志在 stderr；人类可读模式直接打印简短行。下载目录优先级是 `--output-dir` > 环境变量 `LINKDL_DOWNLOAD_DIR` > 设置里的下载目录 > `~/Downloads/link-downloader`。完整说明（安装依赖、编码约定、JSON 格式、交互式 CMD 的注意事项）见 [HEADLESS.md](HEADLESS.md)。
+
 ## 安卓版
 
 在抖音、B站、网盘等 App 里点「分享 → 链接解析下载器」，或复制链接后点输入框右下角的黑色按钮直接粘贴解析。下载在后台进行，
