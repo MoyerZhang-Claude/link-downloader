@@ -118,15 +118,19 @@ def _stream_from_handle(handle, kernel32):
         return io.TextIOWrapper(io.BufferedWriter(raw), encoding='utf-8',
                                 errors='backslashreplace', line_buffering=True)
     except Exception:
+        # Close exactly once: if FileIO was constructed, closing it
+        # already closes the fd it owns; only close the fd directly
+        # when no FileIO exists.
         if raw is not None:
             try:
                 raw.close()
             except Exception:
                 pass
-        try:
-            os.close(fd)
-        except Exception:
-            pass
+        else:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
         raise
 
 
@@ -159,7 +163,13 @@ def prepare_windows_stdio(kernel32=None, *, make_stream=None, get_handles=None):
     ``AttachConsole(ATTACH_PARENT_PROCESS)`` only if a handle is
     unusable, then re-reads them.  Any handle that is still unusable
     falls back to a devnull stream so CLI output code never has to
-    deal with ``None``.
+    deal with ``None``.  A handle that looks usable but fails while
+    building its stream (duplication / ``open_osfhandle`` / ``FileIO``
+    / ``TextIOWrapper``) likewise falls back, per stream, to a UTF-8
+    devnull stream instead of propagating -- ``prepare_windows_stdio``
+    runs before ``sys.stdout``/``sys.stderr`` are assigned in
+    ``main.py``, so a raise here would leave the process with no
+    usable stdio at all.
 
     ``make_stream(handle) -> text stream`` and ``get_handles(kernel32)
     -> (out_handle, err_handle)`` are injectable for tests; the
@@ -178,12 +188,18 @@ def prepare_windows_stdio(kernel32=None, *, make_stream=None, get_handles=None):
             pass
         out_handle, err_handle = read_handles(kernel32)
 
+    def _devnull_stream():
+        return open(os.devnull, 'w', encoding='utf-8',
+                    errors='backslashreplace')
+
     def build(handle):
         if not is_valid_handle(handle):
-            return open(os.devnull, 'w', encoding='utf-8',
-                        errors='backslashreplace')
-        if make_stream is not None:
-            return make_stream(handle)
-        return _stream_from_handle(handle, kernel32)
+            return _devnull_stream()
+        try:
+            if make_stream is not None:
+                return make_stream(handle)
+            return _stream_from_handle(handle, kernel32)
+        except Exception:
+            return _devnull_stream()
 
     return build(out_handle), build(err_handle)

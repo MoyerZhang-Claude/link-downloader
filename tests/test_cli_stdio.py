@@ -111,6 +111,50 @@ class InheritedHandleTests(unittest.TestCase):
         self.assertNotIn('CloseHandle', [c[0] for c in k.calls])
 
 
+class StreamBuildFailureFallbackTests(unittest.TestCase):
+    """A seemingly-valid handle whose stream build raises (duplication /
+    open_osfhandle / FileIO / TextIOWrapper failure, injected here via
+    make_stream) must fall back per-stream to a usable UTF-8 devnull
+    stream instead of propagating -- prepare_windows_stdio runs before
+    sys.stdout/sys.stderr are assigned, so a raise would leave the
+    process with no usable stdio.  The sibling stream must still be
+    built normally."""
+
+    def _assert_usable_devnull(self, stream):
+        self.assertIsNotNone(stream)
+        self.assertEqual(stream.encoding.lower().replace('_', '-'), 'utf-8')
+        stream.write('discarded')  # must not raise
+        stream.close()
+
+    def test_stdout_build_failure_falls_back_stderr_still_built(self):
+        err_stream = io.StringIO()
+
+        def make_stream(handle):
+            if handle == 111:
+                raise OSError('DuplicateHandle failed')
+            return err_stream
+
+        k = FakeKernel32([(111, 222)])
+        out, err = cli_stdio.prepare_windows_stdio(
+            k, make_stream=make_stream)  # must not raise
+        self.assertIs(err, err_stream)
+        self._assert_usable_devnull(out)
+
+    def test_stderr_build_failure_falls_back_stdout_still_built(self):
+        out_stream = io.StringIO()
+
+        def make_stream(handle):
+            if handle == 222:
+                raise OSError('open_osfhandle failed')
+            return out_stream
+
+        k = FakeKernel32([(111, 222)])
+        out, err = cli_stdio.prepare_windows_stdio(
+            k, make_stream=make_stream)  # must not raise
+        self.assertIs(out, out_stream)
+        self._assert_usable_devnull(err)
+
+
 class DuplicateHandleTests(unittest.TestCase):
     def test_duplicate_handle_writes_through_byref_pointer(self):
         """Discriminating: the fake only accepts a byref pointer and
