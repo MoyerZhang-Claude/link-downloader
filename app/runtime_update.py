@@ -9,6 +9,7 @@ YouTube 就会少清晰度或者直接失败。Deno 约 40 MB（解压后 110 MB
 import hashlib
 import json
 import os
+import sys
 import platform
 import re
 import threading
@@ -16,10 +17,11 @@ import time
 import urllib.request
 import zipfile
 
+from . import sysplat
 from .config import DATA
 
 RUNTIME_DIR = os.path.join(DATA, 'runtime')
-DENO = os.path.join(RUNTIME_DIR, 'deno.exe')
+DENO = os.path.join(RUNTIME_DIR, sysplat.exe('deno'))
 META = os.path.join(RUNTIME_DIR, 'runtime.json')
 CHECK_EVERY = 7 * 86400
 
@@ -41,11 +43,20 @@ def _log(level, msg):
 
 def _asset_name():
     arch = 'aarch64' if platform.machine().upper() in ('ARM64', 'AARCH64') else 'x86_64'
+    if sysplat.IS_MAC:
+        return f'deno-{arch}-apple-darwin.zip'
     return f'deno-{arch}-pc-windows-msvc.zip'
 
 
+def _zip_member():
+    """zip 里那个可执行文件的名字（macOS 没有后缀）。"""
+    return 'deno' if sysplat.IS_MAC else 'deno.exe'
+
+
 def supported():
-    """只有 Windows 电脑版需要（安卓版用系统 WebView 的 V8）。"""
+    """电脑版需要（安卓版用系统 WebView 的 V8）。macOS 也走这一套，只是压缩包和文件名不同。"""
+    if sysplat.IS_MAC:
+        return platform.machine().upper() in ('ARM64', 'AARCH64', 'X86_64', 'AMD64')
     return os.name == 'nt' and platform.machine().upper() in ('AMD64', 'X86_64', 'ARM64', 'AARCH64')
 
 
@@ -84,7 +95,7 @@ def installed_version():
 
 
 def deno_path():
-    """数据目录里可用的 deno.exe；没有、或者和安装时记下的哈希对不上（被改过）时返回 None。"""
+    """数据目录里可用的 deno；没有、或者和安装时记下的哈希对不上（被改过）时返回 None。"""
     global _verified
     try:
         st = os.stat(DENO)
@@ -158,7 +169,7 @@ def install(progress=None, proxy=''):
         if h.hexdigest().lower() != sha:
             raise RuntimeError('下载的 YouTube 组件校验不通过（可能下载不完整），请重试')
         tmp_exe = DENO + '.new'
-        with zipfile.ZipFile(part) as z, z.open('deno.exe') as src, open(tmp_exe, 'wb') as dst:
+        with zipfile.ZipFile(part) as z, z.open(_zip_member()) as src, open(tmp_exe, 'wb') as dst:
             while chunk := src.read(1024 * 1024):
                 dst.write(chunk)
         exe_sha = _sha256(tmp_exe)

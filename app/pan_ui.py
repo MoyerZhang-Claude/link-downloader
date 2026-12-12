@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import icons, theme, ui
+from . import icons, theme, ui, sysplat
 from .folder_dialog import TextDialog
 from .history import PAN
 from .pan import (
@@ -61,19 +61,20 @@ def file_icon(name, is_dir=False):
 
 
 def reveal(path):
-    """在资源管理器里显示文件（文件夹就直接打开）。"""
+    """在文件管理器里显示文件（文件夹就直接打开）。Windows 资源管理器 / macOS 访达。"""
     if not path:
         return
     if os.path.isfile(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-    elif os.path.isdir(path):
-        os.startfile(path)
-    else:
-        parent = os.path.dirname(path)
-        while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
-            parent = os.path.dirname(parent)
-        if parent and os.path.isdir(parent):
-            os.startfile(parent)
+        sysplat.reveal_path(path)
+        return
+    if os.path.isdir(path):
+        sysplat.open_path(path)
+        return
+    parent = os.path.dirname(path)
+    while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
+        parent = os.path.dirname(parent)
+    if parent and os.path.isdir(parent):
+        sysplat.open_path(parent)
 
 
 def pixmap_from_data_uri(uri):
@@ -833,7 +834,7 @@ class PanCard(Card):
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         url = self.link.get('url', '')
         m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(self.share_url()))
-        m.addAction(ic('external'), '在浏览器里打开', lambda: os.startfile(url) if url else None)
+        m.addAction(ic('external'), '在浏览器里打开', lambda: sysplat.open_path(url) if url else None)
         if self.state == 'list':
             m.addAction(ic('refresh'), '重新读取', lambda: self.open())
         m.addSeparator()
@@ -1005,7 +1006,7 @@ class PanBatchView(Card):
         if st['total'] and st['done'] == st['total']:
             path = self.batch.location(self.win.pan)
             if path and os.path.exists(path):
-                os.startfile(path)
+                sysplat.open_path(path)
 
     def _primary(self):
         st = self.batch.stats(self.win.pan)
@@ -1016,7 +1017,7 @@ class PanBatchView(Card):
         elif st['total'] and st['done'] == st['total']:
             path = self.batch.location(self.win.pan)
             if path and os.path.exists(path):
-                os.startfile(path)
+                sysplat.open_path(path)
             else:
                 self.win.notify('文件已被移动或删除', 'error')
 

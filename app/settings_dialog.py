@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
+from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, sysplat, theme, ui
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
@@ -300,7 +300,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '后台与快捷键')
         self._row(lay, '关闭窗口时缩小到托盘', '下载在后台继续；右键托盘图标选「退出」才会真正退出', self._toggle('close_to_tray'))
         self.hotkey_edit = QLineEdit(self.s.hotkey)
-        self.hotkey_edit.setPlaceholderText('例如 Ctrl+Alt+D')
+        self.hotkey_edit.setPlaceholderText(sysplat.hotkey_hint()[0])
         self.hotkey_edit.setFixedWidth(180)
         self.hotkey_edit.editingFinished.connect(self._set_hotkey)
         self.hotkey_desc = self._row(lay, '全局快捷键', '在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用',
@@ -401,10 +401,9 @@ class SettingsPanel(ui.Overlay):
 
     def _set_hotkey(self):
         text = self.hotkey_edit.text().strip()
-        ok = not text or hotkey.parse(text) is not None
+        ok = not text or hotkey.valid(text)
         # 格式不对是错误，一直显示；平时的那句是说明
-        self.hotkey_desc.set_status('' if ok else '格式不对：需要 Ctrl / Alt / Win + 字母、数字或 F1~F12，例如 Ctrl+Alt+D',
-                                    error=not ok)
+        self.hotkey_desc.set_status('' if ok else sysplat.hotkey_hint()[1], error=not ok)
         if ok and text != self.s.hotkey:
             self.s.hotkey = text
             self.win.setting_changed('hotkey')
@@ -755,7 +754,7 @@ class SettingsPanel(ui.Overlay):
     def _open_cookie_dir(self):
         from . import core
         os.makedirs(core.COOKIE_DIR, exist_ok=True)
-        os.startfile(core.COOKIE_DIR)
+        sysplat.open_path(core.COOKIE_DIR)
 
     def _sync_cookie_widgets(self):
         mode = self.cookie_mode.currentData()
@@ -1044,7 +1043,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
-        box.addWidget(_btn('打开', lambda: os.startfile(DATA)))
+        box.addWidget(_btn('打开', lambda: sysplat.open_path(DATA)))
         box.addWidget(_btn('导入旧版数据…', self._import_legacy))
         self._row(lay, '数据文件夹', '设置、历史记录、登录信息、头像和日志都在这里，卸载或升级软件不会丢：', box, status=DATA)
         lay.addSpacing(18)
@@ -1052,7 +1051,7 @@ class SettingsPanel(ui.Overlay):
         h.setSpacing(8)
         from .gui import GITHUB_URL
         h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
-        h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        h.addWidget(_btn('打开程序文件夹', lambda: sysplat.open_path(ROOT)))
         h.addStretch(1)
         lay.addLayout(h)
 
@@ -1069,7 +1068,7 @@ class SettingsPanel(ui.Overlay):
 
         def work():
             try:
-                self._sig.app_done.emit(app_update.check('windows', proxy=proxy), '')
+                self._sig.app_done.emit(app_update.check(app_update.current_platform(), proxy=proxy), '')
             except Exception as e:  # noqa: BLE001
                 self._sig.app_done.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()

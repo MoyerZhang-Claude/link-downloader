@@ -33,9 +33,22 @@ _API = f'https://api.github.com/repos/{REPO}/releases/latest'
 _ASSET = {
     'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-windows(?:-setup\.exe|\.zip)$'),
     'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
+    # 上游还没发 macOS 版：写成这样，Mac 上只会提示「有新版本」，不会给出装不上的 Windows 安装包
+    'macos': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-macos\.zip$'),
 }
-_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
+_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版'),
+                  'macos': ('Mac', 'macOS')}
 GROUPS = ('新功能', '改进', '修复')
+
+
+def current_platform():
+    """这台机器是哪个版本：windows / macos / android。"""
+    import sys
+    if sys.platform == 'darwin':
+        return 'macos'
+    if 'ANDROID_ARGUMENT' in os.environ or 'ANDROID_ROOT' in os.environ:
+        return 'android'
+    return 'windows'
 
 
 def _norm(v):

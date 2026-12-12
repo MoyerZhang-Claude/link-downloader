@@ -18,14 +18,14 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar,
     QPlainTextEdit, QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from . import (
     collection, comments,
     APP_NAME, APP_VERSION, avatar, bilibili, core, core_update, greetings, icons, pan, proc_job, runtime_update,
-    logsafe, task_store, theme, ui,
+    logsafe, sysplat, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -101,18 +101,33 @@ greeting = greetings.greeting       # 首页问候语：按时间、星期、节
 
 
 def reveal_in_explorer(path):
+    """在文件管理器里显示（Windows 资源管理器 / macOS 访达）。"""
     if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        sysplat.reveal_path(path)
     elif path and os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
+        sysplat.open_path(os.path.dirname(path))
 
 
 def app_icon_path():
     for base in (ROOT, getattr(sys, '_MEIPASS', ROOT)):
-        p = os.path.join(base, 'app', 'icon.ico')
-        if os.path.isfile(p):
-            return p
+        for name in ('icon.icns', 'icon.ico', 'icon.png'):    # macOS 优先用 .icns（打包版才有）
+            p = os.path.join(base, 'app', name)
+            if os.path.isfile(p):
+                return p
     return ''
+
+
+def tray_icon():
+    """托盘图标。macOS 上托盘就是菜单栏：要用单色「模板图」，系统才会跟着深色/浅色自动反色。"""
+    if sysplat.IS_MAC:
+        ic = QIcon(icons.pixmap('star', '#000000', 18, width=1.8))
+        ic.setIsMask(True)
+        return ic
+    return QIcon(app_icon_path()) if app_icon_path() else QIcon()
+
+
+def _is_mac():
+    return sysplat.IS_MAC
 
 
 # ---------------------------------------------------------------- 小工具
@@ -489,7 +504,7 @@ class HistoryRow(QWidget):
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(2)
         for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
+                ('play_circle', '打开', lambda: sysplat.open_path(h['filepath']), exists),
                 ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
                 ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
                 ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
@@ -517,7 +532,7 @@ class HistoryRow(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         if self.exists:
-            os.startfile(self.h['filepath'])
+            sysplat.open_path(self.h['filepath'])
 
     def paintEvent(self, e):
         if self.underMouse():
@@ -829,6 +844,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self._tick_timer.setInterval(60 * 1000)
         self._tick_timer.timeout.connect(self._minute_tick)
         self._tick_timer.start()
+        self._setup_menubar()
         self._setup_tray()
         self._tasks_save_timer = QTimer(self)
         self._tasks_save_timer.setSingleShot(True)
@@ -869,8 +885,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.frameless = Frameless(self)          # 去掉系统标题栏，右上角自己画窗口按钮
         self.frameless.on_resume = lambda: QTimer.singleShot(0, self._on_system_resume)
         QShortcut(QKeySequence('Ctrl+,'), self, activated=self._open_settings)
-        QShortcut(QKeySequence('Alt+Left'), self, activated=lambda: self.nav_step(-1))
-        QShortcut(QKeySequence('Alt+Right'), self, activated=lambda: self.nav_step(1))
+        if sysplat.IS_MAC:                       # macOS 上是 ⌘[ / ⌘]（和浏览器、访达一致）
+            QShortcut(QKeySequence('Ctrl+['), self, activated=lambda: self.nav_step(-1))
+            QShortcut(QKeySequence('Ctrl+]'), self, activated=lambda: self.nav_step(1))
+        else:
+            QShortcut(QKeySequence('Alt+Left'), self, activated=lambda: self.nav_step(-1))
+            QShortcut(QKeySequence('Alt+Right'), self, activated=lambda: self.nav_step(1))
         self._nav_filter = _NavFilter(self)
         QApplication.instance().installEventFilter(self._nav_filter)
         QShortcut(QKeySequence('Ctrl+L'), self, activated=self._new_parse)
@@ -919,7 +939,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.nav_new.clicked.connect(self._new_parse)
         self.nav_search = NavItem('搜索', 'search')       # 和 Claude 一样放在「新建」下面
         self.nav_search.setCheckable(False)
-        self.nav_search.setToolTip('搜索下载记录和分区（Ctrl+K）')
+        self.nav_search.setToolTip(f'搜索下载记录和分区（{sysplat.key_label("Ctrl+K")}）')
         self.nav_search.clicked.connect(self._open_search)
         self.nav_tasks = NavItem('下载', 'download')
         self.nav_tasks.clicked.connect(lambda: self._go('tasks'))
@@ -1254,7 +1274,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _open_recent(self, h):
         if h['filepath'] and os.path.exists(h['filepath']):
-            os.startfile(h['filepath'])
+            sysplat.open_path(h['filepath'])
         else:
             self.notify('文件已被移动或删除，可以右键「重新解析」再下载一次', 'error')
 
@@ -1263,7 +1283,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         exists = bool(h['filepath']) and os.path.exists(h['filepath'])
-        a = m.addAction(ic('play_circle'), '打开', lambda: os.startfile(h['filepath']))
+        a = m.addAction(ic('play_circle'), '打开', lambda: sysplat.open_path(h['filepath']))
         a.setEnabled(exists)
         a = m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']))
         a.setEnabled(exists)
@@ -2732,7 +2752,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                             f'{when} 下载的：{os.path.basename(done_before[0]["filepath"])}',
                             (('取消', None, ''), ('重新下载', 'again', ''), ('打开已有文件', 'open', 'primary')), width=520)
             if choice == 'open':
-                os.startfile(done_before[0]['filepath'])
+                sysplat.open_path(done_before[0]['filepath'])
                 return False
             if choice != 'again':
                 return False
@@ -2905,7 +2925,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
         path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
         if path and os.path.exists(path):
-            os.startfile(path)
+            sysplat.open_path(path)
         else:
             self.notify('文件不存在（可能已被移动或删除）', 'error')
 
@@ -3207,11 +3227,51 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self._update_badge(r)
 
     # ------------------------------------------------------------ 托盘 / 系统通知
+    def _setup_menubar(self):
+        """macOS：给应用菜单补上「关于 / 设置 / 退出」。没有这些，菜单栏里只有 Qt 的默认项，⌘Q 也不一定退得干净。"""
+        if not sysplat.IS_MAC:
+            return
+        bar = QMenuBar(self)
+        self.setMenuBar(bar)
+        # macOS 会把带 MenuRole 的条目自动挪到左边第一个「应用菜单」里
+        app_menu = bar.addMenu(APP_NAME)
+        about = QAction(f'关于 {APP_NAME}', self)
+        about.setMenuRole(QAction.AboutRole)
+        about.triggered.connect(self._show_about)
+        prefs = QAction('设置…', self)
+        prefs.setShortcut(QKeySequence('Ctrl+,'))
+        prefs.setMenuRole(QAction.PreferencesRole)
+        prefs.triggered.connect(self._open_settings)
+        quit_ = QAction('退出', self)
+        quit_.setShortcut(QKeySequence('Ctrl+Q'))
+        quit_.setMenuRole(QAction.QuitRole)
+        quit_.triggered.connect(self._quit)
+        app_menu.addAction(about)
+        app_menu.addAction(prefs)
+        app_menu.addSeparator()
+        app_menu.addAction(quit_)
+        # 「窗口」菜单：⌘M 最小化
+        win_menu = bar.addMenu('窗口')
+        mini = QAction('最小化', self)
+        mini.setShortcut(QKeySequence('Ctrl+M'))
+        mini.triggered.connect(self.showMinimized)
+        win_menu.addAction(mini)
+        bar.setNativeMenuBar(True)
+
+    def _show_about(self):
+        ui.alert(self, f'关于 {APP_NAME}',
+                 f'{APP_NAME} {APP_VERSION}\n\n'
+                 '开源的视频 / 网盘链接解析下载工具。\n'
+                 '解析能力来自 yt-dlp；网盘部分来自 PanDL 网盘下载器。\n'
+                 f'本项目采用 GPL-3.0 许可证。\n\n'
+                 f'当前系统：{"macOS" if sysplat.IS_MAC else sys.platform}')
+
     def _setup_tray(self):
         self.tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self.tray = QSystemTrayIcon(QIcon(app_icon_path()) if app_icon_path() else self.windowIcon(), self)
+        self.tray = QSystemTrayIcon(tray_icon() if sysplat.IS_MAC else
+                                    (QIcon(app_icon_path()) if app_icon_path() else self.windowIcon()), self)
         self.tray.setToolTip(APP_NAME)
         menu = QMenu(self)
         show = QAction('显示主窗口', self)
@@ -3257,7 +3317,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.hotkey.unregister()
             return
         if not self.hotkey.register(seq):
-            msg = f'全局快捷键 {seq} 注册失败（可能被其它程序占用），可在设置里换一个'
+            msg = f'全局快捷键 {sysplat.hotkey_label(seq)} 注册失败（可能被其它程序占用），可在设置里换一个'
             self._append_log('warning', msg)
             if not silent:
                 self.notify(msg, 'error')
@@ -3433,7 +3493,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             if clean:
                 update_ui.clean_downloads()
             try:
-                rel = app_update.check('windows', proxy=proxy)
+                rel = app_update.check(app_update.current_platform(), proxy=proxy)
             except Exception as e:  # noqa: BLE001
                 self.bridge.log.emit('info', f'检查软件新版本失败：{e}')
                 return
@@ -3489,6 +3549,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self._quit()
 
     def _tray_message(self, title, text, icon=QSystemTrayIcon.Information):
+        if sysplat.IS_MAC:
+            # macOS 的 QSystemTrayIcon 不支持气泡通知：走系统通知中心（osascript）
+            if sysplat.notify(title, text):
+                return
         if self.tray:
             self.tray.showMessage(title, text, icon, 5000)
 
@@ -3548,7 +3612,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
-                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
+                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: sysplat.open_path(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
                     lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
@@ -3586,7 +3650,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _open_dir(self):
         d = self.settings.download_dir
         os.makedirs(d, exist_ok=True)
-        os.startfile(d)
+        sysplat.open_path(d)
 
     def _open_settings(self, page=None):
         if self.settings_panel is None:
@@ -3790,6 +3854,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     # ------------------------------------------------------------ 剪贴板
     def _on_app_state(self, state):
+        if sysplat.IS_MAC and state == Qt.ApplicationActive and not self.isVisible() and self.tray is not None:
+            # macOS：点 Dock 图标（或从「窗口」菜单切回来）时把窗口展开 —— 窗口被关成托盘后要能回来
+            self._show_from_tray()
         if state == Qt.ApplicationActive:
             self._refresh_greeting()
             self._bili_recheck_soon()
@@ -3895,7 +3962,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                 self.settings.tray_hint_shown = True
                 self._save_settings()
                 self._tray_message(APP_NAME, '软件已缩小到托盘，下载会继续进行。\n'
-                                             f'按 {self.settings.hotkey or "托盘菜单"} 可以解析剪贴板里的链接；'
+                                             f'按 {sysplat.hotkey_label(self.settings.hotkey) or "托盘菜单"} 可以解析剪贴板里的链接；'
                                              '右键托盘图标选「退出」才会真正退出。')
             return
         self._really_quit = False
@@ -3949,6 +4016,7 @@ def _setup_logging():
 def setup_app(argv):
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)     # macOS 应用菜单里显示的名字
     # Fusion 外面再包一层：日志、列表、下拉框这些原生滚动条也画成 Claude 款（和自绘滚动区的一样）
     app._fluent_style = ui.FluentStyle('Fusion')
     app.setStyle(app._fluent_style)

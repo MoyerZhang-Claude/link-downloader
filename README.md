@@ -1,5 +1,9 @@
 # 链接解析下载器
 
+> **本仓库是 macOS 移植版（fork）。** 上游 [MoyerZhang-Claude/link-downloader](https://github.com/MoyerZhang-Claude/link-downloader)
+> 只维护 Windows 和 Android；这里的 macOS 适配（钥匙串加密、单实例、内置浏览器、⌘ 键位、`.app` 打包）
+> 见 **[MACOS.md](MACOS.md)**。代码仍然是 GPL-3.0。
+
 ## 使用条款与免责声明
 
 - **用途范围**：本项目主要用于技术研究、学习与个人备份。用户仅可处理其本人依法享有合法权利或已取得权利人明确授权的内容。
@@ -466,7 +470,8 @@ pan\            网盘账号（加密）、网盘下载任务和设置
 ## 平台支持说明
 **本项目目前仅正式维护 Windows 和 Android 两个平台。**
 
-**macOS、iOS 和 Linux 不在本项目的开发计划中。任何旨在为上述平台增加适配支持的 PR（Pull Request）都不会被合并。**
+**macOS、iOS 和 Linux 不在上游的开发计划中。任何旨在为上述平台增加适配支持的 PR（Pull Request）都不会被合并。**
+（本 fork 自行做了 macOS 适配，见 [MACOS.md](MACOS.md)；上游合不合并都不影响这里的用法。）
 
 做出这个决定主要有以下几个现实原因：
 

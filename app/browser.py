@@ -1,7 +1,8 @@
 """内置浏览器：独立配置的 Edge（没有就用 Chrome）+ Chrome DevTools 协议（CDP）。
 
 不内嵌浏览器内核（QtWebEngine 会让安装包大 100 MB 以上），而是用电脑上已有的 Edge / Chrome，
-给它一个只属于本软件的配置目录（%APPDATA%\\VideoDownloader\\browser），通过 CDP 和它说话：
+给它一个只属于本软件的配置目录（Windows：%APPDATA%\\VideoDownloader\\browser；
+macOS：~/Library/Application Support/VideoDownloader/browser），通过 CDP 和它说话：
 - 网站登录：在这个浏览器窗口里登录网站，再让浏览器把它自己解密好的 Cookie 交出来
   （新版 Chrome / Edge 的 Cookie 加了密，从外面读不出来；这样就绕开了）。
 - 网页资源嗅探：页面真正播放视频时监听网络请求（见 sniffer.py）。
@@ -18,6 +19,7 @@ import subprocess
 import threading
 import time
 
+from . import sysplat
 from .config import DATA
 
 PROFILE_DIR = os.path.join(DATA, 'browser')
@@ -46,8 +48,30 @@ def _app_path(exe):
     return None
 
 
+# macOS：/Applications 里的 .app，可执行文件在 Contents/MacOS 下
+_MAC_APPS = (
+    ('Google Chrome', 'Google Chrome', 'Chrome'),
+    ('Microsoft Edge', 'Microsoft Edge', 'Edge'),
+    ('Brave Browser', 'Brave Browser', 'Brave'),
+    ('Chromium', 'Chromium', 'Chromium'),
+    ('Vivaldi', 'Vivaldi', 'Vivaldi'),
+)
+
+
+def _find_browser_mac():
+    for app, binary, name in _MAC_APPS:
+        for root in (os.path.expanduser('~/Applications'), '/Applications'):
+            path = os.path.join(root, f'{app}.app', 'Contents', 'MacOS', binary)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path, name
+    return None, ''
+
+
 def find_browser():
-    """电脑上的 Edge（优先）或 Chrome：返回 (路径, 名字)；都没有返回 (None, '')。"""
+    """电脑上的浏览器：Windows 是 Edge（优先）或 Chrome；macOS 是 Chrome（优先）或 Edge 等。
+    返回 (路径, 名字)；都没有返回 (None, '')。"""
+    if sysplat.IS_MAC:
+        return _find_browser_mac()
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     cands = [('msedge.exe', 'Edge', r'Microsoft\Edge\Application\msedge.exe'),
@@ -63,7 +87,7 @@ def find_browser():
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return (sysplat.IS_WIN or sysplat.IS_MAC) and bool(find_browser()[0])
 
 
 # ---------------------------------------------------------------- CDP 连接
@@ -236,8 +260,7 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            sysplat.kill_tree(self.proc.pid)
         try:
             os.remove(_PORT_FILE)
         except OSError:
@@ -254,6 +277,8 @@ _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 def profile_processes():
     """用这个配置目录运行着的浏览器进程：[(进程号, 是不是主进程)]。"""
+    if sysplat.IS_MAC:
+        return _profile_processes_mac()
     needle = PROFILE_DIR.replace("'", "''")
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
           f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{needle}') }} | "
@@ -268,6 +293,29 @@ def profile_processes():
         parts = line.split()
         if len(parts) == 2 and parts[0].isdigit():
             rows.append((int(parts[0]), parts[1] == '1'))
+    return rows
+
+
+def _profile_processes_mac():
+    """macOS 用 pgrep -f 找命令行里带着这个配置目录的进程（浏览器主进程一定带着 --user-data-dir）。"""
+    try:
+        out = subprocess.run(['pgrep', '-f', PROFILE_DIR], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.split('\n'):
+        line = line.strip()
+        if not line.isdigit():
+            continue
+        pid = int(line)
+        try:
+            cmd = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True,
+                                 timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if PROFILE_DIR not in cmd:
+            continue
+        rows.append((pid, '--type=' not in cmd))
     return rows
 
 
@@ -290,18 +338,37 @@ def plain_open():
     return any(main for _pid, main in profile_processes())
 
 
+def _terminate(pid, force=False):
+    """关掉一个浏览器进程：正常关闭（让 Cookie 写回磁盘）或强制结束。"""
+    if sys.platform == 'win32':
+        cmd = ['taskkill'] + (['/F', '/T'] if force else []) + ['/PID', str(pid)]
+        try:
+            subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+        except OSError:
+            pass
+        return
+    import signal
+    if force:
+        sysplat.kill_tree(pid)
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
 def close_plain(timeout=10):
     """关掉登录用的浏览器：先像点窗口的 × 一样正常关闭（这样 Cookie 会写回磁盘），关不掉再强制结束。"""
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            _terminate(pid)
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        _terminate(pid, force=True)
     if procs:
         time.sleep(1)
 

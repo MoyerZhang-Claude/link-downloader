@@ -1,4 +1,4 @@
-"""子进程跟着软件一起退出（Windows Job Object）。
+"""子进程跟着软件一起退出（Windows Job Object / macOS、Linux 进程组）。
 
 Windows 上父进程退出不会带走子进程：退出软件时如果正在合并音视频、生成弹幕版，ffmpeg 会留在后台继续跑，
 占着 CPU 和文件，用户还看不到；软件崩溃时网盘引擎、内置浏览器也会留下。
@@ -9,16 +9,27 @@ Windows 上父进程退出不会带走子进程：退出软件时如果正在合
 
 软件自己不进 Job：用 os.startfile 打开的播放器、资源管理器是用户要留着用的，不能跟着软件一起关。
 需要留下来的子进程（重启软件时的新进程）用 `with proc_job.detached():` 启动。
+
+macOS / Linux 没有 Job Object：给每个子进程开一个新的进程组（start_new_session=True），
+退出软件时把自己开过的进程组一起结束（SIGTERM，2 秒后 SIGKILL）。
+副作用是软件被强杀（崩溃、强制退出）时子进程不会跟着走 —— macOS 没有父进程死亡信号，
+只能靠下次启动时清理，这一点和 Windows 不一样。
 """
+import atexit
 import ctypes
+import os
+import signal
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 
 _job = None
 _local = threading.local()
+_children = set()          # macOS / Linux：开过的子进程 pid（各自一个进程组）
+_posix_installed = False
 
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMIT_INFORMATION = 9
@@ -44,12 +55,12 @@ class _ExtendedLimits(ctypes.Structure):
 
 
 def install():
-    """程序启动时调用一次。返回是否生效（不是 Windows、或系统不允许时返回 False，软件照常运行）。"""
+    """程序启动时调用一次。返回是否生效（系统不允许时返回 False，软件照常运行）。"""
     global _job
     if _job is not None:
         return True
     if sys.platform != 'win32':
-        return False
+        return _install_posix()
     try:
         k32 = ctypes.WinDLL('kernel32', use_last_error=True)
         k32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -83,6 +94,83 @@ def install():
 
     subprocess.Popen.__init__ = init
     return True
+
+
+def _install_posix():
+    """macOS / Linux：每个子进程自己一个进程组，退出时整组结束。"""
+    global _posix_installed
+    if _posix_installed:
+        return True
+    original = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        if not getattr(_local, 'detached', 0):
+            # 已经自己指定了进程组 / session 的（很少）就别覆盖
+            if not kwargs.get('start_new_session') and not kwargs.get('preexec_fn'):
+                kwargs['start_new_session'] = True
+        original(self, *args, **kwargs)
+        if getattr(_local, 'detached', 0) or not self.pid:
+            return
+        _children.add(self.pid)
+
+    subprocess.Popen.__init__ = init
+    _posix_installed = True
+    atexit.register(_kill_children)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            old = signal.getsignal(sig)
+
+            def handler(signum, frame, _old=old):
+                _kill_children()
+                if callable(_old):
+                    _old(signum, frame)
+                else:
+                    signal.signal(signum, signal.SIG_DFL)
+                    os.kill(os.getpid(), signum)
+
+            signal.signal(sig, handler)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return True
+
+
+def _signal_pid(pid, sig):
+    try:
+        pgid = os.getpgid(pid)
+        if pgid == pid:                     # 自己一组的，连它的子进程一起
+            os.killpg(pgid, sig)
+        else:
+            os.kill(pid, sig)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def _kill_children():
+    """把开过的子进程（整组）结束掉：先好好说，1 秒后强制。"""
+    pids = list(_children)
+    _children.clear()
+    if not pids:
+        return
+    for pid in pids:
+        _signal_pid(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        if not any(_alive(pid) for pid in pids):
+            return
+        time.sleep(0.05)
+    for pid in pids:
+        _signal_pid(pid, signal.SIGKILL)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 @contextmanager
