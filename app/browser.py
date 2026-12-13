@@ -14,6 +14,8 @@
 """
 import json
 import os
+import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -46,8 +48,31 @@ def _app_path(exe):
     return None
 
 
+_POSIX_BROWSERS = (('microsoft-edge', 'Edge'), ('microsoft-edge-stable', 'Edge'),
+                   ('google-chrome', 'Chrome'), ('google-chrome-stable', 'Chrome'),
+                   ('chromium', 'Chromium'), ('chromium-browser', 'Chromium'),
+                   ('brave-browser', 'Brave'), ('vivaldi-stable', 'Vivaldi'))
+
+
+def _find_browser_posix():
+    """Linux / macOS：PATH 里找，再兜底几个固定位置（有的发行版把 chrome 装在 /opt）。"""
+    for exe, name in _POSIX_BROWSERS:
+        path = shutil.which(exe)
+        if path:
+            return path, name
+    for path, name in (('/opt/google/chrome/chrome', 'Chrome'),
+                       ('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'Chrome'),
+                       ('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'Edge'),
+                       ('/snap/bin/chromium', 'Chromium')):
+        if os.path.isfile(path):
+            return path, name
+    return None, ''
+
+
 def find_browser():
     """电脑上的 Edge（优先）或 Chrome：返回 (路径, 名字)；都没有返回 (None, '')。"""
+    if os.name != 'nt':
+        return _find_browser_posix()
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     cands = [('msedge.exe', 'Edge', r'Microsoft\Edge\Application\msedge.exe'),
@@ -63,7 +88,7 @@ def find_browser():
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return bool(find_browser()[0])
 
 
 # ---------------------------------------------------------------- CDP 连接
@@ -172,7 +197,9 @@ class Browser:
         args.append(url)
         # 这个进程在软件的 Job 里：软件退出（包括崩溃）时它跟着结束，不会留下开着调试端口的浏览器
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                     stderr=subprocess.DEVNULL,
+                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                                     start_new_session=os.name != 'nt')   # 自成一组，退出时整组结束
         try:
             self.cdp = Cdp(self._wait_ws())
         except Exception:
@@ -236,8 +263,14 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            else:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)      # 启动时 setsid，pid 就是组号
+                except OSError:
+                    self.proc.kill()
         try:
             os.remove(_PORT_FILE)
         except OSError:
@@ -252,8 +285,30 @@ class Browser:
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
+def _profile_processes_posix():
+    """Linux / macOS：从 ps 里找命令行带着这个配置目录的浏览器进程。"""
+    try:
+        out = subprocess.run(['ps', '-eo', 'pid=,args='], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for raw in out.split('\n'):
+        line = raw.strip()
+        if not line or PROFILE_DIR not in line:
+            continue
+        pid, _, args = line.partition(' ')
+        if not pid.isdigit():
+            continue
+        if not any(k in args for k in ('chrome', 'msedge', 'chromium', 'brave')):
+            continue
+        rows.append((int(pid), '--type=' not in args))      # 带 --type= 的是子进程
+    return rows
+
+
 def profile_processes():
     """用这个配置目录运行着的浏览器进程：[(进程号, 是不是主进程)]。"""
+    if os.name != 'nt':
+        return _profile_processes_posix()
     needle = PROFILE_DIR.replace("'", "''")
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
           f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{needle}') }} | "
@@ -290,18 +345,30 @@ def plain_open():
     return any(main for _pid, main in profile_processes())
 
 
+def _end_process(pid, force=False):
+    """结束一个进程（force=True 时连子进程一起强杀）。"""
+    if os.name == 'nt':
+        args = ['taskkill'] + (['/F'] if force else []) + ['/T', '/PID', str(pid)]
+        subprocess.run(args, capture_output=True, creationflags=_NO_WINDOW)
+        return
+    try:
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+    except OSError:
+        pass
+
+
 def close_plain(timeout=10):
     """关掉登录用的浏览器：先像点窗口的 × 一样正常关闭（这样 Cookie 会写回磁盘），关不掉再强制结束。"""
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            _end_process(pid)
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        _end_process(pid, force=True)
     if procs:
         time.sleep(1)
 
