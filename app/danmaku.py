@@ -2,7 +2,9 @@
 
 生成的 .ass 与视频同名放在一起，PotPlayer、MPC-HC、VLC、mpv 等播放器会自动加载，离线观看也有弹幕。
 """
+import os
 import re
+import shutil
 import xml.etree.ElementTree as ET
 
 SCROLL_SECONDS = 8.0      # 滚动弹幕从右到左用时
@@ -247,6 +249,14 @@ def _encoder_args(ffprobe, video, fps):
             '-pix_fmt:v:0', 'yuv420p']
 
 
+def _ffprobe_of(ffmpeg):
+    """跟 ffmpeg 同一目录的 ffprobe（自带的 ffmpeg 文件夹 / 系统的 /usr/bin 都适用）。"""
+    p = os.path.join(os.path.dirname(ffmpeg), 'ffprobe' + ('.exe' if os.name == 'nt' else ''))
+    if os.path.isfile(p):
+        return p
+    return shutil.which('ffprobe') or p
+
+
 def _has_cover(ffprobe, video):
     try:
         out = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v', '-show_entries',
@@ -264,13 +274,13 @@ def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=N
         # ass 滤镜对路径里的盘符冒号、方括号等很敏感：复制成简单文件名，并在临时目录里运行
         shutil.copyfile(ass_file, os.path.join(work, 'dm.ass'))
         tmp_out = os.path.join(work, 'out.mp4')
-        has_cover = _has_cover(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video))
+        has_cover = _has_cover(_ffprobe_of(ffmpeg), os.path.abspath(video))
         # 弹幕只画到主画面上；原视频里嵌的封面（attached_pic）原样带过去，资源管理器里照样显示封面
         maps = ['-map', '0:v:0', '-map', '0:a?'] + (
             ['-map', '0:v:1', '-c:v:1', 'copy', '-disposition:v:1', 'attached_pic'] if has_cover else [])
         cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-i', os.path.abspath(video), *maps,
                '-filter:v:0', f'fps={fps},ass=dm.ass',
-               *_encoder_args(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video), fps),
+               *_encoder_args(_ffprobe_of(ffmpeg), os.path.abspath(video), fps),
                '-c:a', 'copy', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp_out]
         proc = subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=_NO_WINDOW | _LOW_PRIORITY, text=True, encoding='utf-8', errors='replace')

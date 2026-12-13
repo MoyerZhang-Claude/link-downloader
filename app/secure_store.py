@@ -46,8 +46,49 @@ def dpapi(data, protect):
 
 
 def available():
-    """这台设备能不能真的加密（安卓装了 Keystore 后端，或者是 Windows）"""
-    return bool(_backend) or os.name == 'nt'
+    """这台设备能不能真的加密（安卓装了 Keystore 后端，或者是 Windows / Linux）"""
+    return bool(_backend) or os.name == 'nt' or _has_aes()
+
+
+# ---------------------------------------------------------------- Linux / macOS：AES-GCM + 只有自己能读的密钥文件
+def _has_aes():
+    try:
+        from Cryptodome.Cipher import AES  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _local_key():
+    """本机密钥：数据目录下权限 0600 的文件（换个系统用户 / 换台机器都解不开）。"""
+    from .config import DATA
+    path = os.path.join(DATA, '.secure_key')
+    try:
+        with open(path, 'rb') as f:
+            key = f.read()
+        if len(key) == 32:
+            return key
+    except OSError:
+        pass
+    key = os.urandom(32)
+    os.makedirs(DATA, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(key)
+    return key
+
+
+def _aes(data, protect):
+    from Cryptodome.Cipher import AES
+    key = _local_key()
+    if protect:
+        cipher = AES.new(key, AES.MODE_GCM)
+        ct, tag = cipher.encrypt_and_digest(data)
+        return cipher.nonce + tag + ct
+    if len(data) < 32:
+        raise ValueError('登录信息文件损坏')
+    nonce, tag, ct = data[:16], data[16:32], data[32:]
+    return AES.new(key, AES.MODE_GCM, nonce=nonce).decrypt_and_verify(ct, tag)
 
 
 def protect(data):
@@ -55,6 +96,8 @@ def protect(data):
         return MAGIC + _backend[0](data)
     if os.name == 'nt':
         return MAGIC + dpapi(data, True)
+    if _has_aes():
+        return MAGIC + _aes(data, True)
     return MAGIC_PLAIN + data
 
 
@@ -68,6 +111,8 @@ def unprotect(blob):
         return _backend[1](body)
     if os.name == 'nt':
         return dpapi(body, False)
+    if _has_aes():
+        return _aes(body, False)
     raise OSError('这台设备解不开这个文件')
 
 

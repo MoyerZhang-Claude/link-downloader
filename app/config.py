@@ -14,8 +14,18 @@ def app_root():
 
 def data_root():
     """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
-    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
-    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。
+    Linux / macOS 放 ~/.local/share/VideoDownloader；环境变量（XDG_DATA_HOME / APPDATA）指到别处时跟着走，
+    便携使用和测试都靠它换一份数据。"""
+    if os.name == 'nt':
+        return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    xdg = os.environ.get('XDG_DATA_HOME')
+    if xdg:
+        return os.path.join(xdg, 'VideoDownloader')
+    appdata = os.environ.get('APPDATA')      # 便携 / 测试：显式指定时优先，和 Windows 下行为一致
+    if appdata:
+        return os.path.join(appdata, 'VideoDownloader')
+    return os.path.join(os.path.expanduser('~/.local/share'), 'VideoDownloader')
 
 
 ROOT = app_root()
@@ -218,8 +228,32 @@ class Settings:
         os.replace(tmp, CONFIG_PATH)
 
 
+EXE_SUFFIX = '.exe' if os.name == 'nt' else ''
+FFMPEG_NAME = 'ffmpeg' + EXE_SUFFIX
+FFPROBE_NAME = 'ffprobe' + EXE_SUFFIX
+
+
 def ffmpeg_dir():
+    """带 ffmpeg 的目录：优先程序目录下的 ffmpeg（打包版自带），没有就用系统 PATH 里的。
+    Linux / macOS 上用发行版装的 ffmpeg 即可，不用自带一份。找不到返回 None。"""
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, FFMPEG_NAME)):
             return d
-    return None
+    found = shutil.which('ffmpeg')
+    return os.path.dirname(found) if found else None
+
+
+def ffmpeg_path():
+    """ffmpeg 可执行文件的完整路径，找不到返回 None。"""
+    d = ffmpeg_dir()
+    return os.path.join(d, FFMPEG_NAME) if d else None
+
+
+def ffprobe_path():
+    """ffprobe 可执行文件的完整路径，找不到返回 None。"""
+    d = ffmpeg_dir()
+    if d:
+        p = os.path.join(d, FFPROBE_NAME)
+        if os.path.isfile(p):
+            return p
+    return shutil.which('ffprobe')

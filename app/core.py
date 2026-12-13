@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 
 from . import bilibili, collection, core_update, danmaku, runtime_update, secure_store
-from .config import DATA, FILENAME_TEMPLATES, ROOT, ffmpeg_dir
+from .config import DATA, FILENAME_TEMPLATES, ROOT, ffmpeg_dir, ffmpeg_path
 
 # yt-dlp 首次导入较慢（冷启动可达数秒），延迟到第一次使用或后台预加载时再导入，让窗口先显示出来
 _yt = None
@@ -1651,8 +1651,8 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
-        if not os.path.isfile(ff):
+        ff = ffmpeg_path()
+        if not ff or not os.path.isfile(ff):
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60
         if fps > 60 and s.danmaku_4k_60:

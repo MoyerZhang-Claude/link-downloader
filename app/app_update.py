@@ -132,6 +132,9 @@ def _opener(proxy=''):
 
 def check(platform, current=APP_VERSION, timeout=10, proxy=''):
     """联网检查。有新版返回 dict（见 parse_release），没有返回 None；网络错误会抛异常，调用方自己决定要不要提示。"""
+    if os.name != 'nt' or platform not in _ASSET:
+        # Linux / macOS 源码运行版：官方只发 Windows 安装包和安卓 apk，自己去 git pull 更新
+        return None
     req = urllib.request.Request(_API, headers={'User-Agent': 'LinkDownloader-update-check',
                                                 'Accept': 'application/vnd.github+json'})
     with _opener(proxy).open(req, timeout=timeout) as r:

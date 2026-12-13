@@ -838,9 +838,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         QTimer.singleShot(700, self._resume_retry)
         QTimer.singleShot(1500, self._secure_cookies)
         if not ffmpeg_dir():
-            QTimer.singleShot(300, lambda: ui.alert(
-                self, '没有找到 ffmpeg', '程序目录下的 ffmpeg 文件夹不见了：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n'
-                                       '重新安装软件可以恢复。'))
+            hint = ('程序目录下的 ffmpeg 文件夹不见了：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n'
+                    '重新安装软件可以恢复。' if os.name == 'nt' else
+                    '系统里找不到 ffmpeg：YouTube、B站 等需要合并音视频的高清格式将无法下载。\n'
+                    '先装一个 ffmpeg（Ubuntu / Debian：sudo apt install ffmpeg），再重新打开软件。')
+            QTimer.singleShot(300, lambda: ui.alert(self, '没有找到 ffmpeg', hint))
 
     # ------------------------------------------------------------ 界面
     def _build_ui(self):
@@ -3257,6 +3259,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.hotkey.unregister()
             return
         if not self.hotkey.register(seq):
+            if sys.platform != 'win32':
+                # 全局快捷键走的是 Windows 的 RegisterHotKey，Linux / macOS 上没有；
+                # 别每次启动都弹一次「注册失败」，看起来像坏了
+                self._append_log('info', f'全局快捷键 {seq} 只在 Windows 上生效，这里跳过')
+                return
             msg = f'全局快捷键 {seq} 注册失败（可能被其它程序占用），可在设置里换一个'
             self._append_log('warning', msg)
             if not silent:
@@ -3949,6 +3956,9 @@ def _setup_logging():
 def setup_app(argv):
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
+    if sys.platform != 'win32':
+        # 和 安装应用图标.sh 装的那份 .desktop 对上：dock / 任务栏里显示我们的图标和名字（Wayland 靠这个认）
+        app.setDesktopFileName('link-downloader')
     # Fusion 外面再包一层：日志、列表、下拉框这些原生滚动条也画成 Claude 款（和自绘滚动区的一样）
     app._fluent_style = ui.FluentStyle('Fusion')
     app.setStyle(app._fluent_style)
