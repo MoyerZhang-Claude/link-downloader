@@ -195,9 +195,42 @@ start /wait LinkDownloader.exe --cli download "https://example.com/v" --output-d
 echo %ERRORLEVEL%
 ```
 
-From PowerShell, a terminal that captures child output, or any
-subprocess/pipe caller, call the exe directly — the inherited
-stdout/stderr handles are used as-is and the caller waits normally.
+Any subprocess/pipe caller (Python `subprocess`, Node `child_process`,
+`Start-Process -Wait -RedirectStandardOutput ...`) can call the exe
+directly: the inherited stdout/stderr handles are used as-is and the
+caller waits normally.
+
+## PowerShell: keep the exe out of the last pipeline position
+
+PowerShell decides how to run a native command from its PE header,
+before it starts. For a GUI-subsystem exe (this one) that is the
+**last** command in a pipeline, it runs it "in the background": it
+does not wait, does not read the exe's output, and does not update
+`$LASTEXITCODE` — even when you assign the output to a variable. So:
+
+```powershell
+$out = & .\LinkDownloader.exe --cli --help 2>&1     # $out is EMPTY, $LASTEXITCODE is stale
+```
+
+Add any downstream command and PowerShell waits, captures, and sets
+`$LASTEXITCODE`:
+
+```powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()   # decode the exe's UTF-8 output
+$out  = & .\LinkDownloader.exe --cli parse $url --json | Out-String
+$code = $LASTEXITCODE
+$data = $out | ConvertFrom-Json
+
+# interactive use: wait for the output before the prompt returns
+.\LinkDownloader.exe --cli --help 2>&1 | Out-Host
+```
+
+Include `2>&1` (or `2> file`) whenever stderr matters: a stream that
+PowerShell does not redirect is passed as its own console handle,
+which a GUI-subsystem child may not be able to use.
+
+`| ForEach-Object { $_ }` keeps the output as an array of lines
+instead of one string.
 
 ## Timeout and Ctrl-C: what is bounded, and what is not
 

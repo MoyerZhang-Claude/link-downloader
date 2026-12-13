@@ -53,9 +53,18 @@ def run_cli(prog, cli_args):
     (source) before dispatch, so output cannot go to the wrong place.
     """
     out, err = _prepare_cli_stdio()
-    from app.cli import main as cli_main
+    try:
+        from app.cli import main as cli_main
 
-    return cli_main(cli_args, stdout=out, stderr=err, prog=prog)
+        return cli_main(cli_args, stdout=out, stderr=err, prog=prog)
+    finally:
+        # Also runs for argparse's SystemExit (--help, usage errors):
+        # flush the prepared streams while we can still see failures,
+        # instead of relying on interpreter-shutdown flushing.
+        if getattr(sys, 'frozen', False) and sys.platform == 'win32':
+            from app.cli_stdio import flush_streams
+
+            flush_streams(out, err)
 
 
 # Frozen CLI dispatch FIRST: windowed-exe --cli must never pass through

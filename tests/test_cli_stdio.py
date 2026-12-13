@@ -253,5 +253,73 @@ class ConfigureUtf8Tests(unittest.TestCase):
         cli_stdio.configure_stdio_utf8(Bad(), Bad())  # must not raise
 
 
+class PerChannelAttachTests(unittest.TestCase):
+    def test_valid_inherited_channel_survives_attach(self):
+        """Only stderr missing: after AttachConsole the re-read stdout
+        value must NOT replace the inherited pipe handle."""
+        made = []
+        k = FakeKernel32([(111, -1), (999, 444)])
+        cli_stdio.prepare_windows_stdio(k, make_stream=_factory_factory(made))
+        self.assertEqual([h for h, _ in made], [111, 444])
+
+
+class DebugLogTests(unittest.TestCase):
+    def test_noop_when_env_unset(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(cli_stdio.DEBUG_ENV, None)
+            cli_stdio.debug_log('x', a=1)  # must not raise or write
+
+    def test_writes_stages_when_env_set(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'stdio.log')
+            with unittest.mock.patch.dict(os.environ, {cli_stdio.DEBUG_ENV: path}), \
+                    unittest.mock.patch.object(cli_stdio.sys, 'argv', [
+                        'LinkDownloader.exe', '--cli', 'parse',
+                        'https://example.invalid/?token=signed-secret']):
+                k = FakeKernel32([(111, 222)])
+                cli_stdio.prepare_windows_stdio(k, make_stream=_factory_factory([]))
+            with open(path, encoding='utf-8') as log_file:
+                text = log_file.read()
+        for event in ('start', 'inherited', 'stream_ok'):
+            self.assertIn(event, text)
+        self.assertNotIn('attach_console', text)
+        self.assertNotIn('signed-secret', text)
+
+    def test_logs_build_failure_reason(self):
+        import tempfile
+
+        def boom(handle):
+            raise OSError('open_osfhandle failed')
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'stdio.log')
+            with unittest.mock.patch.dict(os.environ, {cli_stdio.DEBUG_ENV: path}):
+                out, err = cli_stdio.prepare_windows_stdio(
+                    FakeKernel32([(111, 222)]), make_stream=boom)
+            out.close()
+            err.close()
+            with open(path, encoding='utf-8') as log_file:
+                text = log_file.read()
+        self.assertIn('fallback_devnull', text)
+        self.assertIn('open_osfhandle failed', text)
+
+    def test_unwritable_log_path_never_raises(self):
+        bad = os.path.join(os.path.dirname(__file__), 'no', 'such', 'dir', 'x.log')
+        with unittest.mock.patch.dict(os.environ, {cli_stdio.DEBUG_ENV: bad}):
+            cli_stdio.debug_log('x')
+
+
+class FlushStreamsTests(unittest.TestCase):
+    def test_flush_errors_are_swallowed(self):
+        class Broken(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError(32, 'pipe closed')
+
+        good = io.StringIO()
+        cli_stdio.flush_streams(Broken(), good)  # must not raise
+        cli_stdio.flush_streams(None, None)
+
+
 if __name__ == '__main__':
     unittest.main()
