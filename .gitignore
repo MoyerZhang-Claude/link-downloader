@@ -64,3 +64,6 @@ pan/internal/provider/telegram/builtin/api.txt
 
 # 开发交接记录（本地用，含测试账号/链接说明）
 /开发交接/
+
+# Linux 上编译出来的网盘引擎（go build -o bin/pan-engine）
+/pan/bin/

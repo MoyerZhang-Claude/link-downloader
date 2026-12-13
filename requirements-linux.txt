@@ -1,0 +1,7 @@
+# Linux / macOS 依赖（Windows 用 requirements.txt；这里去掉只管打包的 pyinstaller）
+# 版本和 requirements.txt 保持一致，解析内核才不会和自带库对不上。
+yt-dlp[default,curl-cffi]==2026.11.23
+yt-dlp-ejs==0.8.0
+curl_cffi==0.16.3
+PySide6-Essentials==6.12.0
+segno==1.6.6

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=链接解析下载器
+Name[zh_CN]=链接解析下载器
+GenericName=Link Downloader
+Comment=粘贴分享链接就能下载视频、图文、网盘文件和磁力
+Comment[zh_CN]=粘贴分享链接就能下载视频、图文、网盘文件和磁力
+Exec=@ROOT@/启动.sh %U
+Path=@ROOT@
+Icon=link-downloader
+Terminal=false
+Categories=Network;
+Keywords=download;video;bilibili;youtube;magnet;
+StartupWMClass=main.py
+StartupNotify=true
