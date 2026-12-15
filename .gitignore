@@ -33,6 +33,7 @@ local.properties
 /logs/
 *.log
 /dist/
+/tmp/
 /build/
 /build_single_instance/
 /ffmpeg/

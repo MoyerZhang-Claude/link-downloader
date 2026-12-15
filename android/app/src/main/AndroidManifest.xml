@@ -34,6 +34,7 @@
         android:name="com.chaquo.python.android.PyApplication"
         android:label="链接解析下载器"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:requestLegacyExternalStorage="true"

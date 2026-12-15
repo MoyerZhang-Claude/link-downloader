@@ -11,13 +11,29 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,31 +54,47 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -213,6 +245,37 @@ private fun clipboardText(ctx: Context): String {
 // ================================================================ 整体框架
 
 @Composable
+private fun PageTransition(page: String, root: String, onBack: () -> Unit, content: @Composable (String) -> Unit) {
+    val pages = rememberSaveableStateHolder()
+    val state = remember { SeekableTransitionState(page) }
+    val transition = rememberTransition(state, label = "page")
+    var preview by remember { mutableStateOf(false) }
+    LaunchedEffect(page, preview) {
+        if (!preview) state.animateTo(page)
+    }
+    PredictiveBackHandler(enabled = page != root) { events ->
+        try {
+            events.collect {
+                preview = true
+                state.seekTo(it.progress * 0.75f, root)
+            }
+            onBack()
+        } finally {
+            preview = false
+        }
+    }
+    transition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
+        val back = targetState == root
+        val enter = fadeIn(tween(180, if (back) 0 else 45)) + slideInHorizontally(tween(250)) { if (back) -it / 9 else it / 9 }
+        val exit = if (back) fadeOut(tween(250)) + slideOutHorizontally(tween(250)) { it / 3 }
+                   else fadeOut(tween(120)) + slideOutHorizontally(tween(170)) { -it / 16 }
+        (enter togetherWith exit).using(null)
+    }) { screen ->
+        pages.SaveableStateProvider(screen) { content(screen) }
+    }
+}
+
+@Composable
 fun App(vm: MainViewModel, activity: ComponentActivity) {
     val dark = isDarkMode(vm.themeMode)
     LaunchedEffect(dark) {
@@ -240,29 +303,43 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
             if (uri != null) vm.openAvatarImage(uri)
         }
         val chooseAvatar = { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
-        BackHandler(enabled = page != "home" && !drawer.isOpen) { page = "home" }
+        val drawerBack = remember { Animatable(0f) }
+        PredictiveBackHandler(enabled = drawer.isOpen) { events ->
+            try {
+                events.collect { drawerBack.snapTo(it.progress) }
+                drawer.close()
+                drawerBack.snapTo(0f)
+            } catch (cancel: CancellationException) {
+                scope.launch { drawerBack.animateTo(0f, tween(160)) }
+                throw cancel
+            }
+        }
 
         ModalNavigationDrawer(
             drawerState = drawer,
             gesturesEnabled = page == "home" || drawer.isOpen,
             scrimColor = Color.Transparent,         // 侧边栏占满整个屏幕，不需要遮罩
             drawerContent = {
+                Box(Modifier.graphicsLayer { translationX = -size.width * drawerBack.value * 0.35f }) {
                 ScaledText(vm.sideFontScale / 100f) { Drawer(vm, page, onNavigate = ::go, onNew = {
                     vm.newSession()          // 像 Claude 的「新建」：回到首页
                     go("home")
                     runCatching { focus.requestFocus() }
                 }, onSection = openSection, goHome = goHome) }
+                }
             },
         ) {
             Box(Modifier.fillMaxSize().background(P.bg)) {
-                when (page) {
-                    "tasks" -> TasksScreen(vm) { page = "home" }
-                    "history" -> HistoryScreen(vm, { page = "home" }, goHome)
-                    "search" -> SearchScreen(vm, { page = "home" }, openSection, goHome)
-                    "settings" -> SettingsScreen(vm, chooseAvatar) { page = "home" }
-                    "help" -> HelpScreen(vm) { page = "home" }
-                    else -> HomeScreen(vm, focus, openDrawer = { scope.launch { drawer.open() } }, goTasks = { go("tasks") })
+                PageTransition(page, "home", { page = "home" }) { screen ->
+                    when (screen) {
+                        "tasks" -> TasksScreen(vm) { page = "home" }
+                        "history" -> HistoryScreen(vm, { page = "home" }, goHome)
+                        "search" -> SearchScreen(vm, { page = "home" }, openSection, goHome)
+                        "settings" -> SettingsScreen(vm, chooseAvatar) { page = "home" }
+                        "help" -> HelpScreen(vm) { page = "home" }
+                        else -> HomeScreen(vm, focus, openDrawer = { scope.launch { drawer.open() } },
+                            goTasks = { go("tasks") }, goSettings = { go("settings") })
+                    }
                 }
                 Box(Modifier.navigationBarsPadding().imePadding()) {
                     ToastHost(vm.message, vm.toastSeq, bottom = if (page == "home") 130.dp else 32.dp, onDone = vm::toastShown)
@@ -323,7 +400,7 @@ private fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Unit
                 Text("链接解析下载器", fontFamily = Serif, fontSize = 26.sp, color = P.text, maxLines = 1, modifier = Modifier.weight(1f))
                 RoundIcon(LineIcons.Search, { onNavigate("search") }, size = 46.dp, iconSize = 24.dp, tint = P.text)
             }
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), overscrollEffect = rememberPageBounce()) {
                 item {
                     val active = vm.tasks.count { it.active } + PanEngine.activeCount
                     DrawerItem(LineIcons.Download, "下载", page == "tasks", if (active > 0) "$active" else "") { onNavigate("tasks") }
@@ -374,7 +451,7 @@ private fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Unit
 @Composable
 private fun DrawerItem(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, selected: Boolean,
                        badge: String = "", trailing: String = "", onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (selected) P.selected else Color.Transparent)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(motionColor(if (selected) P.selected else Color.Transparent))
         .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 10.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically) {
         LIcon(icon, P.text, 22.dp)
@@ -443,20 +520,40 @@ private fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, o
 
 // ================================================================ 首页：问候语 / 解析结果 + 底部输入框
 
+private class SendMotion(val text: String, val startY: Float, val previousBatch: Int) {
+    val progress = Animatable(0f)
+}
+
 @Composable
-private fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: () -> Unit, goTasks: () -> Unit) {
+private fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: () -> Unit,
+                       goTasks: () -> Unit, goSettings: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(LineIcons.Menu, openDrawer, size = 46.dp, iconSize = 26.dp, tint = P.text)
             Spacer(Modifier.weight(1f))
-            val active = vm.tasks.count { it.active } + PanEngine.activeCount
-            Box {
-                RoundIcon(LineIcons.Download, goTasks, size = 46.dp, iconSize = 24.dp, tint = P.text)
-                if (active > 0) Text("$active", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 4.dp).clip(CircleShape)
-                        .background(P.brand).widthIn(min = 16.dp).padding(horizontal = 4.dp))
+            AnimatedContent(vm.downloadBadge, contentKey = { it.isNotEmpty() }, label = "downloadBadge",
+                transitionSpec = { (fadeIn(tween(180)) togetherWith fadeOut(tween(150))).using(null) }) { badge ->
+                if (badge.isNotEmpty()) Box {
+                    RoundIcon(LineIcons.Download, goTasks, size = 46.dp, iconSize = 24.dp, tint = P.text)
+                    val color = when (badge) {
+                        "done" -> P.ok
+                        "failed" -> P.err
+                        "paused" -> P.text3
+                        else -> P.brand
+                    }
+                    Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 2.dp).clip(CircleShape)
+                        .background(motionColor(color)).defaultMinSize(17.dp, 17.dp).padding(horizontal = 3.dp),
+                        contentAlignment = Alignment.Center) {
+                        when (badge) {
+                            "done" -> LIcon(LineIcons.Check, Color.White, 11.dp)
+                            "paused" -> LIcon(LineIcons.Pause, Color.White, 11.dp)
+                            else -> Text(if (badge == "failed") "!" else badge, color = Color.White,
+                                fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
+            RoundIcon(LineIcons.Settings, goSettings, size = 46.dp, iconSize = 24.dp, tint = P.text)
         }
         // 有新版本：不弹窗打断，只在这里放一条小提示，点开才显示更新窗口
         vm.appBanner?.let { rel ->
@@ -471,10 +568,36 @@ private fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: () 
                 else Spacer(Modifier.height(38.dp))
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if ((vm.items.isEmpty() && vm.pan.shares.isEmpty() && vm.tg.shares.isEmpty()) || vm.fresh) EmptyHome(vm) else ResultList(vm)
+        val empty = vm.fresh || (vm.items.isEmpty() && vm.pan.shares.isEmpty() && vm.tg.shares.isEmpty())
+        var sending by remember { mutableStateOf<SendMotion?>(null) }
+        var resultsY by remember { mutableFloatStateOf(0f) }
+        var headerHeight by remember { mutableIntStateOf(0) }
+        Box(Modifier.weight(1f).fillMaxWidth().zIndex(1f).onGloballyPositioned { resultsY = it.positionInRoot().y }) {
+            Crossfade(empty, Modifier.fillMaxSize(), tween(180), label = "home") { welcome ->
+                if (welcome) EmptyHome(vm) else ResultList(vm, sending) { headerHeight = it }
+            }
+            sending?.let { motion ->
+                LaunchedEffect(motion) {
+                    motion.progress.animateTo(1f, tween(420))
+                    if (sending === motion) sending = null
+                }
+                if (motion.text.isNotEmpty()) Text(motion.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontFamily = Sans, fontSize = 16.sp, lineHeight = 22.sp, color = P.text,
+                    modifier = Modifier.padding(horizontal = 14.dp).fillMaxWidth().graphicsLayer {
+                        val p = motion.progress.value
+                        val endY = (if (headerHeight > 0) headerHeight.toFloat() else 44.dp.toPx()) + 14.dp.toPx()
+                        translationY = (motion.startY - resultsY - 10.dp.toPx()) * (1f - p) + endY * p
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = 1f - 0.06f * p
+                        scaleY = scaleX
+                        alpha = ((1f - p) / 0.38f).coerceIn(0f, 1f)
+                    }.clip(RoundedCornerShape(16.dp)).background(P.surface)
+                        .border(1.dp, P.border, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp))
+            }
         }
-        Composer(vm, focus)
+        Composer(vm, focus) { text, y ->
+            sending = SendMotion(text.take(200), y, vm.cards.firstOrNull()?.batch ?: -1)
+        }
     }
 }
 
@@ -495,7 +618,7 @@ private fun EmptyHome(vm: MainViewModel) {
 }
 
 @Composable
-private fun ResultList(vm: MainViewModel) {
+private fun ResultList(vm: MainViewModel, sending: SendMotion?, onHeaderHeight: (Int) -> Unit) {
     val cards = vm.cards
     val list = rememberLazyListState()
     // 加了链接就滚过去：页面停在下面时（一张 Telegram 卡片就可能有几十屏高），新卡片加在屏幕外面，看着像没反应
@@ -508,10 +631,12 @@ private fun ResultList(vm: MainViewModel) {
             if (vm.reveal === card) vm.reveal = null
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp),
+    LazyColumn(Modifier.fillMaxSize(), state = list, overscrollEffect = rememberPageBounce(),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)
+                .onSizeChanged { onHeaderHeight(it.height) }) {
                 val ok = vm.items.count { it.state == "ok" }
                 val shares = vm.pan.shares
                 val channels = vm.tg.shares
@@ -537,11 +662,25 @@ private fun ResultList(vm: MainViewModel) {
                     channels.any { it.state == "list" }) { vm.downloadAll() }
             }
         }
-        items(cards, key = { it.cardKey }, contentType = { it::class }) {
-            when (it) {
-                is TgShare -> TgShareCard(it, vm)
-                is PanShare -> PanShareCard(it, vm)
-                is VideoItem -> VideoCard(it, vm)
+        items(cards, key = { it.cardKey }, contentType = { it::class }) { card ->
+            val motion = if (card is VideoItem) Modifier.animateItem()
+                else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+            val entry = when {
+                sending == null || card.batch <= sending.previousBatch || card.batch != cards.first().batch -> Modifier
+                card is VideoItem -> Modifier.graphicsLayer {
+                    val start = if (sending.text.isEmpty()) 0f else 0.5f
+                    val p = ((sending.progress.value - start) / (1f - start)).coerceIn(0f, 1f)
+                    alpha = p
+                    translationY = 24.dp.toPx() * (1f - p)
+                }
+                else -> Modifier.offset { IntOffset(0, (24.dp.toPx() * (1f - sending.progress.value)).toInt()) }
+            }
+            Box(motion.then(entry)) {
+                when (card) {
+                    is TgShare -> TgShareCard(card, vm)
+                    is PanShare -> PanShareCard(card, vm)
+                    is VideoItem -> VideoCard(card, vm)
+                }
             }
         }
     }
@@ -550,13 +689,15 @@ private fun ResultList(vm: MainViewModel) {
 /** Claude 式输入框：圆角大框，左下「+」和选项胶囊，右下黑色按钮（空着时一键粘贴解析，有字时变成橙色发送箭头）。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun Composer(vm: MainViewModel, focus: FocusRequester) {
+private fun Composer(vm: MainViewModel, focus: FocusRequester, onSend: (String, Float) -> Unit) {
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
     // 键盘收起后输入框要放开焦点：不然之后每关掉一个弹窗，键盘都会自己弹出来
     val keyboardShown = WindowInsets.isImeVisible
-    LaunchedEffect(keyboardShown) { if (!keyboardShown) focusManager.clearFocus() }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboardShown) { if (!keyboardShown && focused) focusManager.clearFocus() }
     var text by rememberSaveable { mutableStateOf("") }
+    var inputY by remember { mutableFloatStateOf(0f) }
     var plusMenu by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     val pickTorrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -564,14 +705,20 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
     }
     fun pasteAndParse() {
         val clip = clipboardText(ctx)
-        if (clip.isBlank()) vm.toast("剪贴板里没有文字，先去 App 里复制链接") else vm.submit(clip)
+        if (clip.isBlank()) vm.toast("剪贴板里没有文字，先去 App 里复制链接") else {
+            onSend("", inputY)
+            vm.submit(clip)
+        }
     }
-    Surface(shape = RoundedCornerShape(26.dp), color = P.surface, border = BorderStroke(1.dp, P.border), shadowElevation = 3.dp,
+    val hasText = text.isNotBlank()
+    val border = motionColor(if (hasText) P.accent.copy(alpha = 0.55f) else P.border)
+    Surface(shape = RoundedCornerShape(26.dp), color = P.surface, border = BorderStroke(1.dp, border), shadowElevation = 3.dp,
         modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp)) {
         Column(Modifier.padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 10.dp)) {
             BasicTextField(value = text, onValueChange = { text = it }, maxLines = 5,
                 textStyle = TextStyle(fontFamily = Sans, fontSize = 16.sp, color = P.text, lineHeight = 22.sp), cursorBrush = SolidColor(P.accent),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }
+                    .onGloballyPositioned { inputY = it.positionInRoot().y },
                 decorationBox = { inner ->
                     Box {
                         if (text.isEmpty()) Text("粘贴视频、网盘、磁力或 Telegram 链接…", fontSize = 16.sp, color = P.text4, maxLines = 1,
@@ -598,18 +745,21 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                val summary = listOfNotNull(if (vm.wantSubs) "字幕" else null, if (vm.wantCover) "封面" else null,
-                    if (vm.wantDanmaku) "弹幕版" else null).joinToString(" · ").ifEmpty { "仅视频" }
                 Row(Modifier.clip(CircleShape).background(P.chip).clickable { sheet = true }
                     .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(summary, fontSize = 14.sp, color = P.text2, maxLines = 1)
+                    Text("下载选项", fontSize = 14.sp, color = P.text2, maxLines = 1)
                     Spacer(Modifier.width(4.dp))
                     LIcon(LineIcons.ChevronDown, P.text3, 16.dp)
                 }
                 Spacer(Modifier.weight(1f))
-                if (text.isBlank()) RoundIcon(LineIcons.Clipboard, { pasteAndParse() }, style = "primary", size = 40.dp, iconSize = 20.dp)
-                else RoundIcon(LineIcons.ArrowUp, { vm.submit(text); text = ""; focusManager.clearFocus() }, style = "accent",
-                    size = 40.dp, iconSize = 21.dp)
+                RoundIcon(if (hasText) LineIcons.ArrowUp else LineIcons.Clipboard, {
+                    if (text.isBlank()) pasteAndParse() else {
+                        onSend(text, inputY)
+                        vm.submit(text)
+                        text = ""
+                        focusManager.clearFocus()
+                    }
+                }, style = if (hasText) "accent" else "primary", size = 40.dp, iconSize = 20.dp)
             }
         }
     }
@@ -684,7 +834,7 @@ private fun DownloadOptionRows(vm: MainViewModel) {
                 else "关" + (if (tips) "：只下载原视频，不带弹幕" else ""), divider = vm.wantDanmaku) {
         Switch(vm.wantDanmaku, { vm.toggleDanmaku(it) })
     }
-    if (vm.wantDanmaku) {
+    ExpandSection(vm.wantDanmaku) {
         SettingsRow(null, "弹幕显示范围", "弹幕挡画面就调小：滚动和顶部的弹幕只出现在画面上方这么大的范围里，底部弹幕还在最下面、行数一样变少；放不下的不显示",
             subtitleIsTip = true) {
             Choice(MainViewModel.DANMAKU_AREAS.toList(), vm.danmakuArea) { vm.chooseDanmakuArea(it) }
@@ -694,7 +844,7 @@ private fun DownloadOptionRows(vm: MainViewModel) {
             FpsChoice(vm.danmakuFps) { vm.chooseDanmakuFps(it) }
         }
         // 能播放 120 帧和能编码 4K 120 帧是两回事：手机的 H.264 编码器在 4K 下一般只到 60 帧
-        if (vm.danmakuFps == 120) {
+        ExpandSection(vm.danmakuFps == 120) {
             SettingsRow(null, "4K 等高分辨率视频", if (vm.danmakuPreferFps) "手机编不了原分辨率的 120 帧时：保持 120 帧，弹幕版的分辨率降一档"
                     else "手机编不了原分辨率的 120 帧时：保持分辨率，弹幕降为 60 帧", subtitleIsTip = true) {
                 Choice(listOf(false to "保持分辨率", true to "保持 120 帧"), vm.danmakuPreferFps) { vm.chooseDanmakuPreferFps(it) }
@@ -800,7 +950,7 @@ fun <T> Choice(options: List<Pair<T, String>>, value: T, onChange: (T) -> Unit) 
     Row(Modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(10.dp)).background(P.subtle).padding(3.dp)) {
         for ((v, label) in options) {
             val on = value == v
-            Box(Modifier.fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(if (on) P.surface else Color.Transparent)
+            Box(Modifier.fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(motionColor(if (on) P.surface else Color.Transparent))
                 .clickable { if (!on) onChange(v) }.padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                 Text(label, fontSize = 13.sp, color = if (on) P.text else P.text3, textAlign = TextAlign.Center,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
@@ -853,6 +1003,23 @@ fun ErrorNote(text: String, body: String = "", onHelp: (() -> Unit)? = null) = R
     }
 }
 
+@Composable
+private fun skeleton(phase: State<Float>?): Modifier {
+    if (phase == null) return Modifier
+    val width = LocalWindowInfo.current.containerSize.width
+    var left by remember { mutableFloatStateOf(0f) }
+    val base = P.track
+    val colors = remember(base) {
+        listOf(base, lerp(base, Color.White, if (base.luminance() > 0.5f) 0.9f else 0.14f), base)
+    }
+    return Modifier.clearAndSetSemantics {}.onGloballyPositioned { left = it.positionInRoot().x }
+        .drawWithContent {
+            val band = (width * 0.45f).coerceAtLeast(1f)
+            val x = (width + band) * phase.value - band - left
+            drawRect(Brush.horizontalGradient(colors, x, x + band))
+        }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoCard(item: VideoItem, vm: MainViewModel) {
@@ -864,16 +1031,28 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
         if (it.resultCode == android.app.Activity.RESULT_OK)
             vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
     }
-    CardBox(padding = 12.dp) {
+    val parsing = item.state == "parsing"
+    val phase = if (parsing) rememberInfiniteTransition(label = "parsing").animateFloat(
+        initialValue = 0f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(1450, easing = LinearEasing)),
+        label = "shimmer") else null
+    CardBox(Modifier.animateContentSize(tween(200)), padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 124.dp, height = 70.dp).clip(RoundedCornerShape(10.dp)).background(P.subtle)
                 .border(1.dp, P.border, RoundedCornerShape(10.dp))
                 .clickable(enabled = item.state == "ok" && item.thumbnail.isNotEmpty()) { vm.coverItem = item },
                 contentAlignment = Alignment.Center) {
                 when {
+                    parsing -> {
+                        Box(Modifier.matchParentSize().then(skeleton(phase)))
+                        Row(Modifier.align(Alignment.TopStart).padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spark(18.dp, busy = true)
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (item.waiting) "排队中" else "正在解析", fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, color = P.text2)
+                        }
+                    }
                     item.thumbnail.isNotEmpty() -> AsyncImage(item.thumbnail, null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
-                    item.state == "parsing" -> Spark(30.dp, busy = true)
                     item.state == "error" -> Text("解析失败", color = P.text3, fontSize = 12.sp)
                     item.state == "list" -> LIcon(LineIcons.List, P.text3, 28.dp)
                     else -> Text(item.platform, color = P.text3, fontSize = 12.sp)
@@ -881,16 +1060,22 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
+                if (parsing) {
+                    val line = with(LocalDensity.current) { 20.sp.toDp() }
+                    repeat(2) { index ->
+                        Box(Modifier.fillMaxWidth(if (index == 0) 1f else 0.72f).height(line)
+                            .padding(vertical = line * 0.2f).clip(CircleShape).then(skeleton(phase)))
+                    }
+                } else Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
                     fontWeight = if (item.state == "ok" || item.state == "list") FontWeight.SemiBold else FontWeight.Normal,
                     color = if (item.state == "ok" || item.state == "list") P.text else P.text3)
                 Spacer(Modifier.height(5.dp))
                 when (item.state) {
-                    "parsing" -> Text(when {
-                        item.waiting -> "排队中（抖音不能解析得太快）"
-                        PageFetcher.watching == item.url -> "正在后台打开网页找视频，最多半分钟…"
-                        else -> item.note.ifEmpty { "正在解析…" }
-                    }, color = P.text3, fontSize = 13.sp)
+                    "parsing" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.clip(CircleShape).then(skeleton(phase))) { PlatformTag("") }
+                        Text(item.title, modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp, color = P.text3,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     "error" -> Unit
                     "list" -> Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -947,8 +1132,19 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 }
             }
             if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
+        }
+        if (parsing || item.state == "ok") {
             Spacer(Modifier.height(10.dp))
-            QualitySelector(item)
+            QualitySelector(item, phase)
+        }
+        if (parsing) {
+            val note = when {
+                item.waiting -> "抖音不能解析得太快"
+                PageFetcher.watching == item.url -> "正在后台打开网页找视频，最多半分钟…"
+                else -> item.note
+            }
+            if (note.isNotBlank()) Text(note, color = P.text3, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        } else if (item.state == "ok") {
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）
             val hint by produceState("", item.selected, vm.wantDanmaku, vm.danmakuFps, vm.danmakuHevc, vm.danmakuPreferFps) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.danmakuHint(item) }
@@ -961,15 +1157,21 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     .then(if (vm.bili?.loggedIn == true) Modifier else Modifier.clickable {
                         login.launch(Intent(ctx, BiliLoginActivity::class.java))
                     }))
+        }
+        if (parsing || item.state == "ok") {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty())
+                if (parsing) repeat(2) {
+                    Box(Modifier.size(38.dp).padding(9.dp).clip(CircleShape).then(skeleton(phase)))
+                }
+                if (!parsing && item.thumbnail.isNotEmpty() && item.gallery.isEmpty())
                     RoundIcon(LineIcons.Image, { vm.coverItem = item }, size = 38.dp, iconSize = 19.dp)
-                if (item.options.getOrNull(item.selected)?.kind.let { it == "video" || it == "audio" })
+                if (!parsing && item.options.getOrNull(item.selected)?.kind.let { it == "video" || it == "audio" })
                     RoundIcon(LineIcons.Scissors, { vm.clipItem = item }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton("下载", icon = LineIcons.Download) { vm.download(item) }
+                PrimaryButton("下载", modifier = Modifier.clip(CircleShape).then(skeleton(phase)),
+                    icon = LineIcons.Download, enabled = !parsing) { vm.download(item) }
             }
         } else if (item.state == "list") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1007,14 +1209,15 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
 }
 
 @Composable
-private fun QualitySelector(item: VideoItem) {
+private fun QualitySelector(item: VideoItem, phase: State<Float>?) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
-            .clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).then(skeleton(phase))
+            .border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
+            .clickable(enabled = phase == null) { open = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(item.options.getOrNull(item.selected)?.let { item.pickedLabel(it, it.short) } ?: "", fontSize = 14.sp, color = P.text, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            LIcon(LineIcons.ChevronDown, P.text3, 18.dp)
+            ExpandArrow(open, 18.dp, down = true)
         }
         // 选项多时（很多音轨）限制高度，其余滚动
         DropdownMenu(open, { open = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp),
@@ -1131,12 +1334,17 @@ private fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
                 Text("清除已结束", color = P.text2)
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), overscrollEffect = rememberPageBounce(), contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (vm.tasks.isEmpty() && vm.pan.batches.isEmpty()) item {
                 EmptyState("还没有下载任务", "在首页粘贴视频、网盘、磁力或 Telegram 链接，点「下载」；下载在后台进行，通知栏显示进度")
             }
-            items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { PanBatchCard(it, vm) }
-            items(vm.tasks.reversed(), key = { "t${it.id}" }) { TaskCard(it, vm) }
+            items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { batch ->
+                Box(Modifier.animateItem()) { PanBatchCard(batch, vm) }
+            }
+            items(vm.tasks.reversed(), key = { "t${it.id}" }) { task ->
+                Box(Modifier.animateItem()) { TaskCard(task, vm) }
+            }
         }
     }
 }
@@ -1282,7 +1490,7 @@ private fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Uni
                 item { FilterChipRow(LineIcons.FolderPlus, "新建分区", false) { vm.sectionEditor = SectionEdit(null, null, group) } }
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), overscrollEffect = rememberPageBounce(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
                 Text(when {
                     section?.kind == "video" -> "这个分区有 ${section.count} 个下载好的视频" + if (section.builtin) "（${section.name} 的视频下载后自动放进来）" else ""
@@ -1297,13 +1505,13 @@ private fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Uni
                         if (vm.historySearch.isNotEmpty()) "换个关键词试试" else if (section != null) "长按任意视频，选「移至分区」就能放进来"
                         else "视频下载完成后会记录在这里，方便再次打开")
                 }
-                items(vm.history, key = { "h${it.id}" }) { h -> HistoryRow(h, vm, goHome) }
+                items(vm.history, key = { "h${it.id}" }) { h -> Box(Modifier.animateItem()) { HistoryRow(h, vm, goHome) } }
             } else {
                 if (vm.parses.isEmpty()) item {
                     EmptyState(if (vm.historySearch.isNotEmpty()) "没有找到记录" else "还没有解析记录",
                         if (vm.historySearch.isNotEmpty()) "换个关键词试试" else "解析过的视频和网盘分享会记录在这里，点一下就能重新解析")
                 }
-                items(vm.parses, key = { "q${it.id}" }) { r -> ParseRow(r, vm, goHome) }
+                items(vm.parses, key = { "q${it.id}" }) { r -> Box(Modifier.animateItem()) { ParseRow(r, vm, goHome) } }
             }
         }
     }
@@ -1357,8 +1565,8 @@ private fun ParseMenu(r: ParseRecord, vm: MainViewModel, expanded: Boolean, onDi
 
 @Composable
 private fun FilterChipRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, selected: Boolean, onClick: () -> Unit) {
-    Row(Modifier.clip(CircleShape).background(if (selected) P.tintAccent else Color.Transparent)
-        .border(1.dp, if (selected) P.accent.copy(alpha = 0.4f) else P.borderStrong, CircleShape)
+    Row(Modifier.clip(CircleShape).background(motionColor(if (selected) P.tintAccent else Color.Transparent))
+        .border(1.dp, motionColor(if (selected) P.accent.copy(alpha = 0.4f) else P.borderStrong), CircleShape)
         .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         LIcon(icon, if (selected) P.accent else P.text2, 16.dp)
         Spacer(Modifier.width(6.dp))
@@ -1413,7 +1621,7 @@ private fun SearchScreen(vm: MainViewModel, back: () -> Unit, onSection: (Long) 
             Spacer(Modifier.width(4.dp))
             SearchField(vm.searchQuery, { vm.search(it) }, "搜索解析记录、下载好的视频和分区", Modifier.weight(1f), focus)
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), overscrollEffect = rememberPageBounce(), contentPadding = PaddingValues(bottom = 20.dp)) {
             if (secs.isNotEmpty()) {
                 item { SearchHeader("分区") }
                 items(secs, key = { "ss${it.id}" }) { s ->
@@ -1676,7 +1884,6 @@ private fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: ()
     val tips = LocalShowTips.current
     // 当前打开的分类；null = 设置首页（只列分类）
     var section by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = section != null) { section = null }
     val sections = listOf(
         Triple("personal", "个人与外观", LineIcons.User) to "头像、称呼、浅色 / 深色、字号与字体",
         Triple("download", "下载", LineIcons.Download) to "清晰度偏好、HDR、字幕、封面、弹幕版",
@@ -1687,13 +1894,14 @@ private fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: ()
         Triple("help", "新手帮助", LineIcons.Help) to "每个功能怎么用、常见问题、QQ 交流群",
         Triple("about", "关于", LineIcons.Info) to "版本、检查更新、QQ 群、GitHub",
     )
-    val title = sections.firstOrNull { it.first.first == section }?.first?.second ?: "设置"
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        TopBar(title, onBack = { if (section != null) section = null else back() })
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    PageTransition(section ?: "index", "index", { section = null }) { current ->
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            val title = sections.firstOrNull { it.first.first == current }?.first?.second ?: "设置"
+            TopBar(title, onBack = { if (current != "index") section = null else back() })
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), rememberPageBounce()).padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)) {
             val b = vm.bili
-            if (section == null) {
+            if (current == "index") {
             // 账号卡片
             Box {
                 Surface(shape = RoundedCornerShape(18.dp), color = P.surface, border = BorderStroke(1.dp, P.border),
@@ -1737,7 +1945,7 @@ private fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: ()
                 "不是 Anthropic 的官方作品，本项目与 Anthropic 没有任何官方关系。",
                 fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 6.dp))
             }
-            if (section == "personal") {
+            if (current == "personal") {
             SettingsGroup("个人") {
                 Box {
                     SettingsRow(LineIcons.User, "头像", if (vm.avatar != null) "已设置" + (if (tips) "：点一下更换图片或调整位置" else "")
@@ -1778,23 +1986,23 @@ private fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: ()
             }
             SettingsGroup("字号与字体") { FontRows(vm) }
             }
-            if (section == "download") {
+            if (current == "download") {
                 SettingsGroup { DownloadOptionRows(vm) }
                 Spacer(Modifier.height(16.dp))
                 SettingsGroup("保存位置") { SaveLocationRows(vm) }
             }
-            if (section == "pan") {
+            if (current == "pan") {
                 LaunchedEffect(Unit) { vm.pan.refreshAccounts(check = true) }
                 SettingsGroup("网盘账号") { PanAccountRows(vm) }
                 Spacer(Modifier.height(16.dp))
                 SettingsGroup("Telegram 账号") { TgAccountRows(vm) }
                 SettingsGroup("网盘下载") { PanSettingRows(vm) }
             }
-            if (section == "cloud") SettingsGroup { CloudRows(vm) }
-            if (section == "background") SettingsGroup { BackgroundRows(vm) }
-            if (section == "core") SettingsGroup { CoreRows(vm) }
-            if (section == "help") HelpContent(vm)
-            if (section == "about") SettingsGroup {
+            if (current == "cloud") SettingsGroup { CloudRows(vm) }
+            if (current == "background") SettingsGroup { BackgroundRows(vm) }
+            if (current == "core") SettingsGroup { CoreRows(vm) }
+            if (current == "help") HelpContent(vm)
+            if (current == "about") SettingsGroup {
                 val rel = vm.appRelease
                 SettingsRow(LineIcons.Info, "版本", "链接解析下载器 ${vm.appVersion}" +
                         (if (vm.appCheckStatus.isNotEmpty()) " · ${vm.appCheckStatus}" else "") +
@@ -1821,6 +2029,7 @@ private fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: ()
                 }
             }
             Spacer(Modifier.height(20.dp))
+            }
         }
     }
     if (editName) {
@@ -2171,7 +2380,7 @@ private fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                 Spacer(Modifier.weight(1f))
                 Text("已选 $count", fontSize = 12.sp, color = P.text3)
             }
-            LazyColumn(Modifier.weight(1f).padding(vertical = 6.dp), state = listState) {
+            LazyColumn(Modifier.weight(1f).padding(vertical = 6.dp), state = listState, overscrollEffect = rememberPageBounce()) {
                 visible.forEachIndexed { k, e ->
                 // B站 合集里有分P的那一集：先放一行集标题，点一下整集勾选 / 取消
                 if (e.group.isNotEmpty() && (k == 0 || visible[k - 1].no != e.no || visible[k - 1].group.isEmpty())) {

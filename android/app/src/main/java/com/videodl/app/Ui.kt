@@ -3,6 +3,11 @@ package com.videodl.app
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -10,9 +15,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +39,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -50,6 +59,34 @@ import kotlin.math.sin
 import kotlin.math.tan
 
 val P: Palette @Composable get() = LocalPalette.current
+
+@Composable
+fun motionColor(color: Color): Color = animateColorAsState(color, tween(160)).value
+
+@Composable
+fun ExpandSection(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(visible, enter = expandVertically(tween(210), expandFrom = Alignment.Top) + fadeIn(tween(160)),
+        exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(100))) {
+        Column(content = content)
+    }
+}
+
+@Composable
+fun ExpandArrow(open: Boolean, size: Dp, down: Boolean = false) {
+    val angle = animateFloatAsState(if (!open) 0f else if (down) 180f else 90f, tween(180))
+    LIcon(if (down) LineIcons.ChevronDown else LineIcons.ChevronRight, P.text3, size,
+        Modifier.graphicsLayer { rotationZ = angle.value })
+}
+
+@Composable
+private fun Modifier.pressFeedback(enabled: Boolean, onClick: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed) 0.96f else 1f, tween(if (pressed) 75 else 140))
+    return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+        .clip(CircleShape).clickable(interactionSource = source, indication = LocalIndication.current,
+            enabled = enabled, onClick = onClick)
+}
 
 // ================================================================ 星芒标志
 
@@ -159,7 +196,7 @@ internal val ButtonText = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true,
                   color: Color? = null, onClick: () -> Unit) {
     val bg = color ?: if (enabled) P.primary else P.primaryOff
-    Row(modifier.clip(CircleShape).background(bg).clickable(enabled = enabled, onClick = onClick)
+    Row(modifier.pressFeedback(enabled, onClick).background(motionColor(bg))
         .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (icon != null) { LIcon(icon, P.onPrimary, 17.dp); Spacer(Modifier.width(6.dp)) }
@@ -172,7 +209,7 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector
 @Composable
 fun OutlineButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, color: Color = P.text,
                   onClick: () -> Unit) {
-    Row(modifier.clip(CircleShape).border(1.dp, P.borderStrong, CircleShape).clickable(onClick = onClick)
+    Row(modifier.pressFeedback(true, onClick).border(1.dp, P.borderStrong, CircleShape)
         .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) { LIcon(icon, color, 16.dp); Spacer(Modifier.width(5.dp)) }
         Text(text, color = color, autoSize = ButtonText, maxLines = 1)
@@ -194,9 +231,9 @@ fun RoundIcon(icon: ImageVector, onClick: () -> Unit, style: String = "ghost", s
         "accent" -> P.onAccent
         else -> if (enabled) P.text2 else P.text4
     }
-    Box(modifier.size(size).clip(CircleShape).background(bg)
-        .then(if (style == "outline") Modifier.border(1.dp, P.borderStrong, CircleShape) else Modifier)
-        .clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(modifier.size(size).pressFeedback(enabled, onClick).background(motionColor(bg))
+        .then(if (style == "outline") Modifier.border(1.dp, P.borderStrong, CircleShape) else Modifier),
+        contentAlignment = Alignment.Center) {
         LIcon(icon, fg, iconSize)
     }
 }
@@ -211,10 +248,12 @@ fun ProgressLine(progress: Float, color: Color, modifier: Modifier = Modifier, i
         while (true) withFrameNanos { t = ((it - start) / 1e9f % 1.6f) / 1.6f }
     }
     val track = P.track
-    Canvas(modifier.fillMaxWidth().height(height)) {
+    val fraction = animateFloatAsState(progress.coerceIn(0f, 1f), tween(180))
+    val fill = animateColorAsState(color, tween(160))
+    Canvas(modifier.fillMaxWidth().height(height).clip(CircleShape)) {
         val r = CornerRadius(this.size.height / 2)
         drawRoundRect(track, cornerRadius = r)
-        if (progress > 0f) drawRoundRect(color, size = Size(maxOf(this.size.height, this.size.width * progress.coerceIn(0f, 1f)),
+        if (fraction.value > 0f) drawRoundRect(fill.value, size = Size(maxOf(this.size.height, this.size.width * fraction.value),
             this.size.height), cornerRadius = r)
         if (indeterminate) {
             val seg = this.size.width * 0.28f

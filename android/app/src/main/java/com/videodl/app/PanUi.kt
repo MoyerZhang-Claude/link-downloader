@@ -316,7 +316,7 @@ private fun PanTreeRow(s: PanShare, n: PanNode, vm: MainViewModel) {
         }.padding(start = (2 + n.depth * 14).dp, end = 10.dp), verticalAlignment = Alignment.Top) {
         // 缩进、箭头、勾选框都比以前窄一点，把地方让给名字（深一层的文件以前只剩六七个字的位置）
         Box(Modifier.width(22.dp).height(ROW_H), contentAlignment = Alignment.Center) {
-            if (n.isDir) LIcon(if (n.expanded) LineIcons.ChevronDown else LineIcons.ChevronRight, P.text3, 16.dp)
+            if (n.isDir) ExpandArrow(n.expanded, 16.dp)
         }
         TriStateCheckbox(n.state, { pan.toggle(n) }, colors = checkColors(), modifier = Modifier.width(34.dp).height(ROW_H))
         Box(Modifier.height(ROW_H), contentAlignment = Alignment.Center) { LIcon(fileIcon(n.name, n.isDir), P.text3, 18.dp) }
@@ -474,9 +474,9 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
         if (st.total > 1) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showFiles = !showFiles }
             .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (showFiles) "收起" else "查看每个文件", fontSize = 13.sp, color = P.text2)
-            LIcon(if (showFiles) LineIcons.ChevronUp else LineIcons.ChevronDown, P.text3, 15.dp)
+            ExpandArrow(showFiles, 15.dp, down = true)
         }
-        if (showFiles) {
+        ExpandSection(showFiles) {
             val order = mapOf("failed" to 0, "running" to 1, "queued" to 2, "paused" to 3, "completed" to 4)
             val ts = b.tasks().sortedWith(compareBy({ order[it.status] ?: 5 }, { it.name }))
             ts.take(100).forEach { t -> key(t.id) { PanFileRow(t, vm, ctx) } }

@@ -107,7 +107,7 @@ private fun TgChip(text: String, on: Boolean, onClick: () -> Unit) {
     Text(text, fontSize = 13.sp, color = if (on) P.accent else P.text2, maxLines = 1,
         modifier = Modifier.clip(CircleShape)
             .border(1.dp, if (on) P.accent.copy(alpha = 0.35f) else P.borderStrong, CircleShape)
-            .background(if (on) P.accent.copy(alpha = 0.10f) else Color.Transparent)
+            .background(motionColor(if (on) P.accent.copy(alpha = 0.10f) else Color.Transparent))
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
@@ -469,7 +469,7 @@ fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
                             Spacer(Modifier.height(10.dp))
                             Text("正在读取…", color = P.text3, fontSize = 14.sp)
                         }
-                        else -> LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+                        else -> LazyColumn(overscrollEffect = rememberPageBounce(), contentPadding = PaddingValues(vertical = 8.dp)) {
                             val shown = if (q.isEmpty()) list else list.filter {
                                 q in (it.optString("title") + " " + it.optString("username")).lowercase()
                             }

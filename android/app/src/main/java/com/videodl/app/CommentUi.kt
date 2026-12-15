@@ -210,7 +210,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
     Dialog(onDismissRequest = { vm.closeComments() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().imePadding()) {
             TopBar("抓取 ${job.pf} 评论", { vm.closeComments() })
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState(), rememberPageBounce()).padding(horizontal = 16.dp)) {
                 Text(job.title.ifEmpty { job.url }, fontSize = 16.sp, color = P.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 4.dp))
                 Text(if (job.count > 0) "${job.pf} 显示 ${job.count} 条评论（包括楼中楼）" else "评论数开始抓取后才知道",

@@ -3,6 +3,17 @@ package com.videodl.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -24,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -112,9 +126,9 @@ fun HelpContent(vm: MainViewModel) {
                             Text(e.title, fontSize = 16.sp, color = P.text, lineHeight = 22.sp,
                                 fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
                             Spacer(Modifier.width(8.dp))
-                            LIcon(if (expanded) LineIcons.ChevronDown else LineIcons.ChevronRight, P.text3, 18.dp)
+                            ExpandArrow(expanded, 18.dp)
                         }
-                        if (expanded) {
+                        ExpandSection(expanded) {
                             Spacer(Modifier.height(8.dp))
                             HelpBody(e.text)
                         }
@@ -146,7 +160,7 @@ fun HelpEntryDialog(title: String, vm: MainViewModel, openAll: () -> Unit) {
 fun HelpScreen(vm: MainViewModel, back: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         TopBar("新手帮助", onBack = back)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), rememberPageBounce()).padding(horizontal = 16.dp, vertical = 6.dp)) {
             HelpContent(vm)
             Spacer(Modifier.height(24.dp))
         }
@@ -160,34 +174,71 @@ fun TourDialog(vm: MainViewModel) {
     if (pages.isEmpty()) return
     var i by rememberSaveable { mutableIntStateOf(0) }
     val last = i == pages.lastIndex
-    Dialog(onDismissRequest = { vm.finishTour() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(0.92f), shape = RoundedCornerShape(24.dp), color = P.surface) {
+    var closing by remember { mutableStateOf(false) }
+    val reveal = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(closing) {
+        if (closing) {
+            reveal.animateTo(0f, tween(160))
+            vm.finishTour()
+        } else reveal.animateTo(1f, tween(230))
+    }
+    Dialog(onDismissRequest = { closing = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        PredictiveBackHandler(enabled = !closing) { events ->
+            try {
+                events.collect { reveal.snapTo(1f - it.progress * 0.65f) }
+                closing = true
+            } catch (cancel: CancellationException) {
+                scope.launch { reveal.animateTo(1f, tween(160)) }
+                throw cancel
+            }
+        }
+        Surface(Modifier.fillMaxWidth(0.92f).graphicsLayer {
+            alpha = reveal.value
+            scaleX = 0.91f + 0.09f * reveal.value
+            scaleY = scaleX
+            translationY = 18.dp.toPx() * (1f - reveal.value)
+        }, shape = RoundedCornerShape(24.dp), color = P.surface) {
             Column(Modifier.padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Spark(22.dp)
                     Spacer(Modifier.width(8.dp))
                     Text("新手引导", fontSize = 13.sp, color = P.text3, modifier = Modifier.weight(1f))
-                    // 第几页：小圆点
                     pages.indices.forEach { k ->
-                        Box(Modifier.padding(start = 5.dp).size(if (k == i) 8.dp else 6.dp).clip(CircleShape)
-                            .background(if (k == i) P.accent else P.borderStrong))
+                        val width by animateDpAsState(if (k == i) 18.dp else 6.dp, tween(210))
+                        Box(Modifier.padding(start = 5.dp).size(width, 6.dp).clip(CircleShape)
+                            .background(motionColor(if (k == i) P.accent else P.borderStrong)))
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Text(pages[i].title, fontFamily = Serif, fontSize = 23.sp, lineHeight = 31.sp, color = P.text)
-                Spacer(Modifier.height(12.dp))
-                // weight：横屏、字体很大时地方不够，缩的是这一段（能滑动），按钮始终看得见。每一页都从头看起
-                Column(Modifier.weight(1f, fill = false).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.6f).dp)
-                    .verticalScroll(key(i) { rememberScrollState() })) {
-                    HelpBody(pages[i].text, 15)
+                AnimatedContent(i, modifier = Modifier.weight(1f, fill = false).fillMaxWidth(), transitionSpec = {
+                    val direction = if (targetState > initialState) 1 else -1
+                    val enter = fadeIn(tween(180, 50)) + slideInHorizontally(tween(250)) { direction * it / 4 }
+                    val exit = fadeOut(tween(125)) + slideOutHorizontally(tween(180)) { -direction * it / 4 }
+                    (enter togetherWith exit).using(SizeTransform { _, _ -> tween(250) })
+                }, label = "tourPage") { index ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(pages[index].title, fontFamily = Serif, fontSize = 23.sp, lineHeight = 31.sp, color = P.text)
+                        Spacer(Modifier.height(12.dp))
+                        Column(Modifier.weight(1f, fill = false).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.6f).dp)
+                            .verticalScroll(rememberScrollState(), rememberPageBounce())) {
+                            HelpBody(pages[index].text, 15)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!last) TextButton(onClick = { vm.finishTour() }) { Text("跳过", color = P.text3) }
+                    androidx.compose.animation.AnimatedVisibility(!last) {
+                        TextButton(onClick = { closing = true }) { Text("跳过", color = P.text3) }
+                    }
                     Spacer(Modifier.weight(1f))
-                    if (i > 0) TextButton(onClick = { i-- }) { Text("上一步", color = P.text2) }
+                    androidx.compose.animation.AnimatedVisibility(i > 0) {
+                        TextButton(onClick = { if (i > 0) i-- }) { Text("上一步", color = P.text2) }
+                    }
                     Spacer(Modifier.width(4.dp))
-                    PrimaryButton(if (last) "开始使用" else "下一步") { if (last) vm.finishTour() else i++ }
+                    PrimaryButton(if (last) "开始使用" else "下一步") {
+                        if (i == pages.lastIndex) closing = true else i++
+                    }
                 }
             }
         }

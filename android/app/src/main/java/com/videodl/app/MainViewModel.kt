@@ -11,11 +11,13 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -149,6 +151,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val items = mutableStateListOf<VideoItem>()
     val tasks get() = DownloadRepo.tasks
+    var downloadBadge by mutableStateOf("")
+        private set
+
+    private fun observeDownloads() = viewModelScope.launch {
+        var pending = emptySet<String>()
+        var interrupted = false
+        snapshotFlow {
+            buildMap {
+                for (task in tasks) put("video:${task.id}", if (task.active) "active" else task.status)
+                for (task in PanEngine.tasks.values) put("pan:${task.id}", when {
+                    task.active || (task.status == "failed" && task.retryAt > 0) -> "active"
+                    task.status == "completed" -> "done"
+                    else -> task.status
+                })
+            }
+        }.collectLatest { states ->
+            val next = states.filterValues { it == "active" || it == "failed" || it == "paused" }
+            // 取消或移除未完成的任务时，本轮不显示全部成功。
+            if (pending.any { it !in next && states[it] != "done" }) interrupted = true
+            val completed = pending.isNotEmpty() && next.isEmpty() && !interrupted
+            pending = next.keys
+            if (pending.isEmpty()) interrupted = false
+            val active = next.values.count { it == "active" }
+            downloadBadge = when {
+                active > 0 -> active.toString()
+                "failed" in next.values -> "failed"
+                "paused" in next.values -> "paused"
+                completed -> "done"
+                else -> ""
+            }
+            if (completed) {
+                delay(3000)
+                downloadBadge = ""
+            }
+        }
+    }
     val history = mutableStateListOf<HistoryRecord>()
     var message by mutableStateOf("")
     var ready by mutableStateOf(false)
@@ -282,6 +320,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        observeDownloads()
         wantSubs = prefs.getBoolean("want_subs", true)
         wantCover = prefs.getBoolean("want_cover", false)
         wantDanmaku = prefs.getBoolean("want_danmaku", false)
