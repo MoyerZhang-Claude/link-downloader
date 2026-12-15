@@ -76,10 +76,11 @@ def magnet_links(text):
 
 
 def engine_path():
-    """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。"""
+    """打包版在 _internal 里；源码运行时在 pan/bin（Windows 用 编译网盘引擎.bat，Linux 用 go build 生成）。"""
+    exe = 'pan-engine.exe' if os.name == 'nt' else 'pan-engine'
     if getattr(sys, 'frozen', False):
-        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), 'pan-engine.exe')
-    return os.path.join(ROOT, 'pan', 'bin', 'pan-engine.exe')
+        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), exe)
+    return os.path.join(ROOT, 'pan', 'bin', exe)
 
 
 def migrate_pandl_accounts():

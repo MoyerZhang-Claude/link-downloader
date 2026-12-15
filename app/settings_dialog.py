@@ -13,10 +13,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
+from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hidpi, hotkey, pan, theme, ui
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
-    SUBFOLDER_MODES, has_legacy_data, import_legacy,
+    SUBFOLDER_MODES, has_legacy_data, import_legacy, open_path,
 )
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
 
@@ -290,7 +290,9 @@ class SettingsPanel(ui.Overlay):
         seg = Segmented([('system', 'monitor', '跟随系统'), ('light', 'sun', '浅色'), ('dark', 'moon', '深色')],
                         self.s.theme)
         seg.changed.connect(self.win.apply_theme)
-        self._row(lay, '主题', '跟随 Windows 的浅色 / 深色设置，或固定一种', seg)
+        self._row(lay, '主题', '跟随系统的浅色 / 深色设置，或固定一种', seg)
+        self._row(lay, '界面缩放', '按屏幕分辨率和系统缩放自动调整整个窗口和控件大小；觉得偏大或偏小时可手动固定（重启后生效）',
+                  self._ui_scale_combo())
         self._row(lay, '深色时用纯黑（OLED）', '背景变成纯黑，OLED 屏上黑色部分不发光、更省电。已针对纯黑做了护眼处理：'
                   '文字不用纯白、滚动的内容放在深灰卡片上减少拖影、用细边框分层。看久了累眼可以关掉，用官方的深灰色',
                   self._toggle('dark_oled', on_change=self.win.apply_oled))
@@ -329,6 +331,27 @@ class SettingsPanel(ui.Overlay):
                                      self.hotkey_edit)
         self._row(lay, '剪贴板提示', '复制了新链接、切回本窗口时，在输入框上方提示是否解析',
                   self._toggle('auto_parse_clipboard'))
+
+    def _ui_scale_combo(self):
+        cb = Combo()
+        auto_pct = hidpi.auto_scale_percent()
+        for val, name in hidpi.UI_SCALES:
+            label = f'自动（当前 {auto_pct}%）' if val == 0 and auto_pct != 100 else name
+            cb.addItem(label, val)
+        cur = self.s.ui_scale
+        i = cb.findData(cur)
+        if i < 0 and cur:
+            cb.addItem(f'{cur}%', cur)
+            i = cb.count() - 1
+        cb.setCurrentIndex(max(0, i))
+        cb.setFixedWidth(200)
+
+        def changed():
+            self.s.ui_scale = cb.currentData()
+            self.win.setting_changed('ui_scale')
+            self.win.notice.show_notice('界面缩放重启后生效', '立即重启', self.win._restart)
+        cb.currentIndexChanged.connect(changed)
+        return cb
 
     # ------------------------------------------------------------ 字体
     _SCALES = [(80, '80%（更小）'), (90, '90%'), (100, '100%（默认）'), (110, '110%'), (120, '120%'), (130, '130%'),
@@ -871,7 +894,7 @@ class SettingsPanel(ui.Overlay):
     def _open_cookie_dir(self):
         from . import core
         os.makedirs(core.COOKIE_DIR, exist_ok=True)
-        os.startfile(core.COOKIE_DIR)
+        open_path(core.COOKIE_DIR)
 
     def _sync_cookie_widgets(self):
         mode = self.cookie_mode.currentData()
@@ -1170,7 +1193,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
-        box.addWidget(_btn('打开', lambda: os.startfile(DATA)))
+        box.addWidget(_btn('打开', lambda: open_path(DATA)))
         box.addWidget(_btn('导入旧版数据…', self._import_legacy))
         self._row(lay, '数据文件夹', '设置、历史记录、登录信息、头像和日志都在这里，卸载或升级软件不会丢：', box, status=DATA)
         lay.addSpacing(18)
@@ -1178,7 +1201,7 @@ class SettingsPanel(ui.Overlay):
         h.setSpacing(8)
         from .gui import GITHUB_URL
         h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
-        h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        h.addWidget(_btn('打开程序文件夹', lambda: open_path(ROOT)))
         h.addStretch(1)
         lay.addLayout(h)
 

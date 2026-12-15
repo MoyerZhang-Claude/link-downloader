@@ -16,7 +16,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QGridLayout, QLabel, QSizePolicy, QWidget
 
 from . import details, icons, ui
-from .config import DATA, ffmpeg_dir
+from .config import DATA, ffmpeg_path, open_path
 from .theme import c
 from .widgets import compose_thumb
 
@@ -26,7 +26,7 @@ _IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp')
 
 def probe(path):
     """从文件里读分辨率、编码、时长……（details.rows 的 media）。图文文件夹、读不出来的返回空的。"""
-    ff = os.path.join(ffmpeg_dir() or '', 'ffprobe.exe')
+    ff = ffmpeg_path('ffprobe')
     if not os.path.isfile(path or '') or not os.path.isfile(ff) or os.path.splitext(path)[1].lower() in _IMAGES[:4]:
         return {}
     try:
@@ -124,7 +124,7 @@ class LibraryCovers(QObject):
 
     @staticmethod
     def _from_video(path, meta):
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = ffmpeg_path('ffmpeg')
         if not os.path.isfile(ff):
             return None
         at = min(10.0, (meta.get('dur') or 0) * 0.1)
@@ -212,7 +212,7 @@ class VideoCard(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self._on_cover(e.position()):
             if self.exists and os.path.exists(self.rec['filepath']):
-                os.startfile(self.rec['filepath'])
+                open_path(self.rec['filepath'])
             else:
                 self.win.notify('文件已不在原来的位置（被移动或删除了），可以右键「重新解析」再下一次', 'error')
 

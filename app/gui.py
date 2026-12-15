@@ -26,11 +26,11 @@ from PySide6.QtWidgets import (
 
 from . import (
     collection, comments, explain, help_guide,
-    APP_NAME, APP_VERSION, avatar, bilibili, browser, core, core_update, greetings, icons, pan, proc_job, runtime_update,
+    APP_NAME, APP_VERSION, avatar, bilibili, browser, core, core_update, greetings, hidpi, icons, pan, proc_job, runtime_update,
     logsafe, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
-from .config import DATA, ROOT, Settings, ffmpeg_dir
+from .config import DATA, ROOT, Settings, ffmpeg_dir, open_path, reveal_path
 from .episode_dialog import EpisodeDialog
 from .folder_dialog import FolderDialog, TextDialog
 from .cloud_ui import CloudMixin, task_cloud_text
@@ -103,10 +103,7 @@ greeting = greetings.greeting       # 首页问候语：按时间、星期、节
 
 
 def reveal_in_explorer(path):
-    if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-    elif path and os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
+    reveal_path(path)
 
 
 def app_icon_path():
@@ -615,7 +612,7 @@ class HistoryRow(QWidget):
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(2)
         for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
+                ('play_circle', '打开', lambda: open_path(h['filepath']), exists),
                 ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
                 ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
                 ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
@@ -643,7 +640,7 @@ class HistoryRow(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         if self.exists:
-            os.startfile(self.h['filepath'])
+            open_path(self.h['filepath'])
 
     def paintEvent(self, e):
         if self.underMouse():
@@ -913,7 +910,6 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.bridge.app_update.connect(self._on_app_update)
 
         self.setWindowTitle(APP_NAME)          # 只显示在任务栏；窗口顶部没有系统标题栏（见 titlebar.py）
-        self.setMinimumSize(980, 640)
         self._pan_init()
         self._tg_init()
         self._cloud_init()
@@ -928,12 +924,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self._res_label_timer.timeout.connect(self._do_update_res_label)
         self._build_ui()
         theme.signals.changed.connect(self._on_theme_changed)
-        if self.settings.window_geometry:
-            self.restoreGeometry(QByteArray.fromBase64(self.settings.window_geometry.encode()))
-        else:
-            avail = QGuiApplication.primaryScreen().availableGeometry()
-            self.resize(min(1280, int(avail.width() * 0.9)), min(860, int(avail.height() * 0.9)))
-            self.move(avail.center() - self.rect().center())
+        hidpi.fit_window(self, self.settings.window_geometry)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_status)
@@ -1397,7 +1388,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _open_recent(self, h):
         if h['filepath'] and os.path.exists(h['filepath']):
-            os.startfile(h['filepath'])
+            open_path(h['filepath'])
         else:
             self.notify('文件已被移动或删除，可以右键「重新解析」再下载一次', 'error')
 
@@ -1406,7 +1397,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         exists = bool(h['filepath']) and os.path.exists(h['filepath'])
-        a = m.addAction(ic('play_circle'), '打开', lambda: os.startfile(h['filepath']))
+        a = m.addAction(ic('play_circle'), '打开', lambda: open_path(h['filepath']))
         a.setEnabled(exists)
         a = m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']))
         a.setEnabled(exists)
@@ -3037,7 +3028,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                         f'{when} 下载的：{os.path.basename(recs[0]["filepath"])}',
                         (('取消', None, ''), ('重新下载', 'again', ''), ('打开已有文件', 'open', 'primary')), width=520)
         if choice == 'open':
-            os.startfile(recs[0]['filepath'])
+            open_path(recs[0]['filepath'])
         return True if choice == 'again' else None
 
     def _download_section(self, token):
@@ -3236,7 +3227,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
         path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
         if path and os.path.exists(path):
-            os.startfile(path)
+            open_path(path)
         else:
             self.notify('文件不存在（可能已被移动或删除）', 'error')
 
@@ -3931,7 +3922,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
-                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
+                m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: open_path(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
                     lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
@@ -3969,7 +3960,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _open_dir(self):
         d = self.settings.download_dir
         os.makedirs(d, exist_ok=True)
-        os.startfile(d)
+        open_path(d)
 
     def _open_settings(self, page=None):
         if self.settings_panel is None:
@@ -4345,6 +4336,8 @@ def _setup_logging():
 
 
 def setup_app(argv):
+    _fs = Settings.load()
+    hidpi.configure(_fs.ui_scale)
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
     zh = QTranslator(app)           # 输入框右键菜单（撤销、复制、粘贴…）这些 Qt 自带的文字，不装翻译就是英文
@@ -4353,7 +4346,6 @@ def setup_app(argv):
     # Fusion 外面再包一层：日志、列表、下拉框这些原生滚动条也画成 Claude 款（和自绘滚动区的一样）
     app._fluent_style = ui.FluentStyle('Fusion')
     app.setStyle(app._fluent_style)
-    _fs = Settings.load()
     theme.set_font_prefs(_fs.font_scale, _fs.side_font_scale, _fs.font_latin, _fs.font_cjk, _fs.font_serif)
     theme.load_fonts()
     f = QFont()
@@ -4361,8 +4353,7 @@ def setup_app(argv):
     f.setPixelSize(theme.fs(13))
     f.setHintingPreference(QFont.PreferNoHinting)
     app.setFont(f)
-    _s = Settings.load()
-    theme.apply(app, _s.theme, oled=_s.dark_oled)
+    theme.apply(app, _fs.theme, oled=_fs.dark_oled)
     app._chrome = ui.ChromeFilter(app)
     app.installEventFilter(app._chrome)
     try:     # 跟随系统深浅色

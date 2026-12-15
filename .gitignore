@@ -38,10 +38,12 @@ local.properties
 /ffmpeg/
 *.apk
 *.aab
+*.AppImage
 *.zip
 *.exe
 *.dll
 *.bak
+/pan/bin/
 .gradle/
 /android/build/
 /android/app/build/

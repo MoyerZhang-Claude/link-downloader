@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
+import urllib.parse
 from dataclasses import asdict, dataclass, field, fields
 
 
@@ -13,9 +15,14 @@ def app_root():
 
 
 def data_root():
-    """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
-    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
-    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
+    """用户数据目录：Windows 为 %APPDATA%\\VideoDownloader，Linux 为 ~/.local/share/VideoDownloader（遵循 XDG_DATA_HOME）。
+    设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新均存在此处。"""
+    if os.environ.get('APPDATA'):
+        return os.path.join(os.environ['APPDATA'], 'VideoDownloader')
+    if sys.platform.startswith('linux'):
+        base = os.environ.get('XDG_DATA_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'share')
+        return os.path.join(base, 'VideoDownloader')
+    return os.path.join(os.path.expanduser('~'), 'VideoDownloader')
 
 
 ROOT = app_root()
@@ -189,6 +196,7 @@ class Settings:
     yt_api_key: str = ''          # YouTube Data API v3 密钥（可选，抓 YouTube 评论用官方接口）
     font_scale: int = 100         # 设置 → 字体：整体字号（%）
     side_font_scale: int = 100    # 侧边栏字号（在整体字号的基础上，%）
+    ui_scale: int = 0             # 设置 → 常规：界面缩放（%，0 = 自动按屏幕/系统缩放适配）
     font_latin: str = ''          # 英文用的字体（空 = 自带的 VDSans）
     font_cjk: str = ''            # 中文用的字体（空 = 微软雅黑）
     font_serif: str = ''          # 标题用的衬线字体（空 = 自带的 VDSerif）
@@ -230,6 +238,8 @@ class Settings:
             s.core_channel = 'stable'
         if s.theme not in ('system', 'light', 'dark'):
             s.theme = 'system'
+        if not isinstance(s.ui_scale, int) or (s.ui_scale != 0 and not 75 <= s.ui_scale <= 250):
+            s.ui_scale = 0
         s.max_concurrent = min(max(int(s.max_concurrent or 3), 1), 10)
         if data.get('fragment_threads') == 4 and not s.extra.get('frag8'):
             s.fragment_threads = 8      # 2.7.1 及以前默认 4：没改过的跟着新的默认走（服务器远、延迟高时快一倍多）
@@ -245,8 +255,81 @@ class Settings:
         os.replace(tmp, CONFIG_PATH)
 
 
+def _exe(name):
+    return f'{name}.exe' if os.name == 'nt' else name
+
+
 def ffmpeg_dir():
+    exe = _exe('ffmpeg')
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, exe)):
             return d
+    if os.name != 'nt':
+        found = shutil.which('ffmpeg')
+        if found:
+            return os.path.dirname(os.path.realpath(found))
     return None
+
+
+def ffmpeg_path(name='ffmpeg'):
+    """返回 ffmpeg / ffprobe 的可执行文件路径；找不到时返回空字符串。"""
+    exe = _exe(name)
+    d = ffmpeg_dir()
+    if d:
+        p = os.path.join(d, exe)
+        if os.path.isfile(p):
+            return p
+    if os.name != 'nt':
+        return shutil.which(name) or ''
+    return ''
+
+
+def open_path(target):
+    """用系统默认程序打开本地文件、文件夹或链接（Windows / Linux / macOS）。"""
+    if not target:
+        return
+    if os.name == 'nt':
+        os.startfile(target)
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(['xdg-open', target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal_path(path):
+    """在文件管理器中定位文件（文件夹则直接打开）。"""
+    if not path:
+        return
+    if os.name == 'nt':
+        if os.path.isfile(path):
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+            return
+        if os.path.isdir(path):
+            os.startfile(path)
+            return
+    elif os.path.isfile(path):
+        if sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        if shutil.which('gdbus'):
+            uri = 'file://' + urllib.parse.quote(os.path.abspath(path))
+            try:
+                r = subprocess.run(
+                    ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.FileManager1',
+                     '--object-path', '/org/freedesktop/FileManager1',
+                     '--method', 'org.freedesktop.FileManager1.ShowItems', f'[{uri!r}]', ''],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+                if r.returncode == 0:
+                    return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        open_path(os.path.dirname(path))
+        return
+    elif os.path.isdir(path):
+        open_path(path)
+        return
+    parent = os.path.dirname(path)
+    while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
+        parent = os.path.dirname(parent)
+    if parent and os.path.isdir(parent):
+        open_path(parent)

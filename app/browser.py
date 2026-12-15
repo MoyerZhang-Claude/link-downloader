@@ -14,6 +14,8 @@
 """
 import json
 import os
+import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -26,6 +28,11 @@ _OWNER = 'vd_browser.txt'           # 配置目录里记着它是哪个浏览器
 _KNOWN = (('Edge', 'msedge.exe', r'Microsoft\Edge\Application\msedge.exe'),
           ('Chrome', 'chrome.exe', r'Google\Chrome\Application\chrome.exe'),
           ('Brave', 'brave.exe', r'BraveSoftware\Brave-Browser\Application\brave.exe'))
+_POSIX_KNOWN = (
+    ('Edge', ('microsoft-edge', 'microsoft-edge-stable', 'microsoft-edge-beta', 'microsoft-edge-dev')),
+    ('Chrome', ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')),
+    ('Brave', ('brave-browser', 'brave-browser-stable', 'brave')),
+)
 NAMES = tuple(k[0] for k in _KNOWN)
 NOT_FOUND = '没有找到 Edge、Chrome 或 Brave 浏览器'
 
@@ -62,6 +69,13 @@ def prefer(name):
 
 def installed():
     """电脑上装了哪些：[(名字, 路径)]，优先的在前面。"""
+    if os.name != 'nt':
+        out = []
+        for name, cmds in _POSIX_KNOWN:
+            path = next((p for cmd in cmds if (p := shutil.which(cmd))), None)
+            if path:
+                out.append((name, path))
+        return out
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     out = []
@@ -84,7 +98,7 @@ def find_browser(name=''):
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return bool(find_browser()[0])
 
 
 def owner():
@@ -234,8 +248,12 @@ class Browser:
             args += ['--headless=new', '--disable-gpu', '--mute-audio']
         args += [*extra, url]
         # 这个进程在软件的 Job 里：软件退出（包括崩溃）时它跟着结束，不会留下开着调试端口的浏览器
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        kw = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+        if os.name == 'nt':
+            kw['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        else:
+            kw['start_new_session'] = True
+        self.proc = subprocess.Popen(args, **kw)
         try:
             self.cdp = Cdp(self._wait_ws())
         except Exception:
@@ -299,8 +317,17 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            else:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        self.proc.kill()
+                    except OSError:
+                        pass
         try:
             os.remove(self._port_file)
         except OSError:
@@ -318,6 +345,20 @@ _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 def profile_processes():
     """用我们的配置目录（profile_dir，几个浏览器的开头都一样）运行着的浏览器进程：[(进程号, 是不是主进程)]。
     后台打开网页用的（webpage.py，browser-page-…）不算：它没有窗口，自己会关。"""
+    if os.name != 'nt':
+        rows = []
+        if os.path.isdir('/proc'):
+            for entry in os.listdir('/proc'):
+                if not entry.isdigit():
+                    continue
+                try:
+                    with open(f'/proc/{entry}/cmdline', 'rb') as f:
+                        cmd = f.read().decode('utf-8', 'ignore').replace('\x00', ' ')
+                except OSError:
+                    continue
+                if PROFILE_DIR in cmd and f'{PROFILE_DIR}-page-' not in cmd:
+                    rows.append((int(entry), '--type=' not in cmd))
+        return rows
     needle = PROFILE_DIR.replace("'", "''")
     names = ' OR '.join(f"Name='{k[1]}'" for k in _KNOWN)
     ps = (f"Get-CimInstance Win32_Process -Filter \"{names}\" | "
@@ -360,13 +401,25 @@ def close_plain(timeout=10):
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            else:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
     if procs:
         time.sleep(1)
 

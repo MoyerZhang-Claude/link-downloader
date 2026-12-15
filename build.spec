@@ -28,20 +28,25 @@ excludes = ['tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml'
             'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL', 'PySide6.QtPdf',
             'PySide6.QtDBus', 'PySide6.QtConcurrent', 'PySide6.QtPrintSupport']
 
-# 网盘解析下载引擎（Go 编写，源码在 pan/；打包.bat 会先编译它）放进 _internal，由 app/pan.py 启动
-binaries = [('pan/bin/pan-engine.exe', '.')]
-# 识别二维码的 zxing-cpp（app/qr_import.py 里用到才导入）：它的 VC 运行库放在包外的 zxing_cpp.libs，要单独带上
-from PyInstaller.utils.hooks import collect_delvewheel_libs_directory  # noqa: E402
+# 网盘解析下载引擎（Go 编写，源码在 pan/；Windows 由 打包.bat 编译，Linux 由 tools/build_appimage.sh 编译）放进 _internal，由 app/pan.py 启动
+import sys  # noqa: E402
+_is_win = sys.platform == 'win32'
+_pan_bin = 'pan/bin/pan-engine.exe' if _is_win else 'pan/bin/pan-engine'
+binaries = [(_pan_bin, '.')] if os.path.isfile(_pan_bin) else []
+# 识别二维码的 zxing-cpp（app/qr_import.py 里用到才导入）：Windows 上它的 VC 运行库在 zxing_cpp.libs，要单独带上
 hiddenimports.append('zxingcpp')
-datas, binaries = collect_delvewheel_libs_directory('zxingcpp', libdir_name='zxing_cpp.libs', datas=datas, binaries=binaries)
+if _is_win:
+    from PyInstaller.utils.hooks import collect_delvewheel_libs_directory  # noqa: E402
+    datas, binaries = collect_delvewheel_libs_directory('zxingcpp', libdir_name='zxing_cpp.libs', datas=datas, binaries=binaries)
 
 a = Analysis(['main.py'], pathex=['.'], hiddenimports=hiddenimports, datas=datas, binaries=binaries, excludes=excludes)
-# api-ms-win-*.dll、ucrtbase.dll 是 Windows 10 起系统自带的运行库，自己带的那份系统根本不用。它们和系统文件同名，安装时
-# 偏偏写不进去（两例反馈都是「MoveFile 失败，错误代码 5」，多半是杀毒软件拦的），所以不带了
-a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(('api-ms-win-', 'ucrtbase'))]
+if _is_win:
+    # api-ms-win-*.dll、ucrtbase.dll 是 Windows 10 起系统自带的运行库，自己带的那份系统根本不用。它们和系统文件同名，安装时
+    # 偏偏写不进去（两例反馈都是「MoveFile 失败，错误代码 5」，多半是杀毒软件拦的），所以不带了
+    a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(('api-ms-win-', 'ucrtbase'))]
 pyz = PYZ(a.pure)
 # exe 用英文名：exe 文件名是中文时，部分电脑一启动约 5 秒就闪退（DirectWrite 抛异常，见 GitHub #5、#21），
 # 改成英文名就好；文件夹名是中文没关系，所以文件夹、快捷方式、窗口标题照旧叫「链接解析下载器」
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='LinkDownloader', icon='app/icon.ico',
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='LinkDownloader', icon='app/icon.ico' if _is_win else None,
           console=False, upx=False)
-coll = COLLECT(exe, a.binaries, a.datas, name='链接解析下载器', upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name='链接解析下载器' if _is_win else 'LinkDownloader', upx=False)
