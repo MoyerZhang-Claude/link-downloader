@@ -1,0 +1,1 @@
+{"name":"link-downloader","version":"0.1.0","description":"解析分享链接，下载单条视频或音频","skills":"./skills/","license":"GPL-3.0","interface":{"displayName":"链接下载器","shortDescription":"从分享文本、BV 号或网址解析和下载媒体"}}
