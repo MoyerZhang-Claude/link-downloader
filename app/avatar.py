@@ -14,12 +14,12 @@ import shutil
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPainterPath, QPen, QTransform
-from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .config import DATA
 from .theme import c
 from . import ui
-from .ui import Avatar, IconButton
+from .ui import Avatar, IconButton, RoundedDialog
 
 log = logging.getLogger(__name__)
 
@@ -388,19 +388,15 @@ class ZoomSlider(QWidget):
 
 # ---------------------------------------------------------------- 编辑窗口
 
-class AvatarEditor(QDialog):
+class AvatarEditor(RoundedDialog):
     """编辑头像：左边框选，右边实时预览。exec() 返回真表示已保存。"""
 
     def __init__(self, parent, img, state=None, source_is_new=True):
-        super().__init__(parent)
-        self.setWindowTitle('编辑头像')
+        super().__init__(parent, title='编辑头像', header_margins=(24, 16, 14, 0))
         self.new_source = img if source_is_new else None
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 6, 24, 20)
         v.setSpacing(6)
-        title = QLabel('编辑头像')
-        title.setObjectName('sectionTitle')
-        v.addWidget(title)
         hint = QLabel('拖动图片，选出圆圈里要显示的部分；滚轮或下面的滑块缩放')
         hint.setObjectName('rowDesc')
         v.addWidget(hint)

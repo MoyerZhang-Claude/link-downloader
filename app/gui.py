@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QPlainTextEdit, QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
@@ -572,41 +572,52 @@ class TaskHint(QWidget):
 
 
 class HistoryRow(QWidget):
-    """历史记录里的一行：平台、标题、清晰度 · 大小 · 时间；悬停时出现操作按钮。"""
+    """历史记录里的一行：封面、标题、平台 · 清晰度 · 大小 · 时间；悬停时出现操作按钮。"""
 
-    def __init__(self, win, h):
+    def __init__(self, win, h, covers=None, meta=None):
         super().__init__()
         self.win, self.h = win, h
         self.setAttribute(Qt.WA_Hover)
-        self.setFixedHeight(62)
         # 文件还在不在：历史页是后台线程查好放在 h['exists'] 里的（下载目录在机械盘 / 移动硬盘 / 网络位置时查起来慢）
         exists = h['exists'] if 'exists' in h else (bool(h['filepath']) and os.path.exists(h['filepath']))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
-        tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
-        tl = QHBoxLayout(tag_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(h['platform']))
-        tl.addStretch(1)
-        lay.addWidget(tag_box, 0, Qt.AlignVCenter)
+        tag = PlatformTag(h['platform'])
+        if covers is not None:
+            from . import library_ui
+            self.setFixedHeight(max(64, ui.px_metrics(14).height() + max(tag.height(), ui.px_metrics(12).height()) + 22))
+            lay.addWidget(library_ui.RowCover(covers, h, meta, exists), 0, Qt.AlignVCenter)
+        else:
+            self.setFixedHeight(max(62, ui.px_metrics(14).height() + ui.px_metrics(12).height() + 22))
+            tag_box = clear_widget()
+            tag_box.setFixedWidth(max(ui.scaled(92), tag.width()))
+            tl = QHBoxLayout(tag_box)
+            tl.setContentsMargins(0, 0, 0, 0)
+            tl.addWidget(tag)
+            tl.addStretch(1)
+            lay.addWidget(tag_box, 0, Qt.AlignVCenter)
         col = QVBoxLayout()
-        col.setSpacing(2)
-        title = ElidedLabel(h['title'] or h['url'], 'rowLabel')
+        col.setSpacing(4 if covers is not None else 2)
+        title = ElidedLabel(h['title'] or h['url'], 'rowLabel' if exists else 'rowLabelDim')
         title.set_full_text(h['title'] or h['url'], f'{h["title"]}\n{h["filepath"]}' +
                             ('' if exists else '\n（文件已被移动或删除）'))
-        if not exists:
-            title.setStyleSheet(f'color: {c("text3").name()};')
         in_cloud = win.cloud_uploaded(h['filepath'])
         bits = [(h['quality'] or '').replace('] [', ' · '), core.fmt_size(h['size']) if h['size'] else '',
                 fmt_ago(h['ts'])] + ([] if exists else ['文件已不在原位置' if not in_cloud else '本地已删除'])
         if in_cloud:
             bits.append('已传到云盘')
         col.addWidget(title)
-        meta = ElidedLabel('  ·  '.join(b for b in bits if b), 'meta')
-        col.addWidget(meta)
-        win.cloud_watch_record(h['id'], meta, lambda t, base=[b for b in bits if b and b != '已传到云盘']: meta.set_full_text(
+        meta_lab = ElidedLabel('  ·  '.join(b for b in bits if b), 'meta')
+        if covers is not None:
+            sub = QHBoxLayout()
+            sub.setSpacing(8)
+            sub.addWidget(tag)
+            sub.addWidget(meta_lab, 1)
+            col.addLayout(sub)
+        else:
+            col.addWidget(meta_lab)
+        win.cloud_watch_record(h['id'], meta_lab, lambda t, base=[b for b in bits if b and b != '已传到云盘']: meta_lab.set_full_text(
             '  ·  '.join(base + ([f'云盘 {t}' if t[0].isdigit() else f'云盘{"上传失败" if t == "失败" else "等待上传"}']
                                  if t else ['已传到云盘'] if win.cloud_uploaded(h['filepath']) else []))))
         lay.addLayout(col, 1)
@@ -662,16 +673,17 @@ class ParseRow(QWidget):
         self.win, self.rec = win, rec
         self.setAttribute(Qt.WA_Hover)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(62)
+        self.setFixedHeight(max(62, ui.px_metrics(14).height() + ui.px_metrics(12).height() + 22))
         pan_rec = rec['kind'] == PAN
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
+        tag = PlatformTag(rec['platform'])
         tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
+        tag_box.setFixedWidth(max(ui.scaled(92), tag.width()))
         tl = QHBoxLayout(tag_box)
         tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(rec['platform']))
+        tl.addWidget(tag)
         tl.addStretch(1)
         lay.addWidget(tag_box, 0, Qt.AlignVCenter)
         col = QVBoxLayout()
@@ -764,7 +776,8 @@ class AccountButton(ui._HoverButton):
         self.update()
 
     def resizeEvent(self, e):
-        self.avatar.move((self.width() - 32) // 2 if self.collapsed else 8, 10)
+        self.avatar.move((self.width() - self.avatar.width()) // 2 if self.collapsed else 8,
+                         (self.height() - self.avatar.height()) // 2)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -788,7 +801,7 @@ class AccountButton(ui._HoverButton):
         p.setPen(c('text3'))
         p.drawText(QRectF(x, top + h1 + 2, w, h2), int(Qt.AlignLeft | Qt.AlignVCenter),
                    QFontMetrics(f2).elidedText(self.sub, Qt.ElideRight, w))
-        icons.paint(p, 'chevron_down', QRectF(self.width() - 26, 18, 16, 16), c('text3'))
+        icons.paint(p, 'chevron_down', QRectF(self.width() - 26, (self.height() - 16) / 2, 16, 16), c('text3'))
 
 
 # ---------------------------------------------------------------- 主窗口
@@ -1005,6 +1018,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.stack.addWidget(w)
         self.setCentralWidget(central)
         self.side_grip = _SideGrip(self, central)      # 侧边栏和主页的分界线：拖动改侧边栏宽度
+        self.drop_overlay = ui.DropOverlay(central)    # 拖入种子文件 / 二维码图片时的提示层
         self.toast = ui.Toast(central)
         self.notice = ui.NoticeBar(central)
         self.frameless = Frameless(self)          # 去掉系统标题栏，右上角自己画窗口按钮
@@ -1080,9 +1094,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         sl.setContentsMargins(0, 14, 0, 4)
         sl.setSpacing(1)
         extra = self.settings.extra
-        self.sec_headers, self.sec_boxes = {}, {}
+        self.sec_headers, self.sec_boxes, self.sec_collapsibles = {}, {}, {}
         for kind, title, key in ((VIDEO, '视频分区', 'sections_open'), (PAN, '网盘分区', 'pan_sections_open')):
-            head = ui.SideHeader(title, extra.get(key, True), '新建' + title)
+            is_open = bool(extra.get(key, True))
+            head = ui.SideHeader(title, is_open, '新建' + title)
             head.toggled_open.connect(lambda on, k=key: self._toggle_side(k, on))
             head.plus.clicked.connect(lambda _=False, k=kind: self._new_section(kind=k))
             head.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1092,18 +1107,24 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             box = QVBoxLayout(sec)
             box.setContentsMargins(0, 0, 0, 0)
             box.setSpacing(1)
-            sl.addWidget(sec)
+            col = ui.CollapsibleBox(sec, open_=is_open)
+            sl.addWidget(col)
             sl.addSpacing(10)
-            self.sec_headers[kind], self.sec_boxes[kind] = head, box
-        self.recent_header = ui.SideHeader('最近下载', extra.get('recents_open', True))
+            self.sec_headers[kind], self.sec_boxes[kind], self.sec_collapsibles[kind] = head, box, col
+        rec_open = bool(extra.get('recents_open', True))
+        self.recent_header = ui.SideHeader('最近下载', rec_open)
         self.recent_header.toggled_open.connect(lambda on: self._toggle_side('recents_open', on))
         sl.addWidget(self.recent_header)
         rc = clear_widget()
         self.recent_box = QVBoxLayout(rc)
         self.recent_box.setContentsMargins(0, 0, 0, 0)
         self.recent_box.setSpacing(1)
-        sl.addWidget(rc)
+        self.recent_collapsible = ui.CollapsibleBox(rc, open_=rec_open)
+        sl.addWidget(self.recent_collapsible)
         self.expanded_sections = set()
+        self._opening_trees = set()
+        self._closing_trees = set()
+        self._pending_group_open = set()
         self.side_scroll = scroll_area(side, bar='fluent')
         v.addWidget(self.side_scroll, 1)
         foot = QVBoxLayout()
@@ -1244,10 +1265,23 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                 w.setParent(None)
                 w.deleteLater()
 
+    def _group_collapsible(self, key):
+        if key == 'sections_open':
+            return self.sec_collapsibles[VIDEO]
+        if key == 'pan_sections_open':
+            return self.sec_collapsibles[PAN]
+        return self.recent_collapsible
+
     def _toggle_side(self, key, on):
         self.settings.extra[key] = on
         self._save_settings()
-        self._refresh_sidebar()
+        col = self._group_collapsible(key)
+        if not on:
+            self._pending_group_open.discard(key)
+            col.set_open(False, animate=True, on_collapsed=lambda: self._refresh_sidebar())
+        else:
+            self._pending_group_open.add(key)
+            self._refresh_sidebar()
 
     def _record_row(self, h, height=32):
         n = NavItem(h['title'] or h['url'], height=height, font_px=13)
@@ -1299,25 +1333,51 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         vbar = self.side_scroll.verticalScrollBar()
         pos = vbar.value()
         for kind, box in self.sec_boxes.items():
+            key = 'sections_open' if kind == VIDEO else 'pan_sections_open'
+            col = self.sec_collapsibles[kind]
+            # 正在播放收缩动画时不立刻清空子项，等收完后再清
+            if not opened.get(kind) and col._anim.state() == col._anim.State.Running:
+                continue
             desired = []
+            existing_items = getattr(box, '_vd_items', {})
             for sec in secs:
                 if sec['kind'] != kind or not opened.get(kind) or sec.get('hidden'):
                     continue
-                desired.append((('sec', sec['id']), (sec['name'], sec['icon'], sec['count'], sec['builtin']),
+                sid = sec['id']
+                desired.append((('sec', sid), (sec['name'], sec['icon'], sec['count'], sec['builtin']),
                                 lambda sec=sec: self._section_item(sec), None))
-                if sec['id'] in trees:
-                    kids = self._tree_items(sec, trees[sec['id']])
-                    desired.append((('tree', sec['id']), tuple((k, sig) for k, sig, _make, _upd in kids),
-                                    lambda kids=kids: self._tree_box(kids),
-                                    lambda w, kids=kids: sync_layout(w.layout(), kids)))
+                if sid in trees:
+                    kids = self._tree_items(sec, trees[sid])
+                    anim = sid in self._opening_trees
+                    self._opening_trees.discard(sid)
+                    desired.append((('tree', sid), tuple((k, sig) for k, sig, _make, _upd in kids),
+                                    lambda kids=kids, anim=anim: self._tree_box(kids, animate=anim),
+                                    lambda w, kids=kids: (sync_layout(w.items_layout, kids), w.sync_height())))
+                elif sid in self._closing_trees and ('tree', sid) in existing_items:
+                    cur_w, cur_sig = existing_items[('tree', sid)]
+                    desired.append((('tree', sid), cur_sig, lambda w=cur_w: w, None))
             sync_layout(box, desired)
-        desired = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h), None) for h in recents]
-        if recents_open and not recents:
-            if ui.tips_on():
-                desired.append((('empty',), 0, self._recent_empty, None))
-        elif more:
-            desired.append((('more',), 0, self._recent_more, None))
-        sync_layout(self.recent_box, desired)
+            if opened.get(kind):
+                anim = key in self._pending_group_open
+                self._pending_group_open.discard(key)
+                col.set_open(True, animate=anim)
+            else:
+                col.set_open(False, animate=False)
+        rc_col = self.recent_collapsible
+        if recents_open or rc_col._anim.state() != rc_col._anim.State.Running:
+            desired = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h), None) for h in recents]
+            if recents_open and not recents:
+                if ui.tips_on():
+                    desired.append((('empty',), 0, self._recent_empty, None))
+            elif more:
+                desired.append((('more',), 0, self._recent_more, None))
+            sync_layout(self.recent_box, desired)
+            if recents_open:
+                anim = 'recents_open' in self._pending_group_open
+                self._pending_group_open.discard('recents_open')
+                rc_col.set_open(True, animate=anim)
+            else:
+                rc_col.set_open(False, animate=False)
         if vbar.value() != pos:
             QTimer.singleShot(0, lambda: vbar.setValue(min(pos, vbar.maximum())))
 
@@ -1348,12 +1408,13 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             kids.append((('more',), (s['count'],), lambda s=s: self._section_more(s), None))
         return kids
 
-    def _tree_box(self, kids):
-        tree = ui.TreeBox()
-        tv = QVBoxLayout(tree)
-        tv.setContentsMargins(30, 0, 0, 4)
-        tv.setSpacing(0)
-        sync_layout(tv, kids)
+    def _tree_box(self, kids, animate=False):
+        tree = ui.TreeBox(open_=not animate)
+        sync_layout(tree.items_layout, kids)
+        if animate:
+            tree.set_open(True, animate=True)
+        else:
+            tree.sync_height()
         return tree
 
     def _section_more(self, s):
@@ -1391,9 +1452,39 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         n.customContextMenuRequested.connect(lambda pos, r=rec, w=n: self._parse_menu(r, w.mapToGlobal(pos)))
         return n
 
+    def _find_tree_widget(self, sid):
+        for box in self.sec_boxes.values():
+            cur = getattr(box, '_vd_items', {}).get(('tree', sid))
+            if cur is not None and shiboken6.isValid(cur[0]):
+                return cur[0]
+        return None
+
+    def _finish_tree_collapse(self, sid):
+        self._closing_trees.discard(sid)
+        if sid not in self.expanded_sections:
+            self._refresh_sidebar()
+
     def _toggle_section(self, sid):
-        self.expanded_sections ^= {sid}
-        self._refresh_sidebar()
+        if sid in self.expanded_sections:
+            self.expanded_sections.discard(sid)
+            self._opening_trees.discard(sid)
+            tree = self._find_tree_widget(sid)
+            if tree is not None:
+                self._closing_trees.add(sid)
+                tree.set_open(False, animate=True, on_collapsed=lambda s=sid: self._finish_tree_collapse(s))
+            else:
+                self._refresh_sidebar()
+        else:
+            self.expanded_sections.add(sid)
+            if sid in self._closing_trees:
+                self._closing_trees.discard(sid)
+                tree = self._find_tree_widget(sid)
+                if tree is not None:
+                    tree.set_open(True, animate=True)
+                    self._refresh_sidebar()
+                    return
+            self._opening_trees.add(sid)
+            self._refresh_sidebar()
 
     def _open_recent(self, h):
         if h['filepath'] and os.path.exists(h['filepath']):
@@ -1642,9 +1733,13 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m.aboutToHide.connect(lambda: setattr(self, '_account_menu_closed', time.monotonic()))
         info = self.bili_account
         logged = info and not info.get('expired')
-        head = m.addAction(f'B站 · {info.get("name") or "已登录"}' if logged else '未登录 B站')
+        nick = (self.settings.nickname or '').strip()
+        head_name = (info.get('name') or nick or APP_NAME) if logged else (nick or APP_NAME)
+        head_sub = (f'B站 · {info.get("vip_label") or ("大会员" if info.get("vip") else "非大会员")}' if logged
+                    else 'B站登录已失效' if (info and info.get('expired'))
+                    else 'B站 · 离线' if (info and info.get('offline')) else '未登录 B站')
+        head = m.addAction(f'{head_name}\n{head_sub}')
         head.setEnabled(False)
-        m.addSeparator()
         m.addAction(icons.icon('user', c('text2')), '更换头像…' if avatar.exists() else '设置头像…',
                     self._change_avatar)
         a = m.addAction(icons.icon('settings', c('text2')), '设置', self._open_settings)
@@ -1666,8 +1761,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         m.addAction(icons.icon('info', c('text2')), '关于', lambda: self._open_settings('about'))
         m.addSeparator()
         m.addAction(icons.icon('log_out', c('text2')), '退出程序', self._quit)
-        hint = m.sizeHint()
-        m.exec(self.account.mapToGlobal(QPoint(0, -hint.height() - 6)))
+        m.exec_above(self.account, 6)
 
     def _bili_favorites(self):
         """头像菜单「我的 B站 收藏夹」：列出自己的收藏夹（含私密）、收藏的合集、稍后再看，勾选后批量解析下载"""
@@ -2036,10 +2130,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         v.setSpacing(0)
         self.hist_count = label('', 'meta')
         self.hist_clear_btn = button('清空历史', self._clear_history, 'danger', icon='trash', icon_role='err')
-        self.hist_view = ui.Segmented([('list', 'list', '列表'), ('grid', 'grid', '大封面')],
+        self.hist_view = ui.Segmented([('list', 'list', '列表'), ('grid', 'grid', '海报')],
                                       'grid' if self.settings.library_view == 'grid' else 'list')
         self.hist_view.changed.connect(self._set_library_view)
-        self.hist_view.hide()               # 只有「已下载的视频」能切换（解析记录没有封面）
         head = self._page_header('历史记录', [self.hist_view, self.hist_clear_btn], self.hist_count)
         hv = head.layout()
         self.hist_search = QLineEdit()
@@ -2055,15 +2148,18 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self._hist_timer.timeout.connect(lambda: self._refresh_history(reset=True))
         hv.addSpacing(8)
         hv.addWidget(self.hist_search)
-        # 按分区筛选
+        # 按分区筛选（只允许横向滚动，高度预留底部横向滚动条空间，不会出现竖向滚动）
+        chip_h = max(32, ui.px_metrics(13).height() + 10)
         chips = clear_widget()
+        chips.setFixedHeight(chip_h + 8)
         self.hist_filters = QHBoxLayout(chips)
         self.hist_filters.setContentsMargins(0, 4, 0, 4)
         self.hist_filters.setSpacing(6)
-        fsa = scroll_area(chips, bar='overlay')      # 只横着滚：右边不用留竖滚动条的位置
+        fsa = scroll_area(chips, bar=None)
         fsa.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         fsa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        fsa.setFixedHeight(48)
+        hbar_h = max(ui.SCROLL_LANE, fsa.horizontalScrollBar().sizeHint().height())
+        fsa.setFixedHeight(chip_h + 8 + hbar_h + 2)
         hv.addSpacing(4)
         hv.addWidget(fsa)
         v.addWidget(centered(head, COLUMN, (32, 0, 32, 0)))
@@ -2120,6 +2216,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and not self.isMinimized():
             QTimer.singleShot(0, self._on_shown_again)
+        elif e.type() == QEvent.ActivationChange and not self.isActiveWindow():
+            if getattr(self, 'drop_overlay', None) is not None:
+                self.drop_overlay.dismiss()
 
     def _on_shown_again(self):
         """从托盘 / 最小化回来：补上看不见时跳过的刷新，状态栏的定时器恢复正常频率。"""
@@ -2162,6 +2261,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         for tv in list(self.task_views.values()) + list(self.task_lines.values()):
             if shiboken6.isValid(tv):
                 tv.refresh(force=True)
+        for pv in list(self.pan_views.values()) + list(self.pan_lines.values()):
+            if shiboken6.isValid(pv):
+                pv.refresh(force=True)
         if self.page == 'history':
             self._refresh_history()
         for w in QApplication.allWidgets():
@@ -2302,10 +2404,17 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         return paths or ([md.imageData()] if md.hasImage() and md.imageData() is not None else [])
 
     def dragEnterEvent(self, e):
-        if self._dropped_torrents(e) or self._dropped_images(e):
+        torrents = self._dropped_torrents(e)
+        if torrents:
             e.acceptProposedAction()
-        else:
-            super().dragEnterEvent(e)
+            self.drop_overlay.show_kind('torrent', len(torrents))
+            return
+        imgs = self._dropped_images(e)
+        if imgs:
+            e.acceptProposedAction()
+            self.drop_overlay.show_kind('image', len(imgs))
+            return
+        super().dragEnterEvent(e)
 
     def dragMoveEvent(self, e):
         if self._dropped_torrents(e) or self._dropped_images(e):
@@ -2313,7 +2422,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         else:
             super().dragMoveEvent(e)
 
+    def dragLeaveEvent(self, e):
+        self.drop_overlay.dismiss()
+        super().dragLeaveEvent(e)
+
     def dropEvent(self, e):
+        self.drop_overlay.dismiss()
         paths = self._dropped_torrents(e)
         if not paths:
             imgs = self._dropped_images(e)
@@ -2545,7 +2659,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         h = QHBoxLayout(body)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(16)
-        cover = CoverView(176, 99, radius=10)
+        cover = CoverView(176, 99, radius=10, clickable=True)
         cover.clicked.connect(lambda: self._preview_cover(token))
         row.cover, row.combo, row.badge, row.dl_btn, row.spark, row.dm_tag = cover, None, None, None, None, None
         row.status_label = None
@@ -3384,26 +3498,41 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         search = self.hist_search.text().strip()
         section, mode, kind_sel, limit = self.hist_section, self.hist_mode, self.hist_kind, self._hist_limit
         h = self.history
-        grid = mode == 'downloads' and self.settings.library_view == 'grid'
+        grid = self.settings.library_view == 'grid'
 
         def work():
             secs = {s['id']: s for s in h.sections()}
             sec_id = section if section in secs else None
             sec = secs.get(sec_id)
+            metas = {}
             if mode == 'downloads':
                 recs = h.recent(search, limit=limit + 1, section=sec_id, kind=VIDEO)
                 total = h.count(sec_id, VIDEO)
                 for r in recs[:limit]:
                     r['exists'] = bool(r['filepath']) and os.path.exists(r['filepath'])
-                metas = h.details([r['id'] for r in recs[:limit]]) if grid else {}
+                metas = h.details([r['id'] for r in recs[:limit]])
             else:
                 kind = None if sec else kind_sel
                 recs = h.parses(search, limit=limit + 1, kind=kind, section=sec_id)
                 total = h.parse_count(kind, sec_id)
+                if grid and recs:
+                    dl_map = h.parse_download_info([r.get('pkey') for r in recs[:limit]])
+                    for r in recs[:limit]:
+                        dl = dl_map.get(r.get('pkey'))
+                        if dl:
+                            r['filepath'] = dl['filepath']
+                            r['exists'] = bool(dl['filepath']) and os.path.exists(dl['filepath'])
+                            if not r.get('size') and dl['size']:
+                                r['size'] = dl['size']
+                            if dl['quality']:
+                                r['quality'] = dl['quality']
+                            if not r.get('count') and dl['count']:
+                                r['count'] = dl['count']
+                            metas[r['id']] = dl['meta']
             counts = {None: h.parse_count(), VIDEO: h.parse_count(kind=VIDEO), PAN: h.parse_count(kind=PAN),
                       'downloads': h.count(kind=VIDEO)}
             return {'secs': secs, 'recs': recs, 'total': total, 'counts': counts, 'search': search, 'limit': limit,
-                    'metas': metas if grid else None}
+                    'grid': grid, 'metas': metas}
 
         def done(m):
             if gen == self._hist_gen:          # 又换了筛选 / 搜索词：这次的结果已经过时
@@ -3437,18 +3566,20 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         recs = recs[:limit]
         self.hist_count.setText(head + (f'；找到 {len(recs)}{"+" if more else ""} 条' if search else ''))
         self.hist_clear_btn.setText('清空下载记录' if downloads else '清空历史')
-        self.hist_view.setVisible(downloads)
+        self.hist_view.show()
         i = 0
-        if m['metas'] is not None and recs:
-            lay.insertWidget(0, self._video_grid(recs, m['metas']))
+        if m['grid'] and recs:
+            lay.insertWidget(0, self._video_grid(recs, m['metas'] or {}, is_parse=not downloads))
             i, recs_left = 1, []
         else:
             recs_left = recs
+        covers = self._library_covers() if downloads and recs_left else None
+        metas = m['metas'] or {}
         for h in recs_left:
             if i:
                 lay.insertWidget(i, HLine(margin=12))
                 i += 1
-            lay.insertWidget(i, HistoryRow(self, h) if downloads else ParseRow(self, h))
+            lay.insertWidget(i, HistoryRow(self, h, covers=covers, meta=metas.get(h['id'])) if downloads else ParseRow(self, h))
             i += 1
         if more:
             b = button('显示更多', self._more_history, 'ghost')
@@ -3469,18 +3600,29 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.setting_changed('library_view')
             self._refresh_history()
 
-    def _video_grid(self, recs, metas):
-        """「已下载的视频」的大封面样式"""
-        from . import library_ui
+    def _library_covers(self):
         if self.library_covers is None:
+            from . import library_ui
             self.library_covers = library_ui.LibraryCovers(self.thumbs, self)
+        return self.library_covers
+
+    def _video_grid(self, recs, metas, is_parse=False):
+        """历史记录的海报视图（已下载视频与解析记录共用）。"""
+        from . import library_ui
+        covers = self._library_covers()
         cards = []
         for h in recs:
-            bits = [h['platform'], (h['quality'] or '').replace('] [', ' · '), core.fmt_size(h['size']) if h['size'] else '', fmt_ago(h['ts'])]
-            if self.cloud_uploaded(h['filepath']):
-                bits.append('已传到云盘')
-            cards.append(library_ui.VideoCard(self, self.library_covers, h, metas.get(h['id']), bits))
-        return library_ui.VideoGrid(self.library_covers, cards)
+            if is_parse:
+                detail = (h.get('quality') or h.get('info') or '').replace('] [', ' · ')
+                bits = [h.get('platform') or '', detail,
+                        core.fmt_size(h['size']) if h.get('size') else '', fmt_ago(h['ts'])]
+            else:
+                bits = [h['platform'], (h['quality'] or '').replace('] [', ' · '),
+                        core.fmt_size(h['size']) if h['size'] else '', fmt_ago(h['ts'])]
+                if self.cloud_uploaded(h['filepath']):
+                    bits.append('已传到云盘')
+            cards.append(library_ui.VideoCard(self, covers, h, metas.get(h['id']), bits, is_parse=is_parse))
+        return library_ui.VideoGrid(covers, cards)
 
     def _build_hist_filters(self, counts):
         """历史记录页顶部的筛选：全部 / 视频 / 网盘 是解析记录，「已下载的视频」是下载好的视频；
@@ -3503,12 +3645,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                       for s in self.sections.values() if s['kind'] == group]
         for item in chips:
             if item is None:
-                bar = QFrame()
-                bar.setFixedSize(1, 20)
-                col = c('border_strong')
-                bar.setStyleSheet(f'background: rgba({col.red()}, {col.green()}, {col.blue()}, {col.alpha()});')
                 self.hist_filters.addSpacing(4)
-                self.hist_filters.addWidget(bar, 0, Qt.AlignVCenter)
+                self.hist_filters.addWidget(ui.VLine(20), 0, Qt.AlignVCenter)
                 self.hist_filters.addSpacing(4)
                 continue
             text, icon, on, slot = item
@@ -3589,7 +3727,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             return
         self.tray = QSystemTrayIcon(QIcon(app_icon_path()) if app_icon_path() else self.windowIcon(), self)
         self.tray.setToolTip(APP_NAME)
-        menu = QMenu(self)
+        menu = ui.popup_menu(self)
         show = QAction('显示主窗口', self)
         show.triggered.connect(self._show_from_tray)
         clip = QAction('解析剪贴板里的链接', self)

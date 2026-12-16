@@ -2,24 +2,28 @@
 ↑↓ 选择，Enter 打开，Esc 关闭；右键结果有完整菜单（重命名、移至分区等）。"""
 import os
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, Signal
+import shiboken6
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from . import icons, ui
+from . import icons, theme, ui
 from .theme import c
+from .titlebar import TITLE_H
 from .widgets import ElidedLabel
 
 
 class _Row(QWidget):
     activated = Signal()
+    hovered = Signal()
     menu = Signal(QPoint)
 
     def __init__(self, icon, title, meta):
         super().__init__()
         self.setAttribute(Qt.WA_Hover)
+        self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(54)
+        self.setFixedHeight(max(54, ui.px_metrics(14).height() + ui.px_metrics(12).height() + 18))
         self.selected = False
         self.icon_name = icon
         h = QHBoxLayout(self)
@@ -51,6 +55,11 @@ class _Row(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(c('selected' if self.selected else 'hover'))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(4, 1, -4, -1), 10, 10)
+
+    def mouseMoveEvent(self, e):
+        if not self.selected:
+            self.hovered.emit()
+        super().mouseMoveEvent(e)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -96,12 +105,20 @@ class SearchPanel(ui.Overlay):
         self.timer.setInterval(120)
         self.timer.timeout.connect(self.refresh)
         self.edit.textChanged.connect(lambda _: self.timer.start())
+        theme.signals.changed.connect(self._on_theme_changed)
 
-    def _layout(self):
-        self.setGeometry(self.host.rect())
+    def _on_theme_changed(self):
+        self.search_icon.setPixmap(icons.pixmap('search', c('text3'), 20))
+        for row, _ in self.rows:
+            if shiboken6.isValid(row):
+                row.refresh_icon()
+
+    def _panel_rect(self):
         w = min(self.pref[0], self.width() - 48)
-        h = min(self.pref[1], self.height() - 96)
-        self.panel.setGeometry((self.width() - w) // 2, max(24, int(self.height() * 0.1)), w, h)
+        top = TITLE_H + 8
+        y = max(top, int(self.height() * 0.1))
+        h = min(self.pref[1], self.height() - y - 24)
+        return QRect((self.width() - w) // 2, y, w, max(160, h))
 
     def open_search(self):
         self.edit.clear()
@@ -160,7 +177,7 @@ class SearchPanel(ui.Overlay):
                 row = self._add(sec['icon'] if sec else 'film', h['title'] or h['url'], meta,
                                 lambda rec=h: self._open_record(rec))
                 row.menu.connect(lambda pos, rec=h: self.win._item_menu(rec, pos, after=self.refresh))
-        if not parses and not recs:
+        if not self.rows:
             empty = QLabel('没有找到相关的记录' if q else '还没有解析记录')
             empty.setObjectName('hint')
             empty.setAlignment(Qt.AlignCenter)
@@ -171,18 +188,23 @@ class SearchPanel(ui.Overlay):
 
     def _add(self, icon, title, meta, slot):
         row = _Row(icon, title, meta)
+        idx = len(self.rows)
         row.activated.connect(slot)
+        row.hovered.connect(lambda i=idx: self._select(i, ensure_visible=False))
         self.list.addWidget(row)
         self.rows.append((row, slot))
         return row
 
-    def _select(self, i):
+    def _select(self, i, ensure_visible=True):
+        if i == self.sel:
+            return
         if 0 <= self.sel < len(self.rows):
             self.rows[self.sel][0].set_selected(False)
         self.sel = i
         if 0 <= i < len(self.rows):
             self.rows[i][0].set_selected(True)
-            self.scroll.ensureWidgetVisible(self.rows[i][0], 0, 30)
+            if ensure_visible:
+                self.scroll.ensureWidgetVisible(self.rows[i][0], 0, 30)
 
     def eventFilter(self, obj, ev):
         if obj is self.edit and ev.type() == QEvent.KeyPress:

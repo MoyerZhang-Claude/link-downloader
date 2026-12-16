@@ -5522,6 +5522,402 @@ class AndroidSyncListTest(unittest.TestCase):
                             self.assertIn(m, listed, f'app/{name}.py 用到 app/{m}.py，但 build.gradle.kts 的同步清单里没有')
 
 
+@needs('PySide6', 'segno')
+class DesktopUiPolishTest(unittest.TestCase):
+    """电脑版界面细节回归：大字号适配、搜索面板顶栏避让与空态、OLED 图标缓存、封面点击与拖放提示。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _reset_fonts(self, scale=100, side=100):
+        from app import theme, ui
+        theme.set_font_prefs(scale=scale, side=side)
+        ui._font_cache.clear()
+        ui._metrics_cache.clear()
+
+    def test_font_scale_heights(self):
+        import shiboken6
+        from app import gui, theme, ui
+        from app.update_ui import UpdateHint
+
+        self.addCleanup(self._reset_fonts, 100, 100)
+        self._reset_fonts(100, 100)
+        theme.apply(self.app, 'light', oled=False)
+        win = types.SimpleNamespace(cloud_uploaded=lambda _p: False, cloud_watch_record=lambda *_: None, sections={})
+        hrec = dict(id=1, platform='Instagram', title='t', url='u', filepath='', exists=False, quality='', size=0, ts=0)
+
+        w100 = [ui.PlatformTag('Instagram'), ui.IconTag('check', '已下载'), ui.Chip('弹幕', 'danmaku'),
+                ui.SelectButton('清晰度', 'folder'), gui.AccountButton(), UpdateHint(), gui.HistoryRow(win, hrec)]
+        for w in w100:
+            self.addCleanup(shiboken6.delete, w)
+        self.assertEqual(w100[0].height(), 22)
+        self.assertEqual(w100[1].sizeHint().height(), 22)
+        self.assertEqual(w100[2].height(), 32)
+        self.assertEqual(w100[3].height(), 30)
+        self.assertEqual(w100[4].height(), 52)
+        self.assertEqual(w100[5].height(), 34)
+        self.assertEqual(w100[6].height(), 62)
+
+        self._reset_fonts(150, 120)
+        theme.apply(self.app, 'light', oled=False)
+        w150 = [ui.PlatformTag('Instagram'), ui.IconTag('check', '已下载'), ui.Chip('弹幕', 'danmaku'),
+                ui.SelectButton('清晰度', 'folder'), gui.AccountButton(), UpdateHint(), gui.HistoryRow(win, hrec)]
+        for w in w150:
+            self.addCleanup(shiboken6.delete, w)
+        self.assertGreater(w150[0].height(), 22)
+        self.assertGreater(w150[1].sizeHint().height(), 22)
+        self.assertGreater(w150[2].height(), 32)
+        self.assertGreater(w150[3].height(), 30)
+        self.assertGreater(w150[4].height(), 52)
+        self.assertGreater(w150[5].height(), 34)
+        self.assertGreater(w150[6].height(), 62)
+
+    def test_search_panel_layout_and_empty_state(self):
+        import shiboken6
+        from PySide6.QtWidgets import QLabel, QWidget
+        from app import theme
+        from app.history import History
+        from app.search_panel import SearchPanel
+        from app.titlebar import TITLE_H
+
+        db = os.path.join(tempfile.mkdtemp(dir=_TMP), 'search.db')
+        hist = History(db)
+        self.addCleanup(hist.conn.close)
+        win = types.SimpleNamespace(history=hist, ago=lambda _ts: '刚刚')
+        host = QWidget()
+        host.resize(860, 340)
+        sp = SearchPanel(host, win)
+        self.addCleanup(shiboken6.delete, host)
+
+        sp.open_search()
+        sp.edit.setText('B站')
+        sp.refresh()
+        self.assertGreaterEqual(sp.panel.y(), TITLE_H + 8)
+        self.assertTrue(sp.rows)
+        hints = [lab.text() for lab in sp.findChildren(QLabel) if lab.objectName() == 'hint']
+        self.assertNotIn('没有找到相关的记录', hints)
+        # 切换主题不报错且同步刷新图标
+        theme.apply(self.app, 'dark', oled=False)
+        theme.apply(self.app, 'light', oled=False)
+        sp.close_panel()
+
+    def test_oled_icon_cache_tags(self):
+        from app import theme
+        theme.apply(self.app, 'light', oled=False)
+        light_icons = theme._make_icons()
+        theme.apply(self.app, 'dark', oled=False)
+        dark_icons = theme._make_icons()
+        theme.apply(self.app, 'dark', oled=True)
+        oled_icons = theme._make_icons()
+        self.assertTrue(light_icons['check'].endswith('_l.png'))
+        self.assertTrue(dark_icons['check'].endswith('_d.png'))
+        self.assertTrue(oled_icons['check'].endswith('_o.png'))
+        theme.apply(self.app, 'light', oled=False)
+
+    def test_cover_view_and_drop_overlay(self):
+        import shiboken6
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QWidget
+        from app import ui
+        from app.widgets import CoverView
+
+        pm = QPixmap(32, 18)
+        c_plain = CoverView(112, 63)
+        c_click = CoverView(176, 99, clickable=True)
+        self.addCleanup(shiboken6.delete, c_plain)
+        self.addCleanup(shiboken6.delete, c_click)
+        c_plain.set_pixmap(pm)
+        c_click.set_pixmap(pm)
+        self.assertEqual(c_plain.cursor().shape(), Qt.ArrowCursor)
+        self.assertEqual(c_click.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(c_click.toolTip(), '点击预览封面')
+
+        host = QWidget()
+        host.resize(800, 500)
+        drop = ui.DropOverlay(host)
+        self.addCleanup(shiboken6.delete, host)
+        host.show()
+        drop.show_kind('torrent', 2)
+        self.assertTrue(drop.isVisible())
+        drop.dismiss()
+        self.assertFalse(drop.isVisible())
+
+    def test_pan_batch_status_uses_object_name(self):
+        import shiboken6
+        from app import pan_ui
+
+        eng = types.SimpleNamespace(alive=True, tasks={})
+        batch = types.SimpleNamespace(
+            id=1, provider='baidu', provider_name='百度网盘', title='测试', save_dir='',
+            stats=lambda _e: dict(total=0, files=0, done=0, active=0, paused=0, failed=0,
+                                  verified=0, progress=0, size=0, downloaded=0, speed=0, eta=0, unknown_size=False),
+            tasks=lambda _e: [], location=lambda _e: '',
+        )
+        win = types.SimpleNamespace(pan=eng, cloud_status=lambda _k: ('', ''))
+        view = pan_ui.PanBatchView(win, batch, compact=True)
+        self.addCleanup(shiboken6.delete, view)
+        self.assertEqual(view.status.objectName(), 'st_text3')
+        self.assertEqual(view.status.styleSheet(), '')
+
+    def test_rounded_popup_menu_and_combo(self):
+        import shiboken6
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QStyle, QWidget
+        from app import ui
+
+        host = QWidget()
+        host.resize(300, 300)
+        self.addCleanup(shiboken6.delete, host)
+        m = ui.popup_menu(host)
+        self.addCleanup(shiboken6.delete, m)
+        self.assertTrue(m.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(m.windowFlags() & Qt.NoDropShadowWindowHint))
+        sub = m.addMenu('子菜单')
+        self.assertTrue(sub.testAttribute(Qt.WA_TranslucentBackground))
+        h = m.addAction('名称\n状态')
+        h.setEnabled(False)
+        m.addAction('设置')
+        self.assertGreater(m.sizeHint().height(), 70)
+        # 实际执行一次 exec_above，防回归 PySide6 重写 QMenu.exec 崩溃
+        QTimer.singleShot(40, m.close)
+        m.exec_above(host, 6)
+
+        style = ui.FluentStyle('Fusion')
+        self.assertEqual(style.styleHint(QStyle.StyleHint.SH_ComboBox_Popup), 0)
+        cb = ui.Combo(host)
+        cb.addItems([f'选项 {i}' for i in range(16)])
+        box = cb.view().window()
+        self.assertTrue(box.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertFalse(cb.view().verticalScrollBar().testAttribute(Qt.WA_OpaquePaintEvent))
+        self.assertFalse(cb.view().horizontalScrollBar().testAttribute(Qt.WA_OpaquePaintEvent))
+        from PySide6.QtWidgets import QApplication
+        self.assertFalse(QApplication.isEffectEnabled(Qt.UI_AnimateCombo))
+        self.assertFalse(QApplication.isEffectEnabled(Qt.UI_AnimateMenu))
+        self.assertFalse(QApplication.isEffectEnabled(Qt.UI_FadeMenu))
+        self.assertFalse(QApplication.isEffectEnabled(Qt.UI_AnimateTooltip))
+        self.assertFalse(QApplication.isEffectEnabled(Qt.UI_FadeTooltip))
+        from PySide6.QtWidgets import QLabel
+        tip = QLabel('气泡测试')
+        self.addCleanup(shiboken6.delete, tip)
+        ui.prep_tooltip(tip)
+        self.assertTrue(tip.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(tip.windowFlags() & Qt.NoDropShadowWindowHint))
+        host.show()
+        cb.showPopup()
+        QApplication.processEvents()
+        self.assertFalse(any(w.metaObject().className() == 'QRollEffect' for w in QApplication.topLevelWidgets()))
+        cb.hidePopup()
+
+    def test_history_row_with_cover(self):
+        import shiboken6
+        from PySide6.QtCore import QObject, Signal
+        from PySide6.QtGui import QPixmap
+        from app import gui, library_ui
+
+        class _FakeCovers(QObject):
+            ready = Signal(str)
+
+            @staticmethod
+            def key(rec):
+                return str(rec.get('id'))
+
+            def get(self, rec, meta):
+                return QPixmap(84, 48)
+
+        win = types.SimpleNamespace(cloud_uploaded=lambda _p: False, cloud_watch_record=lambda *_: None, sections={})
+        hrec = dict(id=1, platform='B站', title='封面测试', url='u', filepath='', exists=True, quality='1080P', size=1024, ts=0)
+        covers = _FakeCovers()
+        row = gui.HistoryRow(win, hrec, covers=covers, meta={})
+        self.addCleanup(shiboken6.delete, row)
+        self.assertEqual(len(row.findChildren(library_ui.RowCover)), 1)
+        self.assertGreaterEqual(row.height(), 64)
+
+    def test_button_fx_hover_and_wiggle(self):
+        import shiboken6
+        from PySide6.QtCore import QAbstractAnimation
+        from PySide6.QtWidgets import QPushButton
+        from app import ui
+        from app.update_ui import UpdateHint
+
+        btn = QPushButton('全部暂停')
+        fx = ui.attach_button_fx(btn, wiggle=True)
+        chip = ui.Chip('弹幕', 'danmaku')
+        sel = ui.SelectButton('清晰度：逐个选择')
+        icb = ui.IconButton('plus', variant='outline')
+        uh = UpdateHint()
+        for w in (btn, chip, sel, icb, uh):
+            self.addCleanup(shiboken6.delete, w)
+        for w in (chip, sel, icb, uh):
+            self.assertIsNotNone(getattr(w, '_vd_fx', None))
+            self.assertTrue(w._vd_fx._wiggle_on)
+        fx.trigger_wiggle()
+        self.assertEqual(fx._wa.state(), QAbstractAnimation.Running)
+        fx._wa.stop()
+        # 透明色与不透明色混合必须单调过渡（不能在 t=0.5 处发红/发暗闪烁）
+        from app import theme
+        surf, tint = theme.c('surface'), theme.c('tint_err')
+        hov = ui._over(surf, tint)
+        self.assertEqual(hov.alpha(), 255)
+        mid = ui._mix(surf, hov, 0.5)
+        self.assertTrue(hov.green() <= mid.green() <= surf.green() or surf.green() <= mid.green() <= hov.green())
+        pm0 = ui._over(surf, ui._mix(surf, tint, 0.0))
+        pm5 = ui._over(surf, ui._mix(surf, tint, 0.5))
+        pm1 = ui._over(surf, ui._mix(surf, tint, 1.0))
+        self.assertTrue(min(pm0.green(), pm1.green()) - 1 <= pm5.green() <= max(pm0.green(), pm1.green()) + 1)
+
+    def test_horizontal_only_scroll_area(self):
+        import shiboken6
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
+        from app import ui
+
+        content = QWidget()
+        content.setFixedHeight(40)
+        lay = QHBoxLayout(content)
+        lay.setContentsMargins(0, 4, 0, 4)
+        for i in range(10):
+            lay.addWidget(ui.Chip(f'网盘分区 {i}', 'folder'))
+        sa = ui.SmoothScrollArea(bar=None)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setWidgetResizable(True)
+        sa.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        sa.setWidget(content)
+        hbar_h = max(ui.SCROLL_LANE, sa.horizontalScrollBar().sizeHint().height())
+        sa.setFixedSize(360, 40 + hbar_h + 2)
+        self.addCleanup(shiboken6.delete, sa)
+        sa.show()
+        self.app.processEvents()
+        self.assertIsNone(sa.overlay)
+        self.assertEqual(sa.verticalScrollBar().maximum(), 0)
+        self.assertGreater(sa.horizontalScrollBar().maximum(), 0)
+
+    def test_rounded_dialogs_and_window_border(self):
+        import shiboken6
+        from PySide6.QtCore import QBuffer, QIODevice, Qt
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QMainWindow
+        from app import folder_dialog, titlebar, ui, widgets
+
+        fd = folder_dialog.FolderDialog(title='新建视频分区')
+        self.addCleanup(shiboken6.delete, fd)
+        self.assertIsInstance(fd, ui.RoundedDialog)
+        self.assertEqual(fd.objectName(), 'roundedDialog')
+        self.assertTrue(fd.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(fd.windowFlags() & Qt.FramelessWindowHint))
+        self.assertEqual(fd.title_label.text(), '新建视频分区')
+        self.assertGreaterEqual(fd.card.minimumWidth(), 480)
+
+        td = folder_dialog.TextDialog(None, '重命名', '旧名字')
+        self.addCleanup(shiboken6.delete, td)
+        self.assertIsInstance(td, ui.RoundedDialog)
+        self.assertEqual(td.title_label.text(), '重命名')
+
+        img = QImage(120, 68, QImage.Format_RGB32)
+        img.fill(QColor('#222222'))
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, 'PNG')
+        cd = widgets.CoverDialog(bytes(buf.data()), 'cover', '.')
+        self.addCleanup(shiboken6.delete, cd)
+        self.assertIsInstance(cd, ui.RoundedDialog)
+        self.assertEqual(cd.title_label.text(), '封面预览')
+        # 确认原有页内模态 ui.Dialog 未被遮蔽
+        self.assertTrue(issubclass(ui.Dialog, ui.Overlay))
+        self.assertTrue(hasattr(ui.Dialog, 'add_button'))
+
+        mw = QMainWindow()
+        mw.resize(400, 300)
+        fl = titlebar.Frameless(mw)
+        self.addCleanup(shiboken6.delete, mw)
+        if titlebar._is_win10():
+            self.assertIsNotNone(fl.border)
+            self.assertTrue(fl.border.testAttribute(Qt.WA_TransparentForMouseEvents))
+            self.assertTrue(mw.testAttribute(Qt.WA_TranslucentBackground))
+            self.assertEqual(mw.objectName(), 'mainWin')
+
+    def test_history_poster_card_and_parse_cover_lookup(self):
+        import shiboken6, tempfile
+        from PySide6.QtCore import QObject, Signal
+        from PySide6.QtGui import QPixmap
+        from app import history, library_ui
+
+        class _FakeCovers(QObject):
+            ready = Signal(str)
+            key = staticmethod(library_ui.LibraryCovers.key)
+
+            def get(self, rec, meta):
+                return QPixmap(320, 180)
+
+        # 解析记录（无 filepath）的缓存键互不冲突
+        k1 = library_ui.LibraryCovers.key({'id': 1, 'pkey': 'bilibili:BV1a', 'filepath': ''})
+        k2 = library_ui.LibraryCovers.key({'id': 2, 'pkey': 'bilibili:BV1b', 'filepath': ''})
+        self.assertNotEqual(k1, k2)
+
+        win = types.SimpleNamespace(_item_menu=lambda *_: None, _parse_menu=lambda *_: None,
+                                    _reparse_record=lambda *_: None, notify=lambda *_: None)
+        covers = _FakeCovers()
+        dl_rec = dict(id=1, platform='B站', title='海报测试视频', url='https://b23.tv/x',
+                      filepath='', exists=True, quality='1080P', size=6_000_000, ts=0)
+        card = library_ui.VideoCard(win, covers, dl_rec, {'dur': 45}, ['B站', '1080P', '5.7 MB'])
+        card.resize(280, library_ui.VideoCard.height_for(280))
+        self.addCleanup(shiboken6.delete, card)
+        self.assertEqual(card._hit(card._more_rect().center()), 'more')
+        self.assertEqual(card._hit(card._play_rect().center()), 'play')
+
+        p_rec = dict(id=2, kind='video', pkey='bilibili:BV1a', platform='B站', title='解析海报',
+                     url='https://b23.tv/y', info='1080P', count=0, size=0, ts=0)
+        pcard = library_ui.VideoCard(win, covers, p_rec, {'dur': 90}, ['B站', '1080P'], is_parse=True)
+        pcard.resize(280, library_ui.VideoCard.height_for(280))
+        self.addCleanup(shiboken6.delete, pcard)
+        self.assertEqual(pcard._hit(pcard._folder_rect().center()), 'folder')
+        self.assertEqual(pcard._hit(pcard._play_rect().center()), 'play')
+
+        with tempfile.TemporaryDirectory() as td:
+            h = history.History(os.path.join(td, 'h.db'))
+            try:
+                h.add_record('bilibili:BV1a', '测试', 'B站', 'up', 'https://b23.tv/x', '1080P', 'C:\\a.mp4', 1234,
+                             meta={'dur': 45, 'thumb': 'https://img/a.jpg'})
+                info = h.parse_download_info(['bilibili:BV1a', 'missing'])
+                self.assertIn('bilibili:BV1a', info)
+                self.assertEqual(info['bilibili:BV1a']['meta'].get('dur'), 45)
+                self.assertNotIn('missing', info)
+            finally:
+                h.conn.close()
+
+    def test_sidebar_collapsible_and_tree_animation(self):
+        import shiboken6
+        from PySide6.QtCore import QAbstractAnimation
+        from app import ui
+
+        hd = ui.SideHeader('视频分区', True)
+        self.addCleanup(shiboken6.delete, hd)
+        self.assertEqual(hd._rot, 0.0)
+        hd._flip()
+        self.assertFalse(hd.open)
+        self.assertEqual(hd._ra.state(), QAbstractAnimation.Running)
+        self.assertEqual(hd._ra.endValue(), -90.0)
+        hd._ra.stop()
+
+        tree = ui.TreeBox(open_=False)
+        self.addCleanup(shiboken6.delete, tree)
+        tree.resize(220, 0)
+        for i in range(3):
+            tree.items_layout.addWidget(ui.NavItem(f'条目 {i}', height=30, font_px=13))
+        self.assertEqual(tree.height(), 0)
+        tree.set_open(True, animate=True)
+        self.assertEqual(tree._anim.state(), QAbstractAnimation.Running)
+        self.assertGreater(tree._anim.endValue(), 80)
+        # 中途反转收缩可正常打断
+        closed = []
+        tree.set_open(False, animate=False, on_collapsed=lambda: closed.append(True))
+        self.assertEqual(tree.height(), 0)
+        self.assertEqual(closed, [True])
+
+
 def core_settings():
     from app import config
     return config.Settings()

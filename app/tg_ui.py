@@ -17,7 +17,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -923,7 +923,7 @@ class _LoginPage(QWidget):
         return super().heightForWidth(w)
 
 
-class TgLoginDialog(QDialog):
+class TgLoginDialog(ui.RoundedDialog):
     """登录 Telegram：扫码（手机上的 Telegram → 设置 → 设备 → 连接桌面设备）或手机号 + 验证码，
     开了两步验证的再输入密码。exec() 返回真表示登录成功（账号在 self.user）。"""
 
@@ -933,18 +933,16 @@ class TgLoginDialog(QDialog):
            'email': '验证码已发到这个账号绑定的邮箱', 'fragment': '验证码已发到 Fragment 的匿名号码'}
 
     def __init__(self, parent, engine, status=None):
-        super().__init__(parent)
+        super().__init__(parent, title='登录 Telegram', min_width=460, header_margins=(24, 16, 14, 0))
         self.engine = engine
         self.status_info = status or {}
         self.user = None
         self.mode = 'qr'
         self.qr_seq = -1
         self._poll_req = None
-        self.setWindowTitle('登录 Telegram')
-        v = QVBoxLayout(self)
-        v.setContentsMargins(26, 22, 26, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 10, 24, 20)
         v.setSpacing(10)
-        v.addWidget(_label('登录 Telegram', 'sectionTitle'))
         self.tabs_w = _clear()
         tabs = QHBoxLayout(self.tabs_w)
         tabs.setContentsMargins(0, 0, 0, 0)
@@ -979,7 +977,6 @@ class TgLoginDialog(QDialog):
         btns.addWidget(self.retry_btn)
         btns.addWidget(_button('取消', self.reject))
         v.addLayout(btns)
-        self.setMinimumWidth(460)
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self._poll)
         if not self.status_info.get('hasApi'):
@@ -989,7 +986,8 @@ class TgLoginDialog(QDialog):
 
     def sizeHint(self):
         # adjustSize 按 sizeHint 的宽度算自动换行文字的高度；这个宽度比窗口最小宽度窄，文字会多算几行，下面多出空白
-        return super().sizeHint().expandedTo(QSize(self.minimumWidth(), 0))
+        min_w = self.card.minimumWidth() + ui.DIALOG_SHADOW_L + ui.DIALOG_SHADOW_R
+        return super().sizeHint().expandedTo(QSize(min_w, 0))
 
     def event(self, e):
         # 内容变多（出现验证码那一段、状态文字变长）时窗口跟着长高：有自动换行的文字时 Qt 不会自己把窗口撑够高。
@@ -1335,19 +1333,18 @@ class TgLoginDialog(QDialog):
 
 # ---------------------------------------------------------------- 我的 Telegram 对话
 
-class TgPickerDialog(QDialog):
+class TgPickerDialog(ui.RoundedDialog):
     """列出收藏夹、这个账号加入的频道和群组（私有的也在里面）、用过的机器人，选几个打开。exec() 返回真时 self.urls 是选中的链接。"""
 
     def __init__(self, parent, engine):
-        super().__init__(parent)
+        super().__init__(parent, title='我的 Telegram 对话', size=(620, 640), resizable=True,
+                         header_margins=(24, 16, 14, 0))
         self.engine = engine
         self.urls = []
         self.dialogs = []
-        self.setWindowTitle('我的 Telegram 对话')
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 10, 24, 20)
         v.setSpacing(10)
-        v.addWidget(_label('我的 Telegram 对话', 'sectionTitle'))
         v.addWidget(_label('频道、群组、用过的机器人和收藏夹（Saved Messages）都在这里，勾选后点「打开」。\n'
                            '和朋友的私聊不在这里：想下载里面的文件，先在 Telegram 里转发到收藏夹。', 'rowDesc', wrap=True))
         self.search = QLineEdit()
@@ -1382,7 +1379,6 @@ class TgPickerDialog(QDialog):
         self.ok_btn.setEnabled(False)
         btns.addWidget(self.ok_btn)
         v.addLayout(btns)
-        self.resize(620, 640)
         self.engine.call('tgDialogs', None, self._loaded)
 
     def _loaded(self, res, err):

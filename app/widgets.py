@@ -8,10 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from . import icons
 from .config import DATA
 from .theme import c
+from .ui import RoundedDialog
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36')
@@ -68,22 +70,37 @@ class CoverView(QWidget):
     """圆角封面缩略图；没有封面时显示浅色占位。点击发出 clicked。"""
     clicked = Signal()
 
-    def __init__(self, w, h, radius=8, parent=None):
+    def __init__(self, w, h, radius=8, parent=None, clickable=False):
         super().__init__(parent)
         self.setFixedSize(w, h)
         self.radius = radius
+        self.clickable = clickable
         self._pm = None
         self._text = ''
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
+        if clickable:
+            self.setAttribute(Qt.WA_Hover)
 
     def set_pixmap(self, pm):
         self._pm = pm
-        self.setCursor(Qt.PointingHandCursor if pm else Qt.ArrowCursor)
+        active = self.clickable and pm is not None
+        self.setCursor(Qt.PointingHandCursor if active else Qt.ArrowCursor)
+        self.setToolTip('点击预览封面' if active else '')
         self.update()
 
     def set_placeholder(self, text):
         self._text = text
         self.update()
+
+    def enterEvent(self, e):
+        if self.clickable and self._pm is not None:
+            self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        if self.clickable and self._pm is not None:
+            self.update()
+        super().leaveEvent(e)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -94,6 +111,11 @@ class CoverView(QWidget):
         p.setClipPath(path)
         if self._pm is not None:
             p.drawPixmap(self.rect(), self._pm)
+            if self.clickable and self.underMouse():
+                p.fillRect(self.rect(), QColor(0, 0, 0, 60))
+                s = min(24, self.height() * 0.32)
+                icons.paint(p, 'zoom_in', QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s),
+                            QColor(255, 255, 255, 235), 1.8)
         else:
             p.fillRect(self.rect(), c('subtle'))
             if self._text:
@@ -108,7 +130,7 @@ class CoverView(QWidget):
         p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), self.radius, self.radius)
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and self._pm is not None:
+        if self.clickable and e.button() == Qt.LeftButton and self._pm is not None:
             self.clicked.emit()
         super().mousePressEvent(e)
 
@@ -326,18 +348,45 @@ def save_cover_bytes(data, out_dir, title):
     return path
 
 
-class CoverDialog(QDialog):
+class _PreviewImage(QWidget):
+    """圆角封面大图显示控件：10px 圆角裁切 + 1px 细边框，和圆角弹窗协调一致。"""
+
+    def __init__(self, pixmap, radius=10, parent=None):
+        super().__init__(parent)
+        self._pm = pixmap
+        self._radius = radius
+        dpr = pixmap.devicePixelRatio() or 1.0
+        self.setFixedSize(max(1, round(pixmap.width() / dpr)), max(1, round(pixmap.height() / dpr)))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        ri = r.adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(ri, self._radius, self._radius)
+        p.save()
+        p.setClipPath(path)
+        p.drawPixmap(self.rect(), self._pm)
+        p.restore()
+        p.setPen(QPen(c('border'), 1.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(ri, self._radius, self._radius)
+
+
+class CoverDialog(RoundedDialog):
     """封面大图预览，可保存或复制。"""
 
     def __init__(self, data, title, out_dir, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle('封面预览')
+        super().__init__(parent, title='封面预览', header_margins=(18, 14, 12, 0))
         self.data, self.title, self.out_dir = data, title, out_dir
         self.saved_path = None
         img = QImage.fromData(data)
         self.img = img
-        v = QVBoxLayout(self)
-        v.setContentsMargins(16, 16, 16, 12)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(18, 10, 18, 16)
+        v.setSpacing(12)
         screen = QGuiApplication.primaryScreen().availableGeometry()
         max_w, max_h = int(screen.width() * 0.7), int(screen.height() * 0.65)
         pm = QPixmap.fromImage(img)
@@ -345,15 +394,14 @@ class CoverDialog(QDialog):
         if pm.width() / dpr > max_w or pm.height() / dpr > max_h:
             pm = pm.scaled(int(max_w * dpr), int(max_h * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         pm.setDevicePixelRatio(dpr)
-        pic = QLabel()
-        pic.setPixmap(pm)
-        pic.setAlignment(Qt.AlignCenter)
-        v.addWidget(pic)
+        pic = _PreviewImage(pm, radius=10)
+        v.addWidget(pic, 0, Qt.AlignCenter)
         fmt = 'JPG' if data[:3] == b'\xff\xd8\xff' else ('PNG' if data[:4] == b'\x89PNG' else
                                                           ('WEBP' if data[8:12] == b'WEBP' else '图片'))
         info = QLabel(f'{img.width()} × {img.height()} · {fmt} · {len(data) / 1024:.0f} KB')
         info.setObjectName('hint')
         h = QHBoxLayout()
+        h.setSpacing(8)
         h.addWidget(info)
         h.addStretch(1)
         copy_btn = QPushButton('复制图片')

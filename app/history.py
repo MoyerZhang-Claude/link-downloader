@@ -155,6 +155,24 @@ class History:
                 out.update(self.conn.execute(f'SELECT id, meta FROM downloads WHERE id IN ({",".join("?" * len(part))})', part).fetchall())
         return {i: details.loads(m) for i, m in out.items()}
 
+    def parse_download_info(self, pkeys):
+        """按解析键批量查最近一次对应的下载记录：{pkey: {filepath, size, quality, count, meta}}，用于历史海报视图显示封面与时长。"""
+        keys = [k for k in dict.fromkeys(pkeys) if k]
+        out = {}
+        if not keys:
+            return out
+        with self._lock:
+            for k in range(0, len(keys), 500):
+                part = keys[k:k + 500]
+                rows = self.conn.execute(
+                    f'SELECT vkey, filepath, size, quality, count, meta FROM downloads '
+                    f'WHERE vkey IN ({",".join("?" * len(part))}) ORDER BY ts DESC', part).fetchall()
+                for vkey, fp, sz, qual, cnt, meta in rows:
+                    if vkey not in out:
+                        out[vkey] = {'filepath': fp or '', 'size': sz or 0, 'quality': qual or '',
+                                     'count': cnt or 0, 'meta': details.loads(meta)}
+        return out
+
     def update_record(self, row_id, **fields):
         """改一条记录（网盘批次继续下完更多文件时更新文件数、大小）。记录已被删掉时返回 False。"""
         allowed = {k: v for k, v in fields.items() if k in ('quality', 'filepath', 'size', 'count', 'title')}

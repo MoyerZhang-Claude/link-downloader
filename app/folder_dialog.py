@@ -1,11 +1,11 @@
 """分区相关的小窗口：新建 / 编辑分区（名称 + 从图标库选图标）、重命名。"""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
 from .icons import SECTION_ICONS
-from .ui import IconButton
+from .ui import IconButton, RoundedDialog
 
 
 def _label(text, name):
@@ -31,29 +31,25 @@ def _buttons(dialog, ok_text):
     return h, ok
 
 
-class FolderDialog(QDialog):
+class FolderDialog(RoundedDialog):
     """新建 / 编辑分区。exec() 返回真时，结果在 self.name、self.icon。"""
 
     def __init__(self, parent=None, title='新建分区', name='', icon='folder', icon_editable=True,
                  hidden=None, on_restore=None):
         """hidden：从侧边栏移除过的分区（新建时在标题右边显示「已移除 N」，点开可以放回）；on_restore(s) 放回一个"""
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(480)
+        super().__init__(parent, title=title, min_width=480)
         self.name, self.icon = name, icon if icon in SECTION_ICONS else 'folder'
-        v = QVBoxLayout(self)
-        v.setContentsMargins(22, 20, 22, 18)
-        v.setSpacing(10)
-        head = QHBoxLayout()
-        head.addWidget(_label(title, 'sectionTitle'), 1)
         self._hidden, self._on_restore = list(hidden or []), on_restore
         self.restore_btn = QPushButton()
         self.restore_btn.setObjectName('link')
         self.restore_btn.setCursor(Qt.PointingHandCursor)
         self.restore_btn.clicked.connect(self._restore_menu)
-        head.addWidget(self.restore_btn, 0, Qt.AlignRight | Qt.AlignVCenter)
+        self.header_extra.addWidget(self.restore_btn, 0, Qt.AlignRight | Qt.AlignVCenter)
         self._update_restore()
-        v.addLayout(head)
+
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(22, 12, 22, 20)
+        v.setSpacing(10)
         v.addWidget(_label('分区名称', 'rowDesc'))
         self.edit = QLineEdit(name)
         self.edit.setPlaceholderText('例如：收藏、学习、音乐、动漫')
@@ -106,18 +102,15 @@ class FolderDialog(QDialog):
             super().accept()
 
 
-class TextDialog(QDialog):
+class TextDialog(RoundedDialog):
     """输入一行文字（重命名用）。exec() 返回真时，结果在 self.value。"""
 
     def __init__(self, parent, title, text='', hint='', placeholder=''):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(460)
+        super().__init__(parent, title=title, min_width=460)
         self.value = text
-        v = QVBoxLayout(self)
-        v.setContentsMargins(22, 20, 22, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(22, 12, 22, 20)
         v.setSpacing(10)
-        v.addWidget(_label(title, 'sectionTitle'))
         if hint:
             v.addWidget(_label(hint, 'rowDesc'))
         self.edit = QLineEdit(text)

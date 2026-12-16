@@ -267,7 +267,7 @@ def _palette():
 def _make_icons():
     d = os.path.join(tempfile.gettempdir(), 'video_downloader_theme')
     os.makedirs(d, exist_ok=True)
-    tag = 'd' if _state['dark'] else 'l'
+    tag = 'o' if is_oled() else ('d' if _state['dark'] else 'l')
     paths = {}
 
     def save(name, draw, size=14):
@@ -313,9 +313,12 @@ def _stylesheet():
     return f"""
 QWidget {{ font-size: 13px; color: {p['text']}; }}
 QMainWindow, QDialog {{ background: {p['bg']}; }}
+QMainWindow#mainWin, QDialog#roundedDialog {{ background: transparent; }}
 QWidget#central, QWidget#page {{ background: {p['bg']}; }}
+QMainWindow#mainWin QWidget#central, QMainWindow#mainWin QWidget#page {{ background: transparent; }}
 QWidget#clear {{ background: transparent; }}
 QFrame#sidebar {{ background: {p['sidebar']}; border: none; border-right: 1px solid {p['border']}; }}
+QMainWindow#mainWin QFrame#sidebar {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; }}
 
 QLabel#greeting {{ font-family: "{SERIF}", "{SANS}"; font-size: 34px; color: {p['text']}; }}
@@ -328,13 +331,12 @@ QLabel#dialogText {{ font-size: 13px; color: {p['text2']}; }}
 QLabel#dialogSub {{ font-size: 12px; color: {p['text3']}; }}
 QLabel#updGroup {{ font-size: 13px; font-weight: 600; color: {p['text']}; padding: 6px 0 2px 0; }}
 QLabel#updItem {{ font-size: 13px; color: {p['text2']}; padding: 3px 0; }}
-QPushButton#link {{ background: transparent; border: none; color: {p['text3']}; padding: 6px 4px; }}
-QPushButton#link:hover {{ color: {p['text']}; text-decoration: underline; }}
 QLabel#sectionTitle {{ font-size: 15px; font-weight: 600; color: {p['text']}; }}
 QLabel#headTitle {{ font-size: 14px; font-weight: 600; color: {p['text']}; }}
 QLabel#cardTitle {{ font-size: 14px; font-weight: 600; color: {p['text']}; }}
 QLabel#cardTitleDim {{ font-size: 13px; color: {p['text3']}; }}
 QLabel#rowLabel {{ font-size: 14px; color: {p['text']}; }}
+QLabel#rowLabelDim {{ font-size: 14px; color: {p['text3']}; }}
 QLabel#rowDesc, QLabel#meta, QLabel#hint {{ font-size: 12px; color: {p['text3']}; }}
 QLabel#metaStrong {{ font-size: 12px; color: {p['text2']}; }}
 QLabel#metaError {{ font-size: 12px; color: {p['err']}; }}
@@ -350,29 +352,7 @@ QLabel#kbd {{ background: {p['subtle']}; color: {p['text3']}; border: 1px solid 
 QLabel#link {{ color: {p['accent']}; }}
 
 /* ---------- 按钮 ---------- */
-QPushButton {{
-    background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border_strong']};
-    border-radius: 8px; padding: 6px 14px;
-}}
-QPushButton:hover {{ background: {p['chip']}; border-color: {p['border_focus']}; }}
-QPushButton:pressed {{ background: {p['subtle']}; }}
-QPushButton:disabled {{ color: {p['text4']}; border-color: {p['border']}; background: transparent; }}
-QPushButton#primary {{ background: {p['primary']}; color: {p['on_primary']}; border: none; font-weight: 600; padding: 7px 15px; }}
-QPushButton#primary:hover {{ background: {p['primary_hover']}; }}
-QPushButton#primary:disabled {{ background: {p['primary_off']}; color: {p['on_primary']}; }}
-QPushButton#primary[compact="true"] {{ padding: 4px 13px; }}
-QPushButton#accent {{ background: {p['accent']}; color: {p['on_accent']}; border: none; font-weight: 600; padding: 7px 15px; }}
-QPushButton#accent:hover {{ background: {p['accent_hover']}; }}
-QPushButton#accent:pressed {{ background: {p['accent_press']}; }}
-QPushButton#accent:disabled {{ background: {p['accent_off']}; }}
-QPushButton#done {{ background: {p['ok']}; color: {p['on_primary'] if is_dark() else '#ffffff'}; border: none; font-weight: 600; padding: 7px 15px; }}
-QPushButton#ghost {{ background: transparent; border: none; color: {p['text2']}; padding: 6px 10px; }}
-QPushButton#ghost:hover {{ background: {p['hover']}; color: {p['text']}; }}
-QPushButton#ghost:pressed {{ background: {p['press']}; }}
-QPushButton#ghost:disabled {{ color: {p['text4']}; }}
-QPushButton#danger {{ color: {p['err']}; }}
-QPushButton#danger:hover {{ background: {p['tint_err']}; border-color: {p['err']}; }}
-QPushButton#small {{ padding: 4px 10px; font-size: 12px; }}
+/* 按钮由 ui.FluentStyle 自绘（悬停渐变 + 柔和投影 + 点击晃动反馈；写了 QPushButton 规则会被样式表接管） */
 
 /* ---------- 输入 ---------- */
 QLineEdit, QSpinBox, QPlainTextEdit#field {{
@@ -405,12 +385,8 @@ QComboBox::drop-down {{ border: none; width: 28px; subcontrol-origin: padding; s
 QComboBox::down-arrow {{ image: url({ic['chevron']}); width: 14px; height: 14px; }}
 QComboBox::down-arrow:disabled {{ image: url({ic['chevron_off']}); }}
 QComboBox QAbstractItemView {{
-    background: {p['menu']}; color: {p['text']}; border: none; padding: 5px; outline: 0;
-    selection-background-color: {p['menu_hover']}; selection-color: {p['text']};
+    background: transparent; color: {p['text']}; border: none; padding: 0; outline: 0;
 }}
-QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 0 10px; border-radius: 6px; color: {p['text']}; }}
-QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {{ background: {p['menu_hover']}; }}
-QComboBox QAbstractItemView::item:disabled {{ color: {p['text4']}; }}
 
 QCheckBox, QRadioButton {{ spacing: 8px; color: {p['text']}; background: transparent; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {p['border_focus']};
@@ -465,14 +441,5 @@ QGroupBox {{ background: {p['surface']}; border: 1px solid {p['border']}; border
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; top: 2px; padding: 0 4px; }}
 
 /* ---------- 弹出层 ---------- */
-QMenu {{ background: {p['menu']}; border: 1px solid {p['border']}; padding: 6px; }}
-QMenu::item {{ padding: 7px 30px 7px 12px; border-radius: 6px; color: {p['text']}; background: transparent; }}
-QMenu::item:selected {{ background: {p['menu_hover']}; }}
-QMenu::item:disabled {{ color: {p['text3']}; }}
-QMenu::separator {{ height: 1px; background: {p['border']}; margin: 5px 8px; }}
-QMenu::icon {{ padding-left: 10px; }}
-QMenu::indicator {{ width: 14px; height: 14px; padding-left: 8px; }}
-QMenu::indicator:checked {{ image: url({ic['check_menu']}); }}
-QMenu::right-arrow {{ image: url({ic['chevron_right']}); width: 12px; height: 12px; padding-right: 8px; }}
-QToolTip {{ background: {p['tooltip']}; color: {p['on_tooltip']}; border: none; padding: 5px 9px; font-size: 12px; }}
+/* 菜单与提示气泡由 ui.FluentStyle / ChromeFilter 自绘圆角浮层与柔和阴影（写 QMenu / QToolTip 规则会被样式表接管） */
 """

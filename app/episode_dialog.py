@@ -10,10 +10,10 @@ from collections import Counter
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo
+from .ui import Combo, RoundedDialog
 
 
 def _dur(sec):
@@ -28,11 +28,11 @@ def _dur(sec):
 GROUP = Qt.UserRole + 1         # 分P属于第几集（组名那一行也有）；组名那一行的 Qt.UserRole 是 None
 
 
-class EpisodeDialog(QDialog):
+class EpisodeDialog(RoundedDialog):
     _loaded = Signal(str, object, str)          # 来源 key, entries, 错误
 
     def __init__(self, col, existing_urls=(), parent=None, loader=None):
-        super().__init__(parent)
+        super().__init__(parent, title='选集', size=(680, 640), resizable=True, header_margins=(18, 14, 12, 0))
         self.col = col
         self.loader = loader
         self.auto_download = False
@@ -43,14 +43,9 @@ class EpisodeDialog(QDialog):
         self._loading = None
         self._loaded.connect(self._on_loaded)
         cur = col.get('current', -1)
-        self.setWindowTitle('选集')
-        self.resize(680, 640)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 12)
-        self.head = QLabel()
-        self.head.setObjectName('sectionTitle')
-        self.head.setWordWrap(True)
-        v.addWidget(self.head)
+        self.head = self.title_label
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(18, 10, 18, 14)
         self.sources = None
         if len(col.get('sources') or []) > 1:
             self.sources = Combo()

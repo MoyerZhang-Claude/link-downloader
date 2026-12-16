@@ -12,11 +12,11 @@ import time
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from . import bilibili, comments
-from .ui import Combo, spark_paths
+from .ui import Combo, RoundedDialog, spark_paths
 from .widgets import ElidedLabel
 
 
@@ -69,26 +69,24 @@ def summary_text(n_main, n_sub, n_pics=0, stopped=''):
     return f'没有抓完（{stopped}）：{msg}' if stopped else msg
 
 
-class CommentDialog(QDialog):
+class CommentDialog(RoundedDialog):
     """url：视频链接；title、count：解析结果里已知的标题、评论数（不知道就留空，开始后从网站拿）"""
 
     def __init__(self, win, url, title='', count=0):
-        super().__init__(win)
         self.win, self.url = win, url
         self.count = int(count or 0)
         self.yt = comments.platform_of(url) == 'youtube'
         self.pf = 'YouTube' if self.yt else 'B站'
+        super().__init__(win, title=f'抓取 {self.pf} 评论', min_width=600, resizable=True,
+                         header_margins=(24, 16, 14, 0))
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
         self.running = False
-        self.setWindowTitle('抓取评论')
-        self.setMinimumWidth(600)
         saved = comments.Options.from_dict(win.settings.extra.get('comments'))
 
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 8, 24, 20)
         v.setSpacing(8)
-        v.addWidget(_label(f'抓取 {self.pf} 评论', 'sectionTitle'))
         self.title = ElidedLabel(title or url, 'rowLabel')
         v.addWidget(self.title)
         self.sub = _label(self._count_text(), 'rowDesc')

@@ -8,27 +8,29 @@
 """
 import ctypes
 import math
+import re
 import sys
 import time
 import weakref
 
 import shiboken6
 from PySide6.QtCore import (
-    Property, QAbstractAnimation, QEasingCurve, QEvent, QEventLoop, QObject, QPointF, QPropertyAnimation, QRect, QRectF,
-    QSize, Qt, QTimer, QVariantAnimation, Signal,
+    Property, QAbstractAnimation, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QPropertyAnimation,
+    QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout, QMainWindow,
-    QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
-    QStyleOptionComboBox, QStyleOptionSlider, QStylePainter, QToolTip, QVBoxLayout, QWidget,
+    QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QStyle, QStyledItemDelegate,
+    QStyleOptionButton, QStyleOptionComboBox, QStyleOptionMenuItem, QStyleOptionSlider, QStylePainter, QToolTip,
+    QVBoxLayout, QWidget,
 )
 
 from . import icons, theme
 from .theme import PLATFORM_COLORS, P, c
-from .titlebar import TITLE_H
+from .titlebar import TITLE_H, WIN_RADIUS
 
 
 _font_cache = {}
@@ -59,9 +61,14 @@ def px_metrics(size, weight=None, area='main'):
     return fm
 
 
+def scaled(px, area='main'):
+    """需要随字号变大的尺寸（只放大不缩小，默认 100% 字号下保持原值）。"""
+    return round(px * max(1.0, theme.font_factor(area)))
+
+
 def side_h(h):
     """侧边栏条目的高度：字号调大时跟着变高，免得字被切掉"""
-    return round(h * max(1.0, theme.font_factor('side')))
+    return scaled(h, 'side')
 
 
 def sync_layout(lay, desired):
@@ -270,12 +277,159 @@ class Spark(QWidget):
 
 # ---------------------------------------------------------------- 按钮
 
+def _mix(a, b, t):
+    """按比例 t（0~1）在预乘 Alpha 空间混合两种 QColor，避免透明色与不透明色过渡时中间发红/发暗闪烁。"""
+    t = max(0.0, min(1.0, float(t)))
+    aa, ba = a.alphaF(), b.alphaF()
+    a_out = aa + (ba - aa) * t
+    if a_out <= 1e-6:
+        return QColor(0, 0, 0, 0)
+    r = (a.redF() * aa + (b.redF() * ba - a.redF() * aa) * t) / a_out
+    g = (a.greenF() * aa + (b.greenF() * ba - a.greenF() * aa) * t) / a_out
+    bl = (a.blueF() * aa + (b.blueF() * ba - a.blueF() * aa) * t) / a_out
+    return QColor.fromRgbF(max(0.0, min(1.0, r)), max(0.0, min(1.0, g)), max(0.0, min(1.0, bl)), a_out)
+
+
+def _over(bg, fg):
+    """把半透明前景色 fg 叠到背景色 bg 上，保持按钮实色填充不透出底部投影。"""
+    fa, ba = fg.alphaF(), bg.alphaF()
+    out_a = fa + ba * (1.0 - fa)
+    if out_a <= 1e-6:
+        return QColor(0, 0, 0, 0)
+    r = (fg.redF() * fa + bg.redF() * ba * (1.0 - fa)) / out_a
+    g = (fg.greenF() * fa + bg.greenF() * ba * (1.0 - fa)) / out_a
+    b = (fg.blueF() * fa + bg.blueF() * ba * (1.0 - fa)) / out_a
+    return QColor.fromRgbF(max(0.0, min(1.0, r)), max(0.0, min(1.0, g)), max(0.0, min(1.0, b)), out_a)
+
+
+def _btn_hover_fill():
+    """浅色用柔和暖灰（#efeeea），深色/纯黑用比卡片亮一档的暖灰。"""
+    return c('menu') if (theme.is_dark() and not theme.is_oled()) else c('selected')
+
+
+class _ButtonFX(QObject):
+    """按钮通用交互动效：120ms 柔和悬停过渡 + 按下轻压缩放 + 松手触发克制阻尼晃动回弹。
+    所有 QPushButton 与自绘按钮（IconButton / Chip / SelectButton / UpdateHint）共用。"""
+
+    def __init__(self, btn, wiggle=True):
+        super().__init__(btn)
+        self.btn = btn
+        self._wiggle_on = wiggle
+        self.hover = 0.0
+        self.press = 0.0
+        self.wiggle = 0.0
+        self._ha = self._make_anim(120, QEasingCurve.OutCubic, self._set_hover)
+        self._pa = self._make_anim(80, QEasingCurve.OutCubic, self._set_press)
+        self._wa = self._make_anim(240, QEasingCurve.Linear, self._set_wiggle)
+        btn.setAttribute(Qt.WA_Hover)
+        btn.installEventFilter(self)
+
+    def _make_anim(self, ms, curve, slot):
+        a = QVariantAnimation(self)
+        a.setDuration(ms)
+        a.setEasingCurve(curve)
+        a.valueChanged.connect(slot)
+        return a
+
+    def _set_hover(self, v):
+        self.hover = float(v)
+        self.btn.update()
+
+    def _set_press(self, v):
+        self.press = float(v)
+        self.btn.update()
+
+    def _set_wiggle(self, v):
+        self.wiggle = float(v)
+        self.btn.update()
+
+    def _go(self, anim, cur, target, ms):
+        if anim.state() == QAbstractAnimation.Running and anim.endValue() == target:
+            return
+        if anim.state() != QAbstractAnimation.Running and abs(cur - target) < 1e-3:
+            return
+        anim.stop()
+        anim.setDuration(ms)
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.start()
+
+    def trigger_wiggle(self):
+        if not self._wiggle_on or not self.btn.isEnabled():
+            return
+        self._wa.stop()
+        self.wiggle = 0.0
+        self._wa.setStartValue(0.0)
+        self._wa.setEndValue(1.0)
+        self._wa.start()
+
+    def apply_transform(self, p, rect):
+        """按下微缩 + 触发时的横向微摆与极轻阻尼倾角，始终留在控件边界内不裁切。"""
+        s = 1.0 - 0.03 * self.press
+        dx = 0.0
+        deg = 0.0
+        if 0.0 < self.wiggle < 1.0:
+            t = self.wiggle
+            env = (1.0 - t) ** 1.5
+            wave = math.sin(t * 2.5 * math.pi)
+            s += 0.012 * math.sin(t * math.pi) * (1.0 - t)
+            dx = wave * env * 2.2
+            max_deg = min(2.2, math.degrees(math.atan2(1.3, max(12.0, rect.width() * 0.5))))
+            deg = wave * env * max_deg
+        if abs(s - 1.0) > 1e-4 or abs(dx) > 1e-3 or abs(deg) > 1e-3:
+            cx, cy = rect.center().x(), rect.center().y()
+            p.translate(cx + dx, cy)
+            if abs(deg) > 1e-3:
+                p.rotate(deg)
+            if abs(s - 1.0) > 1e-4:
+                p.scale(s, s)
+            p.translate(-cx, -cy)
+
+    def eventFilter(self, obj, ev):
+        et = ev.type()
+        if et == QEvent.Paint and isinstance(obj, QPushButton):
+            p = QPainter(obj)
+            opt = QStyleOptionButton()
+            obj.initStyleOption(opt)
+            FluentStyle._paint_push_button(opt, p, obj)
+            p.end()
+            return True
+        if et in (QEvent.HoverEnter, QEvent.Enter):
+            if obj.isEnabled():
+                self._go(self._ha, self.hover, 1.0, 120)
+        elif et in (QEvent.HoverLeave, QEvent.Leave):
+            self._go(self._ha, self.hover, 0.0, 140)
+            self._go(self._pa, self.press, 0.0, 120)
+        elif et == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            if obj.isEnabled():
+                self._go(self._pa, self.press, 1.0, 75)
+        elif et == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            self._go(self._pa, self.press, 0.0, 130)
+            if obj.isEnabled() and obj.rect().contains(ev.position().toPoint()):
+                self.trigger_wiggle()
+        elif et == QEvent.EnabledChange and not obj.isEnabled():
+            self._ha.stop()
+            self._pa.stop()
+            self._wa.stop()
+            self.hover = self.press = self.wiggle = 0.0
+            obj.update()
+        return False
+
+
+def attach_button_fx(btn, wiggle=True):
+    fx = getattr(btn, '_vd_fx', None)
+    if fx is None:
+        fx = btn._vd_fx = _ButtonFX(btn, wiggle=wiggle)
+    return fx
+
+
 class _HoverButton(QAbstractButton):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, wiggle=False):
         super().__init__(parent)
         self.setAttribute(Qt.WA_Hover)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
+        self._fx = attach_button_fx(self, wiggle=wiggle)
 
     def _hov(self):
         return self.underMouse() and self.isEnabled()
@@ -284,8 +438,8 @@ class _HoverButton(QAbstractButton):
 class IconButton(_HoverButton):
     """方形图标按钮。variant: ghost（默认，悬停才有底色）/ outline / accent（陶土橙）/ primary（深色）"""
 
-    def __init__(self, icon, tip='', size=32, icon_size=18, variant='ghost', radius=8, parent=None):
-        super().__init__(parent)
+    def __init__(self, icon, tip='', size=32, icon_size=18, variant='ghost', radius=9, parent=None):
+        super().__init__(parent, wiggle=True)
         self._icon, self.variant, self.icon_px, self.radius = icon, variant, icon_size, radius
         self.setFixedSize(size, size)
         self.color_role = None
@@ -301,25 +455,41 @@ class IconButton(_HoverButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        r = QRectF(self.rect()).adjusted(1.5, 1.0, -1.5, -1.5)
+        self._fx.apply_transform(p, r)
         en, down, hov, v = self.isEnabled(), self.isDown(), self._hov(), self.variant
+        ht, pt = (self._fx.hover if en else 0.0), (self._fx.press if en else 0.0)
         border = None
         if v == 'accent':
-            bg = c('accent_off') if not en else c('accent_press' if down else 'accent_hover' if hov else 'accent')
+            bg = c('accent_off') if not en else _mix(_mix(c('accent'), c('accent_hover'), ht), c('accent_press'), pt)
             fg = c('on_accent')
         elif v == 'primary':
-            bg = c('primary_off') if not en else c('primary_hover' if hov or down else 'primary')
+            bg = c('primary_off') if not en else _mix(c('primary'), c('primary_hover'), max(ht, pt))
             fg = c('on_primary')
         else:
-            bg = c('press') if down else c('hover') if hov else None
             if self.isChecked():
                 bg = c('selected')
+            elif v == 'outline':
+                bg = _mix(c('surface'), _btn_hover_fill(), ht) if en else QColor(0, 0, 0, 0)
+                if pt > 0.01:
+                    bg = _mix(bg, c('press'), pt * 0.6)
+            else:
+                base_bg = QColor(c('hover'))
+                base_bg.setAlpha(0)
+                bg = _mix(base_bg, c('hover'), ht)
+                if pt > 0.01:
+                    bg = _mix(bg, c('press'), pt)
             if v == 'outline':
-                border = c('border_focus' if hov else 'border_strong')
-            fg = c(self.color_role) if self.color_role else c('text' if hov or self.isChecked() else 'text3')
+                border = _mix(c('border'), c('border_strong'), ht * 0.55) if en else c('border')
+            fg = c(self.color_role) if self.color_role else _mix(c('text3'), c('text'), 1.0 if self.isChecked() else ht)
             if not en:
                 fg = c('text4')
-        if bg is not None:
+        if v == 'outline' and en and pt < 0.9:
+            sh = QColor(0, 0, 0, round((14 if not theme.is_dark() else 42) * (1.0 - pt)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(sh)
+            p.drawRoundedRect(r.translated(0, 1.0), self.radius, self.radius)
+        if bg.alpha() > 0:
             p.setPen(Qt.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(r, self.radius, self.radius)
@@ -328,7 +498,7 @@ class IconButton(_HoverButton):
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r, self.radius, self.radius)
         s = self.icon_px
-        icons.paint(p, self._icon, QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s), fg,
+        icons.paint(p, self._icon, QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s), fg,
                     2.0 if v in ('accent', 'primary') else 1.75)
 
 
@@ -336,12 +506,12 @@ class Chip(_HoverButton):
     """胶囊按钮（可带图标）。checkable 时勾选后变成淡橙底、橙色字，像 Claude 输入框里打开的工具。"""
 
     def __init__(self, text, icon=None, checkable=False, tip='', height=32, font_px=13, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, wiggle=True)
         self._icon = icon
         self.setText(text)
         self.setCheckable(checkable)
         self.setFont(px_font(font_px))
-        self.setFixedHeight(height)
+        self.setFixedHeight(max(height, px_metrics(font_px).height() + (6 if height <= 26 else 10)))
         if tip:
             self.setToolTip(tip)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -359,27 +529,40 @@ class Chip(_HoverButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        r = QRectF(self.rect()).adjusted(1.5, 1.0, -1.5, -1.5)
+        self._fx.apply_transform(p, r)
         rad = r.height() / 2
-        hov, on = self._hov(), self.isChecked()
+        en, on = self.isEnabled(), self.isChecked()
+        ht, pt = (self._fx.hover if en else 0.0), (self._fx.press if en else 0.0)
         if on:
-            p.setPen(QPen(c('accent', 0.35), 1))
+            p.setPen(QPen(c('accent', 0.35 + 0.12 * ht), 1))
             p.setBrush(c('tint_accent'))
             fg = icon_fg = c('accent')
         else:
-            p.setPen(QPen(c('border_focus' if hov else 'border_strong'), 1))
-            p.setBrush(c('press') if self.isDown() else c('hover') if hov else Qt.NoBrush)
-            fg, icon_fg = c('text' if hov else 'text2'), c('text2' if hov else 'text3')
-        if not self.isEnabled():
+            if en and pt < 0.9 and ht > 0.01:
+                sh = QColor(0, 0, 0, round((12 if not theme.is_dark() else 36) * ht * (1.0 - pt)))
+                p.setPen(Qt.NoPen)
+                p.setBrush(sh)
+                p.drawRoundedRect(r.translated(0, 1.0), rad, rad)
+            base_bg = QColor(_btn_hover_fill())
+            base_bg.setAlpha(0)
+            bg = _mix(base_bg, _btn_hover_fill(), ht)
+            if pt > 0.01:
+                bg = _mix(bg, c('press'), pt * 0.6)
+            p.setPen(QPen(_mix(c('border'), c('border_strong'), 0.45 + 0.35 * ht) if en else c('border'), 1))
+            p.setBrush(bg if bg.alpha() > 0 else Qt.NoBrush)
+            fg = _mix(c('text2'), c('text'), ht)
+            icon_fg = _mix(c('text3'), c('text2'), ht)
+        if not en:
             fg = icon_fg = c('text4')
         p.drawRoundedRect(r, rad, rad)
-        x = 12
+        x = r.left() + 11
         if self._icon:
-            icons.paint(p, self._icon, QRectF(x, (self.height() - 16) / 2, 16, 16), icon_fg)
+            icons.paint(p, self._icon, QRectF(x, r.center().y() - 8, 16, 16), icon_fg)
             x += 22
         p.setPen(fg)
         p.setFont(self.font())
-        p.drawText(QRectF(x, 0, self.width() - x - 10, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft),
+        p.drawText(QRectF(x, r.top(), r.right() - x - 9, r.height()), int(Qt.AlignVCenter | Qt.AlignLeft),
                    self.text())
 
 
@@ -387,10 +570,10 @@ class SelectButton(_HoverButton):
     """文字 + 下拉箭头（像 Claude 输入框下方的模型选择）。点击时调用 on_click 弹出菜单。"""
 
     def __init__(self, text='', icon=None, tip='', parent=None, font_px=13):
-        super().__init__(parent)
+        super().__init__(parent, wiggle=True)
         self._icon = icon
         self.setFont(px_font(font_px))
-        self.setFixedHeight(30)
+        self.setFixedHeight(max(30, px_metrics(font_px).height() + 10))
         self.setText(text)
         if tip:
             self.setToolTip(tip)
@@ -403,28 +586,41 @@ class SelectButton(_HoverButton):
 
     def sizeHint(self):
         fm = QFontMetrics(self.font())
-        return QSize(16 + (22 if self._icon else 0) + min(fm.horizontalAdvance(self.text()), 260) + 22, 30)
+        return QSize(18 + (22 if self._icon else 0) + min(fm.horizontalAdvance(self.text()), 260) + 22, self.height())
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        hov = self._hov()
-        if hov or self.isDown():
-            p.setPen(Qt.NoPen)
-            p.setBrush(c('press' if self.isDown() else 'hover'))
-            p.drawRoundedRect(QRectF(self.rect()), 8, 8)
-        fg = c('text' if hov else 'text2')
-        x = 8
+        r = QRectF(self.rect()).adjusted(1.5, 1.0, -1.5, -1.5)
+        self._fx.apply_transform(p, r)
+        en = self.isEnabled()
+        ht, pt = (self._fx.hover if en else 0.0), (self._fx.press if en else 0.0)
+        if ht > 0.01 or pt > 0.01:
+            if pt < 0.9:
+                sh = QColor(0, 0, 0, round((12 if not theme.is_dark() else 36) * ht * (1.0 - pt)))
+                p.setPen(Qt.NoPen)
+                p.setBrush(sh)
+                p.drawRoundedRect(r.translated(0, 1.0), 10, 10)
+            base_bg = QColor(_btn_hover_fill())
+            base_bg.setAlpha(0)
+            bg = _mix(base_bg, _btn_hover_fill(), max(ht, pt))
+            border = QColor(c('border_strong'))
+            border.setAlphaF(border.alphaF() * 0.65 * max(ht, pt))
+            p.setPen(QPen(border, 1))
+            p.setBrush(bg)
+            p.drawRoundedRect(r, 10, 10)
+        fg = _mix(c('text2'), c('text'), ht) if en else c('text4')
+        x = r.left() + 8
         if self._icon:
-            icons.paint(p, self._icon, QRectF(x, 7, 16, 16), c('text2' if hov else 'text3'))
+            icons.paint(p, self._icon, QRectF(x, r.center().y() - 8, 16, 16), _mix(c('text3'), c('text2'), ht))
             x += 22
         p.setFont(self.font())
         p.setPen(fg)
         fm = QFontMetrics(self.font())
-        avail = self.width() - x - 24
-        p.drawText(QRectF(x, 0, avail, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft),
+        avail = max(10, int(r.right() - x - 22))
+        p.drawText(QRectF(x, r.top(), avail, r.height()), int(Qt.AlignVCenter | Qt.AlignLeft),
                    fm.elidedText(self.text(), Qt.ElideMiddle, avail))
-        icons.paint(p, 'chevron_down', QRectF(self.width() - 21, 8, 14, 14), c('text3'))
+        icons.paint(p, 'chevron_down', QRectF(r.right() - 20, r.center().y() - 7, 14, 14), _mix(c('text3'), c('text2'), ht))
 
 
 class NavItem(_HoverButton):
@@ -498,7 +694,7 @@ class NavItem(_HoverButton):
             p.setPen(Qt.NoPen)
             p.setBrush(c('brand'))
             p.drawRoundedRect(br, br.height() / 2, br.height() / 2)
-            p.setPen(QColor('#ffffff'))
+            p.setPen(c('on_accent'))
             p.setFont(f)
             p.drawText(br, int(Qt.AlignCenter), self.badge)
         if self.collapsed:
@@ -524,13 +720,18 @@ class NavItem(_HoverButton):
 
 
 class SideHeader(_HoverButton):
-    """侧边栏的小标题（「分区 ▾」「最近下载 ▾」），点一下折叠 / 展开；可以带一个右侧的「+」按钮。"""
+    """侧边栏的小标题（「分区 ▾」「最近下载 ▾」），点一下折叠 / 展开（箭头平滑旋转）；可以带一个右侧的「+」按钮。"""
     toggled_open = Signal(bool)
 
     def __init__(self, text, open_=True, plus_tip='', parent=None):
         super().__init__(parent)
         self.setText(text)
-        self.open = open_
+        self.open = bool(open_)
+        self._rot = 0.0 if self.open else -90.0
+        self._ra = QVariantAnimation(self)
+        self._ra.setDuration(160)
+        self._ra.setEasingCurve(QEasingCurve.OutCubic)
+        self._ra.valueChanged.connect(self._set_rot)
         self.setFixedHeight(side_h(30))
         self.setFont(px_font(12, area='side'))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -539,9 +740,16 @@ class SideHeader(_HoverButton):
         if plus_tip:
             self.plus = IconButton('plus', plus_tip, size=26, icon_size=16, radius=7, parent=self)
 
+    def _set_rot(self, v):
+        self._rot = float(v)
+        self.update()
+
     def _flip(self):
         self.open = not self.open
-        self.update()
+        self._ra.stop()
+        self._ra.setStartValue(self._rot)
+        self._ra.setEndValue(0.0 if self.open else -90.0)
+        self._ra.start()
         self.toggled_open.emit(self.open)
 
     def resizeEvent(self, e):
@@ -556,16 +764,137 @@ class SideHeader(_HoverButton):
         p.setPen(c('text2' if hov else 'text3'))
         w = px_metrics(12, area='side').horizontalAdvance(self.text())
         p.drawText(QRectF(10, 0, w + 4, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), self.text())
-        icons.paint(p, 'chevron_down' if self.open else 'chevron_right',
-                    QRectF(10 + w + 4, (self.height() - 12) / 2, 12, 12), c('text3'), 2.0)
+        cr = QRectF(10 + w + 4, (self.height() - 12) / 2, 12, 12)
+        p.save()
+        p.translate(cr.center())
+        p.rotate(self._rot)
+        p.translate(-cr.center())
+        icons.paint(p, 'chevron_down', cr, c('text3'), 2.0)
+        p.restore()
 
 
-class TreeBox(QWidget):
-    """展开的分区：左边一条细竖线，里面是这个分区的视频（像 Claude 侧边栏里展开的项目）。"""
+class CollapsibleBox(QWidget):
+    """平滑展开 / 收缩的纵向裁切容器（可随时打断反转，子控件不被挤压）。"""
+
+    def __init__(self, inner=None, open_=True, parent=None):
+        super().__init__(parent)
+        self._open = bool(open_)
+        self._on_collapsed = None
+        self.content = inner if inner is not None else QWidget(self)
+        self.content.setParent(self)
+        self.content.setObjectName('clear')
+        self.content.installEventFilter(self)
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_step)
+        self._anim.finished.connect(self._on_done)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        if self._open:
+            self.sync_height()
+        else:
+            self.setFixedHeight(0)
+            self.hide()
+
+    def _target_height(self):
+        lay = self.content.layout()
+        if lay is not None:
+            lay.activate()
+            return max(0, lay.sizeHint().height())
+        return max(0, self.content.sizeHint().height())
+
+    def sync_height(self):
+        """内容增删或字号变化时同步容器高度（正在播放收缩/展开动画时同步更新终点）。"""
+        th = self._target_height()
+        self.content.setGeometry(0, 0, max(1, self.width()), th)
+        if self._anim.state() == QAbstractAnimation.Running:
+            if self._open:
+                self._anim.setEndValue(float(th))
+            return
+        if self._open:
+            self.setFixedHeight(th)
+        else:
+            self.setFixedHeight(0)
+
+    def set_open(self, on, animate=True, on_collapsed=None):
+        on = bool(on)
+        self._open = on
+        self._on_collapsed = on_collapsed if not on else None
+        th = self._target_height()
+        self.content.setGeometry(0, 0, max(1, self.width()), th)
+        if not animate:
+            self._anim.stop()
+            if on:
+                self.setFixedHeight(th)
+                self.show()
+            else:
+                self.setFixedHeight(0)
+                self.hide()
+                if self._on_collapsed is not None:
+                    cb, self._on_collapsed = self._on_collapsed, None
+                    cb()
+            return
+        cur = float(self.height() if self.isVisible() else 0)
+        end = float(th if on else 0)
+        if on:
+            self.setFixedHeight(round(cur))
+            self.show()
+        if abs(cur - end) < 1.0:
+            self._anim.stop()
+            self._on_step(end)
+            self._on_done()
+            return
+        self._anim.stop()
+        self._anim.setDuration(190 if on else 155)
+        self._anim.setStartValue(cur)
+        self._anim.setEndValue(end)
+        self._anim.start()
+
+    def _on_step(self, v):
+        h = max(0, round(float(v)))
+        self.setFixedHeight(h)
+        self.update()
+
+    def _on_done(self):
+        if self._open:
+            self.sync_height()
+        else:
+            self.setFixedHeight(0)
+            self.hide()
+            if self._on_collapsed is not None:
+                cb, self._on_collapsed = self._on_collapsed, None
+                cb()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.content and ev.type() == QEvent.LayoutRequest:
+            self.sync_height()
+        return False
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        th = self._target_height()
+        self.content.setGeometry(0, 0, max(1, self.width()), th)
+
+
+class TreeBox(CollapsibleBox):
+    """展开的分区：左边一条细竖线，里面是这个分区的视频（像 Claude 侧边栏里展开的项目），支持平滑展开 / 收缩。"""
+
+    def __init__(self, open_=True, parent=None):
+        inner = QWidget()
+        inner.setObjectName('clear')
+        tv = QVBoxLayout(inner)
+        tv.setContentsMargins(30, 0, 0, 4)
+        tv.setSpacing(0)
+        self.items_layout = tv
+        super().__init__(inner, open_=open_, parent=parent)
 
     def paintEvent(self, e):
+        if self.height() <= 4:
+            return
         p = QPainter(self)
-        p.fillRect(QRectF(20, 2, 1, self.height() - 4), c('border_strong'))
+        th = max(1, self._target_height())
+        col = QColor(c('border_strong'))
+        col.setAlphaF(col.alphaF() * min(1.0, self.height() / th))
+        p.fillRect(QRectF(20, 2, 1, self.height() - 4), col)
 
 
 # ---------------------------------------------------------------- 容器与小部件
@@ -597,6 +926,17 @@ class HLine(QWidget):
         p.fillRect(self.margin, 0, self.width() - 2 * self.margin, 1, c('border'))
 
 
+class VLine(QWidget):
+    def __init__(self, height=20, role='border_strong', parent=None):
+        super().__init__(parent)
+        self.setFixedSize(1, height)
+        self.role = role
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(0, 0, 1, self.height(), c(self.role))
+
+
 class ProgressLine(QWidget):
     """细进度条（6px，圆头）。role 决定颜色；indeterminate 时一段亮条来回流动（合并 / 生成弹幕版）。"""
 
@@ -626,21 +966,26 @@ class ProgressLine(QWidget):
         p.setBrush(c('track'))
         p.drawRoundedRect(r, rad, rad)
         col = c(self.role)
-        if self.value > 0:
-            w = max(r.height(), r.width() * self.value)
+        fill_w = max(r.height(), r.width() * self.value) if self.value > 0 else 0.0
+        if fill_w > 0:
             p.setBrush(col)
-            p.drawRoundedRect(QRectF(0, 0, w, r.height()), rad, rad)
+            p.drawRoundedRect(QRectF(0, 0, fill_w, r.height()), rad, rad)
         if self.indeterminate:
             t = (time.monotonic() % 1.6) / 1.6
-            seg = r.width() * 0.28
-            x = -seg + (r.width() + seg) * t
-            hl = QColor(col)
-            hl.setAlphaF(0.55 if self.value > 0 else 0.9)
-            if self.value > 0:
-                hl = QColor('#ffffff')
-                hl.setAlphaF(0.45)
+            clip = QPainterPath()
+            if fill_w > 0:
+                clip.addRoundedRect(QRectF(0, 0, fill_w, r.height()), rad, rad)
+                seg = max(r.height() * 2, fill_w * 0.32)
+                x = -seg + (fill_w + seg) * t
+                hl = c('on_accent', 0.40)
+            else:
+                clip.addRoundedRect(r, rad, rad)
+                seg = r.width() * 0.28
+                x = -seg + (r.width() + seg) * t
+                hl = QColor(col)
+                hl.setAlphaF(0.9)
+            p.setClipPath(clip)
             p.setBrush(hl)
-            p.setClipRect(r)
             p.drawRoundedRect(QRectF(x, 0, seg, r.height()), rad, rad)
 
 
@@ -698,7 +1043,7 @@ class Toggle(_HoverButton):
         x = r.left() + 2 + (r.width() - d - 4) * t
         p.setBrush(QColor(0, 0, 0, 30))
         p.drawEllipse(QRectF(x, r.top() + 2.6, d, d))
-        p.setBrush(QColor('#ffffff'))
+        p.setBrush(c('on_accent'))
         p.drawEllipse(QRectF(x, r.top() + 2, d, d))
 
 
@@ -782,12 +1127,12 @@ class Avatar(QWidget):
         p.setBrush(c(self.role))
         p.drawEllipse(QRectF(self.rect()))
         if self.text:
-            p.setPen(QColor('#ffffff'))
+            p.setPen(c('on_accent'))
             p.setFont(px_font(int(self.height() * 0.45), 600))
             p.drawText(self.rect(), int(Qt.AlignCenter), self.text)
         else:
             s = self.height() * 0.56
-            icons.paint(p, 'user', QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s), QColor('#ffffff'))
+            icons.paint(p, 'user', QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s), c('on_accent'))
 
 
 class PlatformTag(QWidget):
@@ -797,7 +1142,8 @@ class PlatformTag(QWidget):
         super().__init__(parent)
         self.name = name or '未知'
         self._font = px_font(12)        # 自己留一份：套上样式表以后 self.font() 会变成 13px，字就顶到右边框了
-        self.setFixedSize(QFontMetrics(self._font).horizontalAdvance(self.name) + 26, 22)
+        fm = QFontMetrics(self._font)
+        self.setFixedSize(fm.horizontalAdvance(self.name) + 26, max(22, fm.height() + 5))
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -995,22 +1341,338 @@ def paint_scrollbar(p, w, rect, horizontal, thumb, color_of):
     p.restore()
 
 
+POPUP_SHADOW_L, POPUP_SHADOW_T, POPUP_SHADOW_R, POPUP_SHADOW_B = 10, 6, 10, 12
+POPUP_PAD = 6
+POPUP_RAD = 14
+POPUP_ITEM_RAD = 8
+
+
+def draw_popup_card(p, rect, radius=POPUP_RAD):
+    """画 Claude 风格的圆角弹出浮层（菜单 / 下拉列表共用）：14px 大圆角、柔和阴影、1px 暖灰细边框。"""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    r = QRectF(rect).adjusted(POPUP_SHADOW_L, POPUP_SHADOW_T, -POPUP_SHADOW_R, -POPUP_SHADOW_B)
+    sh = c('shadow')
+    base = sh.alphaF()
+    p.setPen(Qt.NoPen)
+    steps = 8
+    for i in range(1, steps + 1):
+        col = QColor(sh)
+        col.setAlphaF(base * (1 - i / (steps + 1)) ** 2 * 0.36)
+        p.setBrush(col)
+        p.drawRoundedRect(r.adjusted(-i * 0.85, -i * 0.3 + 2.0, i * 0.85, i * 1.05 + 2.0),
+                          radius + i * 0.6, radius + i * 0.6)
+    p.setBrush(c('menu'))
+    p.setPen(QPen(c('border_strong'), 1))
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+    p.restore()
+
+
+def _strip_mnemonic(text):
+    return re.sub(r'&(?!&)', '', text).replace('&&', '&')
+
+
+def _disable_popup_effects():
+    """关闭 Qt 原生菜单 / 下拉框 / 气泡滚出与淡入特效：Windows 下它们会用不透明窗口抓取 WA_TranslucentBackground
+    圆角浮层，导致展开瞬间外圈阴影与圆角留白变成纯黑块。"""
+    for ef in (Qt.UI_AnimateCombo, Qt.UI_AnimateMenu, Qt.UI_FadeMenu, Qt.UI_AnimateTooltip, Qt.UI_FadeTooltip):
+        if QApplication.isEffectEnabled(ef):
+            QApplication.setEffectEnabled(ef, False)
+
+
+def prep_menu(m):
+    """给 QMenu 启用透明圆角窗口与阴影留白（支持所有弹出菜单、子菜单及系统右键菜单）。"""
+    _disable_popup_effects()
+    if m.property('_vd_menu_ready'):
+        return m
+    m.setProperty('_vd_menu_ready', True)
+    m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    m.setAttribute(Qt.WA_TranslucentBackground, True)
+    m.setContentsMargins(POPUP_SHADOW_L + POPUP_PAD, POPUP_SHADOW_T + POPUP_PAD,
+                         POPUP_SHADOW_R + POPUP_PAD, POPUP_SHADOW_B + POPUP_PAD)
+    return m
+
+
 class FluentStyle(QProxyStyle):
-    """全局样式（包在 Fusion 外面）：原生滚动条（日志、选集列表、网盘文件树、下拉列表、输入框里的）
-    也画成 Claude 款，和自绘滚动区的 FluentBar 一模一样。
-    注意：样式表里不能再写 QScrollBar 的规则——写了就由样式表自己画，这里接不到。"""
+    """全局样式（包在 Fusion 外面）：原生滚动条和弹出菜单都画成 Claude 款。
+    注意：样式表里不能再写 QScrollBar / QMenu 的规则——写了就由样式表自己画，这里接不到。"""
 
     def pixelMetric(self, m, opt=None, w=None):
-        if m == QStyle.PixelMetric.PM_ScrollBarExtent:
+        PM = QStyle.PixelMetric
+        if m == PM.PM_ScrollBarExtent:
             return SCROLL_LANE
-        if m == QStyle.PixelMetric.PM_ScrollBarSliderMin:
+        if m == PM.PM_ScrollBarSliderMin:
             return SCROLL_MIN_THUMB
+        if m in (PM.PM_MenuPanelWidth, PM.PM_MenuHMargin, PM.PM_MenuVMargin):
+            return 0
+        if m == PM.PM_SubMenuOverlap:
+            return POPUP_SHADOW_L + POPUP_SHADOW_R - 4
         return super().pixelMetric(m, opt, w)
 
     def styleHint(self, h, opt=None, w=None, ret=None):
         if h == QStyle.StyleHint.SH_ScrollBar_Transient:
             return 0
+        if h == QStyle.StyleHint.SH_ComboBox_Popup:
+            return 0
         return super().styleHint(h, opt, w, ret)
+
+    @staticmethod
+    def _is_menu_header(opt):
+        MT = QStyleOptionMenuItem.MenuItemType
+        return (not (opt.state & QStyle.StateFlag.State_Enabled) and opt.icon.isNull()
+                and opt.checkType == QStyleOptionMenuItem.CheckType.NotCheckable and opt.menuItemType == MT.Normal)
+
+    def sizeFromContents(self, ct, opt, sz, w=None):
+        if ct == QStyle.ContentsType.CT_PushButton and isinstance(opt, QStyleOptionButton):
+            kind = w.objectName() if w is not None else ''
+            compact = bool(w is not None and w.property('compact'))
+            base_font = w.font() if w is not None else QApplication.font()
+            f = px_font(12) if kind == 'small' else (px_font(13, 600) if kind in ('primary', 'accent', 'done') else base_font)
+            fm = QFontMetrics(f)
+            text = _strip_mnemonic(opt.text)
+            tw = fm.horizontalAdvance(text) if text else 0
+            iw = (opt.iconSize.width() if opt.iconSize.isValid() else 16) if not opt.icon.isNull() else 0
+            gap = 6 if (iw and tw) else 0
+            if kind == 'link':
+                return QSize(tw + iw + gap + 12, max(26, fm.height() + 10))
+            px = 10 if kind in ('small', 'ghost') else (13 if compact else 15)
+            py = 10 if (kind == 'small' or compact) else 14
+            min_h = 28 if kind == 'small' else (30 if compact else 34)
+            return QSize(tw + iw + gap + px * 2 + 4, max(min_h, fm.height() + py) + 2)
+        if ct == QStyle.ContentsType.CT_MenuItem and isinstance(opt, QStyleOptionMenuItem):
+            MT = QStyleOptionMenuItem.MenuItemType
+            if opt.menuItemType == MT.Separator:
+                return QSize(max(sz.width(), 120), 11)
+            if opt.menuItemType == MT.Scroller:
+                return QSize(max(sz.width(), 120), 20)
+            text = opt.text
+            tab = text.find('\t')
+            label = _strip_mnemonic(text[:tab] if tab >= 0 else text)
+            shortcut = text[tab + 1:] if tab >= 0 else ''
+            fm = QFontMetrics(opt.font)
+            if self._is_menu_header(opt):
+                lines = label.split('\n')
+                if len(lines) > 1:
+                    f1 = QFont(opt.font)
+                    f1.setWeight(QFont.Medium)
+                    fm1, fm2 = QFontMetrics(f1), QFontMetrics(px_font(12))
+                    tw = max(fm1.horizontalAdvance(lines[0]), *(fm2.horizontalAdvance(x) for x in lines[1:]))
+                    h = fm1.height() + sum(fm2.height() + 2 for _ in lines[1:]) + 16
+                    return QSize(tw + 24, max(46, h))
+                return QSize(fm.horizontalAdvance(label) + 24, max(28, fm.height() + 10))
+            left = 10 + (16 + 9 if not opt.icon.isNull() else 0)
+            right = 12
+            if shortcut:
+                right += fm.horizontalAdvance(shortcut) + 28
+            elif opt.menuItemType == MT.SubMenu:
+                right += 24
+            elif opt.checkType != QStyleOptionMenuItem.CheckType.NotCheckable:
+                right += 26
+            return QSize(left + fm.horizontalAdvance(label) + right, max(32, fm.height() + 12))
+        return super().sizeFromContents(ct, opt, sz, w)
+
+    def drawPrimitive(self, pe, opt, p, w=None):
+        PE = QStyle.PrimitiveElement
+        if pe in (PE.PE_PanelMenu, PE.PE_FrameMenu) and isinstance(w, QMenu):
+            if pe == PE.PE_PanelMenu:
+                draw_popup_card(p, opt.rect)
+            return
+        super().drawPrimitive(pe, opt, p, w)
+
+    def drawControl(self, ce, opt, p, w=None):
+        CE = QStyle.ControlElement
+        if ce == CE.CE_MenuEmptyArea:
+            return
+        if ce == CE.CE_MenuItem and isinstance(opt, QStyleOptionMenuItem):
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing)
+            MT = QStyleOptionMenuItem.MenuItemType
+            r = QRectF(opt.rect)
+            if opt.menuItemType == MT.Separator:
+                y = round(r.center().y()) + 0.5
+                p.setPen(QPen(c('border'), 1))
+                p.drawLine(QPointF(r.left() + 10, y), QPointF(r.right() - 10, y))
+                p.restore()
+                return
+            if opt.menuItemType == MT.Scroller:
+                name = 'chevron_up' if (opt.state & QStyle.StateFlag.State_UpArrow) else 'chevron_down'
+                icons.paint(p, name, QRectF(r.center().x() - 6, r.center().y() - 6, 12, 12), c('text3'), 1.8)
+                p.restore()
+                return
+            enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+            selected = bool(opt.state & QStyle.StateFlag.State_Selected) and enabled
+            is_header = self._is_menu_header(opt)
+            if selected:
+                p.setPen(Qt.NoPen)
+                p.setBrush(c('menu_hover'))
+                p.drawRoundedRect(r.adjusted(0, 1, 0, -1), POPUP_ITEM_RAD, POPUP_ITEM_RAD)
+            text = opt.text
+            tab = text.find('\t')
+            label = text[:tab] if tab >= 0 else text
+            shortcut = text[tab + 1:] if tab >= 0 else ''
+            if is_header and '\n' in label:
+                lines = _strip_mnemonic(label).split('\n')
+                f1 = QFont(opt.font)
+                f1.setWeight(QFont.Medium)
+                f2 = px_font(12)
+                fm1, fm2 = QFontMetrics(f1), QFontMetrics(f2)
+                y0 = r.top() + 8
+                p.setFont(f1)
+                p.setPen(c('text3'))
+                p.drawText(QRectF(r.left() + 10, y0, r.width() - 20, fm1.height()),
+                           int(Qt.AlignLeft | Qt.AlignVCenter), fm1.elidedText(lines[0], Qt.ElideRight, int(r.width() - 20)))
+                p.setFont(f2)
+                p.setPen(c('text3'))
+                y = y0 + fm1.height() + 2
+                for line in lines[1:]:
+                    p.drawText(QRectF(r.left() + 10, y, r.width() - 20, fm2.height()),
+                               int(Qt.AlignLeft | Qt.AlignVCenter), fm2.elidedText(line, Qt.ElideRight, int(r.width() - 20)))
+                    y += fm2.height() + 2
+                p.restore()
+                return
+            x = r.left() + 10
+            if not opt.icon.isNull():
+                ic_sz = 16
+                pm = opt.icon.pixmap(ic_sz, ic_sz)
+                if not enabled:
+                    p.save()
+                    p.setOpacity(0.45)
+                p.drawPixmap(QRectF(x, r.top() + (r.height() - ic_sz) / 2, ic_sz, ic_sz), pm, QRectF(pm.rect()))
+                if not enabled:
+                    p.restore()
+                x += ic_sz + 9
+            right_edge = r.right() - 10
+            if opt.menuItemType == MT.SubMenu:
+                icons.paint(p, 'chevron_right', QRectF(right_edge - 14, r.top() + (r.height() - 14) / 2, 14, 14),
+                            c('text3'), 1.75)
+                right_edge -= 20
+            elif shortcut:
+                p.setFont(opt.font)
+                p.setPen(c('text3'))
+                sw = QFontMetrics(opt.font).horizontalAdvance(shortcut)
+                p.drawText(QRectF(right_edge - sw, r.top(), sw, r.height()),
+                           int(Qt.AlignRight | Qt.AlignVCenter), shortcut)
+                right_edge -= sw + 16
+            elif opt.checkType != QStyleOptionMenuItem.CheckType.NotCheckable:
+                if opt.checked:
+                    icons.paint(p, 'check', QRectF(right_edge - 15, r.top() + (r.height() - 15) / 2, 15, 15),
+                                c('accent'), 2.0)
+                right_edge -= 22
+            p.setFont(opt.font)
+            p.setPen(c('text' if enabled else ('text3' if is_header else 'text4')))
+            clean = _strip_mnemonic(label)
+            avail = max(10, int(right_edge - x))
+            p.drawText(QRectF(x, r.top(), avail, r.height()), int(Qt.AlignLeft | Qt.AlignVCenter),
+                       QFontMetrics(opt.font).elidedText(clean, Qt.ElideRight, avail))
+            p.restore()
+            return
+        super().drawControl(ce, opt, p, w)
+
+    @staticmethod
+    def _paint_push_button(opt, p, w):
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        kind = w.objectName() if w is not None else ''
+        compact = bool(w is not None and w.property('compact'))
+        en = bool(opt.state & QStyle.StateFlag.State_Enabled)
+        hov_flag = bool(opt.state & QStyle.StateFlag.State_MouseOver) and en
+        down_flag = bool(opt.state & QStyle.StateFlag.State_Sunken) and en
+        fx = getattr(w, '_vd_fx', None) if w is not None else None
+        ht = fx.hover if (fx is not None and en) else (1.0 if hov_flag else 0.0)
+        pt = fx.press if (fx is not None and en) else (1.0 if down_flag else 0.0)
+        r = QRectF(opt.rect).adjusted(1.5, 1.0, -1.5, -2.0)
+        if fx is not None:
+            fx.apply_transform(p, r)
+        rad = 8.5 if (kind == 'small' or compact) else 10.0
+        bold = kind in ('primary', 'accent', 'done')
+        base_font = QFont(w.font()) if w is not None else QFont(QApplication.font())
+        font = px_font(12) if kind == 'small' else (px_font(13, 600) if bold else base_font)
+        if kind == 'link':
+            if hov_flag:
+                font.setUnderline(True)
+            fg = _mix(c('text3'), c('text'), ht) if en else c('text4')
+            bg = border = None
+            shadow = False
+        elif kind == 'primary':
+            bg = c('primary_off') if not en else _mix(c('primary'), c('primary_hover'), max(ht, pt))
+            fg = c('on_primary')
+            border = None
+            shadow = en
+        elif kind == 'accent':
+            bg = c('accent_off') if not en else _mix(_mix(c('accent'), c('accent_hover'), ht), c('accent_press'), pt)
+            fg = c('on_accent')
+            border = None
+            shadow = en
+        elif kind == 'done':
+            bg = c('ok') if en else c('primary_off')
+            fg = c('on_primary') if theme.is_dark() else c('on_accent')
+            border = None
+            shadow = en
+        elif kind == 'ghost':
+            base = QColor(c('hover'))
+            base.setAlpha(0)
+            bg = _mix(_mix(base, c('hover'), ht), c('press'), pt) if en else None
+            fg = _mix(c('text2'), c('text'), ht) if en else c('text4')
+            border = None
+            shadow = False
+        elif kind == 'danger':
+            if en:
+                hov_bg = _over(c('surface'), c('tint_err'))
+                bg = _mix(c('surface'), hov_bg, ht)
+                if pt > 0.01:
+                    bg = _mix(bg, _over(hov_bg, c('tint_err')), pt)
+                border = _mix(c('border'), c('err', 0.45), ht)
+                fg = c('err')
+            else:
+                bg, border, fg = None, c('border'), c('text4')
+            shadow = en
+        else:
+            # 默认卡片按钮（复刻图 1：10px 圆角、柔和暖灰悬停填充、克制细边框与微投影）
+            if en:
+                bg = _mix(c('surface'), _btn_hover_fill(), ht)
+                if pt > 0.01:
+                    bg = _mix(bg, _over(bg, c('press')), pt)
+                border = _mix(c('border'), c('border_strong'), 0.35 + 0.35 * ht)
+                fg = c('text')
+            else:
+                bg, border, fg = None, c('border'), c('text4')
+            shadow = en
+        if shadow and pt < 0.9:
+            alpha = round((14 if not theme.is_dark() else 42) * (1.0 - pt))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, alpha))
+            p.drawRoundedRect(r.translated(0, 1.1), rad, rad)
+        if bg is not None and bg.alpha() > 0:
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, rad, rad)
+        if border is not None:
+            p.setPen(QPen(border, 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r, rad, rad)
+        text = _strip_mnemonic(opt.text)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        tw = fm.horizontalAdvance(text) if text else 0
+        has_icon = not opt.icon.isNull()
+        ic_w = (opt.iconSize.width() if opt.iconSize.isValid() else 16) if has_icon else 0
+        ic_h = (opt.iconSize.height() if opt.iconSize.isValid() else 16) if has_icon else 0
+        gap = 6 if (has_icon and tw) else 0
+        total = ic_w + gap + tw
+        x = r.center().x() - total / 2
+        if has_icon:
+            pm = opt.icon.pixmap(ic_w, ic_h)
+            if not en:
+                p.save()
+                p.setOpacity(0.42)
+            p.drawPixmap(QRectF(x, r.center().y() - ic_h / 2, ic_w, ic_h), pm, QRectF(pm.rect()))
+            if not en:
+                p.restore()
+            x += ic_w + gap
+        if text:
+            p.setPen(fg)
+            p.drawText(QRectF(x, r.top(), tw + 2, r.height()), int(Qt.AlignVCenter | Qt.AlignLeft), text)
+        p.restore()
 
     @staticmethod
     def _bar_rect(opt, sc):
@@ -1224,8 +1886,10 @@ class SmoothScrollArea(QScrollArea):
             self.overlay = FluentBar(self)
             # 滚动条的位置一直留着（内容放得下、滚动条不显示时也留着，内容不会左右跳）
             self.setViewportMargins(FluentBar.LANE if bar == 'fluent_center' else 0, 0, FluentBar.LANE, 0)
-        else:
+        elif bar:
             self.overlay = _OverlayBar(self)
+        else:
+            self.overlay = None
 
     def _apply(self, v):
         self._moving = True
@@ -1265,7 +1929,7 @@ class SmoothScrollArea(QScrollArea):
     def wheelEvent(self, e):
         vbar = self.verticalScrollBar()
         dy, pd = e.angleDelta().y(), e.pixelDelta()
-        if vbar.maximum() <= vbar.minimum():
+        if self.overlay is None or vbar.maximum() <= vbar.minimum():
             hbar = self.horizontalScrollBar()
             if hbar.maximum() > hbar.minimum() and dy:      # 只能横着滚的（历史记录页的筛选条）：滚轮横向滚
                 hbar.setValue(hbar.value() - round(dy / 120 * 60))
@@ -1292,6 +1956,8 @@ class SmoothScrollArea(QScrollArea):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if self.overlay is None:
+            return
         if isinstance(self.overlay, FluentBar):
             w = FluentBar.LANE
             self.overlay.setGeometry(self.width() - w, 0, w, self.height())
@@ -1401,11 +2067,15 @@ class IconTag(QWidget):
     def text(self):
         return self._text
 
+    @staticmethod
+    def _height():
+        return max(22, px_metrics(12).height() + 5)
+
     def sizeHint(self):
-        return QSize(px_metrics(12).horizontalAdvance(self._text) + 14 + 13 + 5, 22)
+        return QSize(px_metrics(12).horizontalAdvance(self._text) + 14 + 13 + 5, self._height())
 
     def minimumSizeHint(self):
-        return QSize(min(90, self.sizeHint().width()), 22)
+        return QSize(min(90, self.sizeHint().width()), self._height())
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -1421,14 +2091,94 @@ class IconTag(QWidget):
         p.drawText(QRectF(7 + 13 + 5, 0, room + 7, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), text)
 
 
+class _ComboDelegate(QStyledItemDelegate):
+    """下拉列表每一项：8px 圆角悬停条 + 紧凑行高 + 当前选中项右侧陶土橙对勾。"""
+
+    def __init__(self, combo):
+        super().__init__(combo)
+        self.combo = combo
+
+    def sizeHint(self, opt, index):
+        fm = QFontMetrics(opt.font)
+        text = str(index.data(Qt.DisplayRole) or '')
+        icon = index.data(Qt.DecorationRole)
+        left = 10 + (16 + 9 if icon is not None and not icon.isNull() else 0)
+        return QSize(left + fm.horizontalAdvance(text) + 34, max(32, fm.height() + 12))
+
+    def paint(self, p, opt, index):
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(opt.rect)
+        enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+        hovered = bool(opt.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver)) and enabled
+        if hovered:
+            p.setPen(Qt.NoPen)
+            p.setBrush(c('menu_hover'))
+            p.drawRoundedRect(r.adjusted(0, 1, 0, -1), POPUP_ITEM_RAD, POPUP_ITEM_RAD)
+        x = r.left() + 10
+        icon = index.data(Qt.DecorationRole)
+        if icon is not None and not icon.isNull():
+            sz = 16
+            pm = icon.pixmap(sz, sz)
+            p.drawPixmap(QRectF(x, r.top() + (r.height() - sz) / 2, sz, sz), pm, QRectF(pm.rect()))
+            x += sz + 9
+        right = r.right() - 10
+        if index.row() == self.combo.currentIndex() and enabled:
+            icons.paint(p, 'check', QRectF(right - 15, r.top() + (r.height() - 15) / 2, 15, 15), c('accent'), 2.0)
+        right -= 22
+        p.setFont(opt.font)
+        p.setPen(c('text' if enabled else 'text4'))
+        text = str(index.data(Qt.DisplayRole) or '')
+        avail = max(10, int(right - x))
+        p.drawText(QRectF(x, r.top(), avail, r.height()), int(Qt.AlignLeft | Qt.AlignVCenter),
+                   QFontMetrics(opt.font).elidedText(text, Qt.ElideRight, avail))
+        p.restore()
+
+
+class _PopupCardFilter(QObject):
+    """给 QComboBox 弹出容器画圆角浮层卡片与柔和阴影。"""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Paint:
+            p = QPainter(obj)
+            draw_popup_card(p, obj.rect())
+            p.end()
+            return True
+        return False
+
+
 class Combo(QComboBox):
-    """下拉框：下拉列表用圆角高亮的样式（需要 QStyledItemDelegate 才会套用样式表）。"""
+    """下拉框：弹出列表与菜单统一的 14px 圆角浮层 + 柔和阴影 + 右侧勾选。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setItemDelegate(QStyledItemDelegate(self))
+        _disable_popup_effects()
+        self.setItemDelegate(_ComboDelegate(self))
         self.setCursor(Qt.PointingHandCursor)
         self.setMaxVisibleItems(12)      # 选项多（如很多音轨）时最多显示 12 行，其余滚动
+        v = self.view()
+        v.setFrameShape(QFrame.NoFrame)
+        v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v.setVerticalScrollMode(v.ScrollMode.ScrollPerPixel)
+        v.setAutoFillBackground(False)
+        v.viewport().setAutoFillBackground(False)
+        for sb in (v.verticalScrollBar(), v.horizontalScrollBar()):
+            # QScrollBar 默认带 WA_OpaquePaintEvent，在 WA_TranslucentBackground 弹出窗口里
+            # 会阻止底下的圆角卡片先重绘，导致自绘透明轨道的滚动条区域露出纯黑块
+            sb.setAttribute(Qt.WA_OpaquePaintEvent, False)
+            sb.setAttribute(Qt.WA_NoSystemBackground, True)
+            sb.setAutoFillBackground(False)
+        box = v.window()
+        if box is not None and box is not self:
+            box.setWindowFlags(box.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+            box.setAttribute(Qt.WA_TranslucentBackground, True)
+            box.setAutoFillBackground(False)
+            lay = box.layout()
+            if lay is not None:
+                lay.setContentsMargins(POPUP_SHADOW_L + POPUP_PAD, POPUP_SHADOW_T + POPUP_PAD,
+                                       POPUP_SHADOW_R + POPUP_PAD, POPUP_SHADOW_B + POPUP_PAD)
+            self._box_filter = _PopupCardFilter(box)
+            box.installEventFilter(self._box_filter)
 
     def paintEvent(self, _e):
         # 和 Qt 自己画的一样，只是文字放不下时用省略号（Qt 是直接切掉，「1.3 Mbps」会变成「1.3 Mb」）
@@ -1449,9 +2199,35 @@ class Combo(QComboBox):
     def showPopup(self):
         # 展开的列表不比最长的一项窄（窗口窄时下拉框也窄，不然在列表里还是看不全）
         v = self.view()
-        bar = v.verticalScrollBar().sizeHint().width() if self.count() > self.maxVisibleItems() else 0
-        v.setMinimumWidth(min(560, max(self.width() - 2, v.sizeHintForColumn(0) + 12 + bar)))
+        has_scroll = self.count() > self.maxVisibleItems()
+        bar = SCROLL_LANE + 2 if has_scroll else 0
+        content_w = max(0, v.sizeHintForColumn(0))
+        card_w = min(560, max(self.width(), content_w + bar + 2 * POPUP_PAD))
+        rows = max(1, min(self.count(), self.maxVisibleItems()))
+        row_h = max(32, QFontMetrics(v.font()).height() + 12)
+        bw = card_w + POPUP_SHADOW_L + POPUP_SHADOW_R
+        bh = rows * row_h + POPUP_SHADOW_T + POPUP_SHADOW_B + 2 * POPUP_PAD
+        v.setMinimumWidth(0)
+        _disable_popup_effects()
         super().showPopup()
+        box = v.window()
+        if box is not None and box is not self:
+            below = self.mapToGlobal(QPoint(0, self.height()))
+            above = self.mapToGlobal(QPoint(0, 0))
+            scr = self.screen().availableGeometry() if self.screen() else None
+            card_h = bh - POPUP_SHADOW_T - POPUP_SHADOW_B
+            nx = below.x() - POPUP_SHADOW_L
+            if scr is not None and below.y() + 4 + card_h > scr.bottom() and above.y() - 4 - card_h >= scr.top():
+                ny = above.y() - bh + POPUP_SHADOW_B - 4
+            else:
+                ny = below.y() + 4 - POPUP_SHADOW_T
+            if scr is not None:
+                nx = max(scr.left() - POPUP_SHADOW_L + 4, min(nx, scr.right() - bw + POPUP_SHADOW_R - 4))
+                ny = max(scr.top() - POPUP_SHADOW_T + 4, min(ny, scr.bottom() - bh + POPUP_SHADOW_B - 4))
+            box.setGeometry(nx, ny, bw, bh)
+            box.update()
+            if has_scroll and self.currentIndex() >= 0:
+                v.scrollTo(self.model().index(self.currentIndex(), 0))
 
 
 # ---------------------------------------------------------------- 输入框
@@ -1606,6 +2382,7 @@ class Toast(QWidget):
 
     def _set_opacity(self, v):
         self._opacity = v
+        self.place()
         self.update()
 
     opacity = Property(float, _get_opacity, _set_opacity)
@@ -1617,7 +2394,7 @@ class Toast(QWidget):
         fm = QFontMetrics(self.font())
         max_w = max(240, (self.parentWidget().width() if self.parentWidget() else 800) - 120)
         self._shown = fm.elidedText(text, Qt.ElideMiddle, max_w - 64)
-        self.resize(fm.horizontalAdvance(self._shown) + 64, 40)
+        self.resize(fm.horizontalAdvance(self._shown) + 64, max(40, fm.height() + 18))
         self.place()
         self.raise_()
         self.show()
@@ -1627,7 +2404,8 @@ class Toast(QWidget):
     def place(self):
         parent = self.parentWidget()
         if parent:
-            self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - self.bottom)
+            dy = round((1.0 - self._opacity) * 8)
+            self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - self.bottom + dy)
 
     def _fade(self, target):
         self._anim.stop()
@@ -1704,6 +2482,112 @@ class NoticeBar(Card):
             self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - self.bottom)
 
 
+class DropOverlay(QWidget):
+    """拖入 .torrent 种子文件或二维码图片时覆盖在窗口上的柔光提示层，不拦截鼠标事件。"""
+
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+        self._kind = 'torrent'
+        self._count = 1
+        self._opacity = 0.0
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._anim = QPropertyAnimation(self, b'opacity', self)
+        self._anim.setDuration(120)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        host.installEventFilter(self)
+        self.hide()
+
+    def _get_opacity(self):
+        return self._opacity
+
+    def _set_opacity(self, v):
+        self._opacity = v
+        self.update()
+
+    opacity = Property(float, _get_opacity, _set_opacity)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.host and ev.type() == QEvent.Resize and self.isVisible():
+            self.setGeometry(self.host.rect())
+        return False
+
+    def show_kind(self, kind, count=1):
+        self._kind, self._count = kind, max(1, count)
+        self.setGeometry(self.host.rect())
+        if not self.isVisible():
+            self._anim.stop()
+            self._opacity = 0.0
+            self.show()
+            self.raise_()
+            self._anim.setStartValue(0.0)
+            self._anim.setEndValue(1.0)
+            self._anim.start()
+        else:
+            self.raise_()
+            self.update()
+
+    def dismiss(self):
+        self._anim.stop()
+        self._opacity = 0.0
+        if self.isVisible():
+            self.hide()
+
+    def paintEvent(self, e):
+        if self._opacity <= 0.01:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(self._opacity)
+        win = self.window()
+        if (win is not None and win.testAttribute(Qt.WA_TranslucentBackground)
+                and not win.isMaximized() and not win.isFullScreen()):
+            sp = QPainterPath()
+            sp.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), WIN_RADIUS, WIN_RADIUS)
+            p.fillPath(sp, c('scrim'))
+        else:
+            p.fillRect(self.rect(), c('scrim'))
+        cw = min(380, max(260, self.width() - 64))
+        ch = max(172, px_metrics(16, 600).height() + px_metrics(12).height() + 118)
+        cx = (self.width() - cw) / 2
+        cy = max(TITLE_H + 16, (self.height() - ch) / 2)
+        card = QRectF(cx, cy, cw, ch)
+        p.setPen(Qt.NoPen)
+        p.setBrush(c('panel'))
+        p.drawRoundedRect(card, 20, 20)
+        pen = QPen(c('brand', 0.78), 1.5, Qt.DashLine)
+        pen.setDashPattern([5, 4])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(card.adjusted(1, 1, -1, -1), 20, 20)
+        ft = px_font(16, 600)
+        fs_sub = px_font(12)
+        th, sh = QFontMetrics(ft).height(), QFontMetrics(fs_sub).height()
+        total_h = 52 + 16 + th + 6 + sh
+        top = card.top() + (card.height() - total_h) / 2
+        # 图标圆底 + 居中标题 / 说明
+        badge = QRectF(card.center().x() - 26, top, 52, 52)
+        p.setPen(Qt.NoPen)
+        p.setBrush(c('tint_accent'))
+        p.drawEllipse(badge)
+        icon = 'magnet' if self._kind == 'torrent' else 'qr'
+        icons.paint(p, icon, QRectF(badge.center().x() - 12, badge.center().y() - 12, 24, 24), c('accent'), 1.85)
+        n = self._count
+        if self._kind == 'torrent':
+            title = f'松开以打开 {n} 个种子文件' if n > 1 else '松开以打开种子文件'
+            sub = '自动解析 .torrent 文件列表'
+        else:
+            title = f'松开以识别 {n} 张图片里的二维码' if n > 1 else '松开以识别图片里的二维码'
+            sub = '自动提取网盘分享或视频链接并开始解析'
+        ty = badge.bottom() + 16
+        p.setFont(ft)
+        p.setPen(c('text'))
+        p.drawText(QRectF(card.left() + 16, ty, card.width() - 32, th), int(Qt.AlignCenter), title)
+        p.setFont(fs_sub)
+        p.setPen(c('text3'))
+        p.drawText(QRectF(card.left() + 16, ty + th + 6, card.width() - 32, sh), int(Qt.AlignCenter), sub)
+
+
 # ---------------------------------------------------------------- 窗口内的模态面板（设置）
 
 class Overlay(QWidget):
@@ -1715,17 +2599,32 @@ class Overlay(QWidget):
         self.host = host
         self.pref = (width, height)
         self.panel = Card(radius=16, fill='panel', border='border_strong', parent=self)
+        self._enter = 1.0
+        self._target_y = 0
+        self._enter_anim = QPropertyAnimation(self, b'enter_progress', self)
+        self._enter_anim.setDuration(130)
+        self._enter_anim.setEasingCurve(QEasingCurve.OutCubic)
         self.setFocusPolicy(Qt.StrongFocus)
         host.installEventFilter(self)
         self.hide()
+
+    def _get_enter(self):
+        return self._enter
+
+    def _set_enter(self, v):
+        self._enter = v
+        if self.isVisible():
+            self.panel.move(self.panel.x(), self._target_y + round((1.0 - v) * 8))
+        self.update()
+
+    enter_progress = Property(float, _get_enter, _set_enter)
 
     def eventFilter(self, obj, ev):
         if obj is self.host and ev.type() == QEvent.Resize and self.isVisible():
             self._layout()
         return False
 
-    def _layout(self):
-        self.setGeometry(self.host.rect())
+    def _panel_rect(self):
         w = min(self.pref[0], self.width() - 48)
         want = self.pref[1]
         if not want:                    # 高度没指定：按内容来（对话框）
@@ -1735,22 +2634,47 @@ class Overlay(QWidget):
         # 窗口矮的时候面板也不要伸进最上面的标题栏那一行：右上角的最小化 / 关闭按钮会压在面板角上
         top = TITLE_H + 8
         h = min(want, self.height() - top - 24)
-        self.panel.setGeometry((self.width() - w) // 2, max(top, (self.height() - h) // 2), w, h)
+        return QRect((self.width() - w) // 2, max(top, (self.height() - h) // 2), w, h)
+
+    def _layout(self):
+        self.setGeometry(self.host.rect())
+        r = self._panel_rect()
+        self._target_y = r.y()
+        dy = round((1.0 - self._enter) * 8) if self._enter < 1.0 else 0
+        self.panel.setGeometry(r.x(), r.y() + dy, r.width(), r.height())
 
     def open(self):
+        self._enter_anim.stop()
+        self._enter = 0.0
         self._layout()
         self.show()
         self.raise_()
         self.setFocus()
+        self._enter_anim.setStartValue(0.0)
+        self._enter_anim.setEndValue(1.0)
+        self._enter_anim.start()
 
     def close_panel(self):
+        self._enter_anim.stop()
+        self._enter = 1.0
         if self.isVisible():
             self.hide()
             self.closed.emit()
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.fillRect(self.rect(), c('scrim'))
+        scrim = c('scrim')
+        if self._enter < 1.0:
+            scrim.setAlphaF(scrim.alphaF() * self._enter)
+        win = self.window()
+        if (win is not None and win.testAttribute(Qt.WA_TranslucentBackground)
+                and not win.isMaximized() and not win.isFullScreen()):
+            p.setRenderHint(QPainter.Antialiasing)
+            sp = QPainterPath()
+            sp.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), WIN_RADIUS, WIN_RADIUS)
+            p.fillPath(sp, scrim)
+        else:
+            p.fillRect(self.rect(), scrim)
 
     scrim_closes = True         # 点面板外面的遮罩是否关闭（进行到一半不能误关的对话框设成 False）
 
@@ -1906,15 +2830,16 @@ def _dwm(hwnd, attr, value):
 
 
 def style_window(w, caption_role='bg'):
-    """Win11：标题栏和窗口同色（深色模式下标题栏也变深）。"""
+    """Win11：标题栏和窗口同色（深色模式下标题栏也变深），启用原生圆角与 1px 细边框。"""
     if sys.platform != 'win32':
         return
     try:
         hwnd = int(w.winId())
         _dwm(hwnd, 20, 1 if theme.is_dark() else 0)     # 深色标题栏按钮
+        _dwm(hwnd, 33, 2)                               # DWMWCP_ROUND：标准圆角
         _dwm(hwnd, 35, _colorref(caption_role))        # 标题栏背景
         _dwm(hwnd, 36, _colorref('text'))               # 标题文字
-        _dwm(hwnd, 34, _colorref('border_strong'))      # 窗口边框
+        _dwm(hwnd, 34, _colorref('border_strong'))      # 1px 窗口边框
     except Exception:  # noqa: BLE001 - 旧系统不支持
         pass
 
@@ -1930,26 +2855,345 @@ def round_popup(w):
         pass
 
 
+TIP_SHADOW_L, TIP_SHADOW_T, TIP_SHADOW_R, TIP_SHADOW_B = 8, 5, 8, 10
+TIP_PAD_X, TIP_PAD_Y, TIP_RAD = 10, 6, 9
+
+
+def prep_tooltip(w):
+    """给 QTipLabel 启用透明抗锯齿圆角窗口与紧凑内边距（Win10 / Win11 一致）。"""
+    _disable_popup_effects()
+    if not w.property('_vd_tip_ready'):
+        w.setProperty('_vd_tip_ready', True)
+        w.setWindowFlags(w.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        w.setAttribute(Qt.WA_TranslucentBackground, True)
+        w.setAutoFillBackground(False)
+        w.setMargin(0)
+        w.setContentsMargins(TIP_SHADOW_L + TIP_PAD_X, TIP_SHADOW_T + TIP_PAD_Y,
+                             TIP_SHADOW_R + TIP_PAD_X, TIP_SHADOW_B + TIP_PAD_Y)
+    f = px_font(12)
+    if w.font() != f:
+        w.setFont(f)
+
+
+def paint_tooltip(w):
+    """自绘 Claude 风格提示气泡：9px 抗锯齿圆角、柔和阴影、1px 细描边与清晰文字。"""
+    p = QPainter(w)
+    p.setRenderHint(QPainter.Antialiasing)
+    r = QRectF(w.rect()).adjusted(TIP_SHADOW_L, TIP_SHADOW_T, -TIP_SHADOW_R, -TIP_SHADOW_B)
+    sh = c('shadow')
+    base = sh.alphaF()
+    p.setPen(Qt.NoPen)
+    for i in range(1, 6):
+        col = QColor(sh)
+        col.setAlphaF(base * (1 - i / 6) ** 2 * 0.42)
+        p.setBrush(col)
+        p.drawRoundedRect(r.adjusted(-i * 0.75, -i * 0.25 + 1.5, i * 0.75, i * 0.95 + 1.5),
+                          TIP_RAD + i * 0.5, TIP_RAD + i * 0.5)
+    p.setBrush(c('tooltip'))
+    edge = QColor(255, 255, 255, 28) if not theme.is_dark() else c('border_strong')
+    p.setPen(QPen(edge, 1.0))
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), TIP_RAD, TIP_RAD)
+    p.setPen(c('on_tooltip'))
+    p.setFont(w.font())
+    tr = r.adjusted(TIP_PAD_X, TIP_PAD_Y, -TIP_PAD_X, -TIP_PAD_Y)
+    p.drawText(tr, int(Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap), w.text())
+    p.end()
+
+
 class ChromeFilter(QObject):
-    """全局：新弹出的菜单、下拉列表、提示气泡加圆角；对话框标题栏配色。"""
+    """全局：菜单与提示气泡自动套用抗锯齿圆角浮层、按钮动效、对话框标题栏配色。"""
 
     _MOUSE = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        _disable_popup_effects()
+
     def eventFilter(self, obj, ev):
+        et = ev.type()
         # 弹出菜单、下拉列表只认鼠标左键：鼠标侧键、右键、中键按在某一项上不会打开它
-        if ev.type() in self._MOUSE and ev.button() != Qt.LeftButton and isinstance(obj, QWidget):
+        if et in self._MOUSE and ev.button() != Qt.LeftButton and isinstance(obj, QWidget):
             win = obj.window()
             if isinstance(win, QMenu) or win.inherits('QComboBoxPrivateContainer'):
                 return True
-        if ev.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
-            if isinstance(obj, QMenu) or obj.inherits('QComboBoxPrivateContainer') or obj.inherits('QTipLabel'):
-                round_popup(obj)
-            elif isinstance(obj, (QDialog, QMainWindow)):
+        if et == QEvent.Paint and isinstance(obj, QWidget) and obj.inherits('QTipLabel'):
+            paint_tooltip(obj)
+            return True
+        if et == QEvent.Polish:
+            if isinstance(obj, QMenu):
+                prep_menu(obj)
+            elif isinstance(obj, QWidget) and obj.inherits('QTipLabel'):
+                prep_tooltip(obj)
+            elif isinstance(obj, QPushButton):
+                attach_button_fx(obj, wiggle=(obj.objectName() != 'link'))
+            elif isinstance(obj, QScrollBar):
+                win = obj.window()
+                if win is not None and win.testAttribute(Qt.WA_TranslucentBackground):
+                    obj.setAttribute(Qt.WA_OpaquePaintEvent, False)
+                    obj.setAttribute(Qt.WA_NoSystemBackground, True)
+                    obj.setAutoFillBackground(False)
+        if et == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+            if obj.inherits('QTipLabel'):
+                prep_tooltip(obj)
+                obj.resize(obj.sizeHint())
+            elif isinstance(obj, (QMainWindow, QDialog)) and not obj.testAttribute(Qt.WA_TranslucentBackground):
                 style_window(obj, 'bg')
         return False
 
 
+DIALOG_SHADOW_L, DIALOG_SHADOW_T, DIALOG_SHADOW_R, DIALOG_SHADOW_B = 14, 10, 14, 18
+DIALOG_RAD = 16
+
+
+class RoundedDialog(QDialog):
+    """Claude 风格圆角副窗口（所有二级弹窗共用）：16px 圆角浮层、1px 细边框、柔和阴影、
+    无系统标题栏（内置顶部标题 + 关闭按钮 + 拖拽移动，可选四周边缘缩放）。"""
+
+    def __init__(self, parent=None, title='', min_width=0, fixed_width=0, size=None, resizable=False,
+                 header_margins=(22, 16, 14, 0)):
+        super().__init__(parent)
+        self.setObjectName('roundedDialog')
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._resizable = bool(resizable)
+        self._positioned = False
+        self._drag_off = None
+        self._resize_edges_active = Qt.Edges()
+        self._resize_origin = None
+        self._resize_geom = None
+        if self._resizable:
+            self.setMouseTracking(True)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(DIALOG_SHADOW_L, DIALOG_SHADOW_T, DIALOG_SHADOW_R, DIALOG_SHADOW_B)
+        outer.setSpacing(0)
+
+        self.card = QWidget(self)
+        self.card.setObjectName('clear')
+        if self._resizable:
+            self.card.setMouseTracking(True)
+        if fixed_width:
+            self.card.setFixedWidth(fixed_width)
+        elif min_width:
+            self.card.setMinimumWidth(min_width)
+        outer.addWidget(self.card)
+
+        card_lay = QVBoxLayout(self.card)
+        card_lay.setContentsMargins(0, 0, 0, 0)
+        card_lay.setSpacing(0)
+
+        self.header = QWidget(self.card)
+        self.header.setObjectName('clear')
+        if self._resizable:
+            self.header.setMouseTracking(True)
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(*header_margins)
+        hl.setSpacing(8)
+        self.title_label = QLabel(title or '')
+        self.title_label.setObjectName('sectionTitle')
+        self.title_label.setWordWrap(True)
+        hl.addWidget(self.title_label, 1)
+        self.header_extra = QHBoxLayout()
+        self.header_extra.setContentsMargins(0, 0, 0, 0)
+        self.header_extra.setSpacing(6)
+        hl.addLayout(self.header_extra)
+        self.close_btn = IconButton('x', '关闭（Esc）', size=30, icon_size=16, radius=8)
+        self.close_btn.clicked.connect(self.close)
+        hl.addWidget(self.close_btn, 0, Qt.AlignTop)
+        card_lay.addWidget(self.header)
+
+        self.body = QWidget(self.card)
+        self.body.setObjectName('clear')
+        if self._resizable:
+            self.body.setMouseTracking(True)
+        card_lay.addWidget(self.body, 1)
+
+        if title:
+            super().setWindowTitle(title)
+        if size is not None:
+            w, h = size
+            self.resize(w + DIALOG_SHADOW_L + DIALOG_SHADOW_R, h + DIALOG_SHADOW_T + DIALOG_SHADOW_B)
+        theme.signals.changed.connect(self.update)
+
+    def setWindowTitle(self, title):
+        super().setWindowTitle(title)
+        if getattr(self, 'title_label', None) is not None:
+            self.title_label.setText(title)
+
+    def set_card_min_width(self, w):
+        self.card.setMinimumWidth(w)
+
+    def set_card_fixed_width(self, w):
+        self.card.setFixedWidth(w)
+
+    def set_card_size(self, w, h):
+        self.resize(w + DIALOG_SHADOW_L + DIALOG_SHADOW_R, h + DIALOG_SHADOW_T + DIALOG_SHADOW_B)
+
+    def _card_rect(self):
+        return QRectF(self.rect()).adjusted(DIALOG_SHADOW_L, DIALOG_SHADOW_T, -DIALOG_SHADOW_R, -DIALOG_SHADOW_B)
+
+    def _resize_edges(self, pos):
+        if not self._resizable:
+            return Qt.Edges()
+        r = self._card_rect()
+        m = 7.0
+        if not r.adjusted(-m, -m, m, m).contains(pos):
+            return Qt.Edges()
+        edges = Qt.Edges()
+        if abs(pos.x() - r.left()) <= m:
+            edges |= Qt.LeftEdge
+        elif abs(pos.x() - r.right()) <= m:
+            edges |= Qt.RightEdge
+        if abs(pos.y() - r.top()) <= m:
+            edges |= Qt.TopEdge
+        elif abs(pos.y() - r.bottom()) <= m:
+            edges |= Qt.BottomEdge
+        return edges
+
+    @staticmethod
+    def _edge_cursor(edges):
+        if edges in (Qt.TopEdge | Qt.LeftEdge, Qt.BottomEdge | Qt.RightEdge):
+            return Qt.SizeFDiagCursor
+        if edges in (Qt.TopEdge | Qt.RightEdge, Qt.BottomEdge | Qt.LeftEdge):
+            return Qt.SizeBDiagCursor
+        if edges in (Qt.LeftEdge, Qt.RightEdge):
+            return Qt.SizeHorCursor
+        if edges in (Qt.TopEdge, Qt.BottomEdge):
+            return Qt.SizeVerCursor
+        return Qt.ArrowCursor
+
+    def _in_drag_zone(self, pt):
+        if not self.header.geometry().translated(self.card.pos()).contains(pt):
+            return False
+        w = self.childAt(pt)
+        while w is not None and w is not self:
+            if isinstance(w, (QAbstractButton, QComboBox)):
+                return False
+            w = w.parentWidget()
+        return True
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            pos = e.position()
+            edges = self._resize_edges(pos)
+            if edges:
+                self._resize_edges_active = edges
+                self._resize_origin = e.globalPosition().toPoint()
+                self._resize_geom = self.geometry()
+                e.accept()
+                return
+            if self._in_drag_zone(pos.toPoint()):
+                wh = self.windowHandle()
+                if wh is not None and wh.startSystemMove():
+                    e.accept()
+                    return
+                self._drag_off = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._resize_edges_active and (e.buttons() & Qt.LeftButton):
+            g = QRect(self._resize_geom)
+            gp = e.globalPosition().toPoint()
+            dx, dy = gp.x() - self._resize_origin.x(), gp.y() - self._resize_origin.y()
+            min_w = max(320, self.minimumSizeHint().width())
+            min_h = max(200, self.minimumSizeHint().height())
+            if self._resize_edges_active & Qt.LeftEdge:
+                g.setLeft(min(g.right() - min_w + 1, g.left() + dx))
+            if self._resize_edges_active & Qt.RightEdge:
+                g.setRight(max(g.left() + min_w - 1, g.right() + dx))
+            if self._resize_edges_active & Qt.TopEdge:
+                g.setTop(min(g.bottom() - min_h + 1, g.top() + dy))
+            if self._resize_edges_active & Qt.BottomEdge:
+                g.setBottom(max(g.top() + min_h - 1, g.bottom() + dy))
+            self.setGeometry(g)
+            e.accept()
+            return
+        if self._drag_off is not None and (e.buttons() & Qt.LeftButton):
+            self.move(e.globalPosition().toPoint() - self._drag_off)
+            e.accept()
+            return
+        if self._resizable and not e.buttons():
+            edges = self._resize_edges(e.position())
+            self.setCursor(self._edge_cursor(edges) if edges else Qt.ArrowCursor)
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._drag_off = None
+        self._resize_edges_active = Qt.Edges()
+        self._resize_origin = self._resize_geom = None
+        super().mouseReleaseEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._positioned:
+            self._positioned = True
+            host = self.parentWidget().window() if self.parentWidget() is not None else None
+            scr = (host.screen() if host is not None and host.screen() else QApplication.primaryScreen())
+            avail = scr.availableGeometry() if scr is not None else None
+            if host is not None and host.isVisible():
+                cx, cy = host.geometry().center().x(), host.geometry().center().y()
+            elif avail is not None:
+                cx, cy = avail.center().x(), avail.center().y()
+            else:
+                return
+            nx, ny = cx - self.width() // 2, cy - self.height() // 2
+            if avail is not None:
+                nx = max(avail.left() - DIALOG_SHADOW_L + 8, min(nx, avail.right() - self.width() + DIALOG_SHADOW_R - 8))
+                ny = max(avail.top() - DIALOG_SHADOW_T + 8, min(ny, avail.bottom() - self.height() + DIALOG_SHADOW_B - 8))
+            self.move(nx, ny)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self._card_rect()
+        sh = c('shadow')
+        base = sh.alphaF()
+        p.setPen(Qt.NoPen)
+        steps = 9
+        for i in range(1, steps + 1):
+            col = QColor(sh)
+            col.setAlphaF(base * (1 - i / (steps + 1)) ** 2 * 0.40)
+            p.setBrush(col)
+            p.drawRoundedRect(r.adjusted(-i * 1.1, -i * 0.35 + 2.6, i * 1.1, i * 1.35 + 2.6),
+                              DIALOG_RAD + i * 0.7, DIALOG_RAD + i * 0.7)
+        p.setBrush(c('panel'))
+        p.setPen(QPen(c('border_strong'), 1.0))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), DIALOG_RAD, DIALOG_RAD)
+
+
+class PopupMenu(QMenu):
+    """Claude 风格圆角弹出菜单：显示时自动扣掉外圈阴影边距，让卡片边缘正好对齐锚点。
+    注意：不要重写 QMenu.exec（PySide6 里 exec 同时有实例和静态重载，super().exec 会触发崩溃）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFont(px_font(13))
+        prep_menu(self)
+
+    def addMenu(self, *args):
+        res = super().addMenu(*args)
+        if isinstance(res, QMenu):
+            res.setFont(self.font())
+            prep_menu(res)
+        return res
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not isinstance(self.parentWidget(), QMenu):
+            nx, ny = self.x() - POPUP_SHADOW_L, self.y() - POPUP_SHADOW_T
+            scr = self.screen().availableGeometry() if self.screen() else None
+            if scr is not None:
+                nx = max(scr.left() - POPUP_SHADOW_L + 4, min(nx, scr.right() - self.width() + POPUP_SHADOW_R - 4))
+                ny = max(scr.top() - POPUP_SHADOW_T + 4, min(ny, scr.bottom() - self.height() + POPUP_SHADOW_B - 4))
+            self.move(nx, ny)
+
+    def exec_above(self, widget, gap=6):
+        """在指定控件正上方弹出，菜单卡片左边缘与控件对齐、底边留出 gap 像素。"""
+        card_h = self.sizeHint().height() - POPUP_SHADOW_T - POPUP_SHADOW_B
+        return self.exec(widget.mapToGlobal(QPoint(0, -card_h - gap)))
+
+
 def popup_menu(parent=None):
-    m = QMenu(parent)
-    m.setFont(px_font(13))
-    return m
+    return PopupMenu(parent)

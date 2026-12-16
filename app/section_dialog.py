@@ -3,10 +3,10 @@ import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo
+from .ui import Combo, RoundedDialog
 
 
 def parse_time(text):
@@ -38,19 +38,17 @@ def fmt_time(sec):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m}:{s:02d}'
 
 
-class SectionDialog(QDialog):
+class SectionDialog(RoundedDialog):
     def __init__(self, video, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle('下载片段')
-        self.setMinimumWidth(500)
+        super().__init__(parent, title='下载片段', min_width=500, header_margins=(20, 16, 12, 0))
         self.duration = float(video.duration or 0)
         self.section = None
         self.precise = False
         self.option = None
-        v = QVBoxLayout(self)
-        v.setContentsMargins(18, 16, 18, 14)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(20, 8, 20, 18)
         title = QLabel(video.title)
-        title.setObjectName('sectionTitle')
+        title.setObjectName('rowLabel')
         title.setWordWrap(True)
         v.addWidget(title)
         tip = QLabel(f'视频总长 {fmt_time(self.duration)}。时间可以写成 1:23、83（秒）、1:02:03 或 1分23秒。'

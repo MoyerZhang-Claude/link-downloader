@@ -5,9 +5,10 @@
 """
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .cloud_guide import FAQ, INTRO, STEPS
+from .ui import RoundedDialog
 
 def _label(text, name, wrap=True):
     lab = QLabel(text)
@@ -17,18 +18,16 @@ def _label(text, name, wrap=True):
     return lab
 
 
-class CloudHelpDialog(QDialog):
+class CloudHelpDialog(RoundedDialog):
     def __init__(self, parent, notify=None):
-        super().__init__(parent)
+        super().__init__(parent, title='谷歌云盘 · 使用教程', size=(720, 760), resizable=True,
+                         header_margins=(26, 16, 14, 6))
         self.notify = notify or (lambda text, kind='info': None)
-        self.setWindowTitle('谷歌云盘 · 使用教程')
-        self.resize(720, 760)
         from .gui import scroll_area
         body = QWidget()
         v = QVBoxLayout(body)
-        v.setContentsMargins(28, 22, 28, 24)
+        v.setContentsMargins(26, 8, 26, 22)
         v.setSpacing(6)
-        v.addWidget(_label('谷歌云盘 · 使用教程', 'pageTitle'))
         v.addWidget(_label(INTRO, 'rowDesc'))
         v.addSpacing(10)
         for i, (title, desc, url) in enumerate(STEPS, 1):
@@ -44,8 +43,8 @@ class CloudHelpDialog(QDialog):
             v.addWidget(_label(q, 'rowLabel'))
             v.addWidget(_label(a, 'rowDesc'))
         v.addStretch(1)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self.body)
+        outer.setContentsMargins(0, 0, 0, 10)
         outer.addWidget(scroll_area(body))
 
     def _link_row(self, url):

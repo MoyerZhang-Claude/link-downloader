@@ -9,9 +9,10 @@ import subprocess
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QUrl, Signal
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QRectF, Qt, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextLayout, QTextOption,
+    QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+    QPolygonF, QTextLayout, QTextOption,
 )
 from PySide6.QtWidgets import QGridLayout, QLabel, QSizePolicy, QWidget
 
@@ -77,7 +78,10 @@ class LibraryCovers(QObject):
 
     @staticmethod
     def key(rec):
-        return hashlib.sha1(f'{rec.get("filepath")}|{rec.get("size")}'.encode('utf-8', 'replace')).hexdigest()
+        fp = rec.get('filepath') or ''
+        if fp:
+            return hashlib.sha1(f'{fp}|{rec.get("size")}'.encode('utf-8', 'replace')).hexdigest()
+        return hashlib.sha1(f'parse|{rec.get("pkey") or rec.get("url") or rec.get("id")}'.encode('utf-8', 'replace')).hexdigest()
 
     def get(self, rec, meta):
         key = self.key(rec)
@@ -161,67 +165,28 @@ class LibraryCovers(QObject):
             pass
 
 
-# ---------------------------------------------------------------- 大封面网格
-class VideoCard(QWidget):
-    """一个下载好的视频：封面（点一下打开）、两行标题、平台 · 清晰度 · 大小 · 时间。"""
-    TITLE_PX, META_PX = 14, 12
+# ---------------------------------------------------------------- 列表缩略图 & 大封面网格
+class RowCover(QWidget):
+    """列表模式下的紧凑封面缩略图（16:9 圆角），与大封面网格共用 LibraryCovers 缓存。"""
 
-    def __init__(self, win, covers, rec, meta, bits, parent=None):
+    def __init__(self, covers, rec, meta=None, exists=True, parent=None):
         super().__init__(parent)
-        self.win, self.covers, self.rec, self.meta = win, covers, rec, meta or {}
-        self.exists = rec.get('exists', True)
-        self.bits = '  ·  '.join(b for b in bits if b)
+        self.covers, self.rec, self.meta, self.exists = covers, rec, meta or {}, exists
         self.key = covers.key(rec)
-        self.setMouseTracking(True)
-        self.setAttribute(Qt.WA_Hover)
-        title = rec.get('title') or rec.get('url') or ''
-        self.title = ' '.join(title.split())
-        self.setToolTip(f'{title}\n{rec.get("filepath") or ""}' + ('' if self.exists else '\n（文件已被移动或删除）'))
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._item_menu(rec, self.mapToGlobal(pos)))
-        self.more = ui.IconButton('more', '打开所在文件夹、详细信息、重命名…', size=28, icon_size=17, parent=self)
-        self.more.clicked.connect(lambda: win._item_menu(rec, self.more.mapToGlobal(QPoint(0, self.more.height() + 4))))
-        self.more.hide()
+        self.setFixedSize(84, 48)
+        covers.ready.connect(self._on_ready)
 
-    def cover_rect(self):
-        return QRectF(0, 0, self.width(), round(self.width() * 9 / 16))
-
-    @classmethod
-    def height_for(cls, w):
-        line = ui.px_metrics(cls.TITLE_PX).lineSpacing()
-        return round(w * 9 / 16) + 8 + 2 * line + 4 + ui.px_metrics(cls.META_PX).lineSpacing() + 2
-
-    def resizeEvent(self, e):
-        self.more.move(self.width() - self.more.width(), self.height() - self.more.height())
-
-    def enterEvent(self, e):
-        self.more.show()
-        self.update()
-
-    def leaveEvent(self, e):
-        self.more.hide()
-        self.unsetCursor()
-        self.update()
-
-    def _on_cover(self, pos):
-        return self.cover_rect().contains(pos)
-
-    def mouseMoveEvent(self, e):
-        self.setCursor(Qt.PointingHandCursor if self.exists and self._on_cover(e.position()) else Qt.ArrowCursor)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton and self._on_cover(e.position()):
-            if self.exists and os.path.exists(self.rec['filepath']):
-                os.startfile(self.rec['filepath'])
-            else:
-                self.win.notify('文件已不在原来的位置（被移动或删除了），可以右键「重新解析」再下一次', 'error')
+    def _on_ready(self, key):
+        if key == self.key:
+            self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        r = self.cover_rect()
+        r = QRectF(self.rect())
+        ri = r.adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
-        path.addRoundedRect(r, 10, 10)
+        path.addRoundedRect(ri, 7, 7)
         p.save()
         p.setClipPath(path)
         pm = self.covers.get(self.rec, self.meta)
@@ -229,37 +194,232 @@ class VideoCard(QWidget):
             p.drawPixmap(r.toRect(), pm)
         else:
             p.fillRect(r, c('subtle'))
-            if self.exists:
-                icons.paint(p, 'film', QRectF(r.center().x() - 14, r.center().y() - 14, 28, 28), c('text4'))
+            icons.paint(p, 'film', QRectF(r.center().x() - 9, r.center().y() - 9, 18, 18), c('text4'))
         if not self.exists:
-            p.fillRect(r, QColor(0, 0, 0, 120))
+            p.fillRect(r, QColor(0, 0, 0, 90))
+        p.restore()
+        p.setPen(QPen(c('border'), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(ri, 7, 7)
+
+
+class VideoCard(QWidget):
+    """海报卡片（同时支持已下载视频与历史解析记录）：
+    16:9 圆角大封面、右下角时长/数量角标、悬停时中心白色播放按钮 + 右上打开目录 + 左上更多菜单、
+    下方两行加粗标题与一行元信息。"""
+    TITLE_PX, META_PX = 14, 12
+    COVER_RAD = 12
+
+    def __init__(self, win, covers, rec, meta, bits, parent=None, is_parse=False):
+        super().__init__(parent)
+        self.win, self.covers, self.rec, self.meta = win, covers, rec, meta or {}
+        self.is_parse = bool(is_parse)
+        self.exists = bool(rec.get('exists', not self.is_parse))
+        self.bits = ' · '.join(b for b in bits if b)
+        self.key = covers.key(rec)
+        self._hover = 0.0
+        self._hot = ''                  # '' / 'play' / 'folder' / 'more'
+        self._ha = QVariantAnimation(self)
+        self._ha.setDuration(130)
+        self._ha.setEasingCurve(QEasingCurve.OutCubic)
+        self._ha.valueChanged.connect(self._on_hover_val)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_Hover)
+        title = rec.get('title') or rec.get('url') or ''
+        self.title = ' '.join(title.split())
+        if self.is_parse:
+            tip = f'{title}\n{rec.get("url") or ""}\n点击重新解析，右键更多操作'
+        else:
+            tip = f'{title}\n{rec.get("filepath") or ""}' + ('' if self.exists else '\n（文件已被移动或删除）')
+        self.setToolTip(tip)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._open_menu_at)
+
+    def _on_hover_val(self, v):
+        self._hover = float(v)
+        self.update()
+
+    def _animate_hover(self, target):
+        if self._ha.state() == QVariantAnimation.Running and self._ha.endValue() == target:
+            return
+        self._ha.stop()
+        self._ha.setDuration(120 if target > 0.5 else 150)
+        self._ha.setStartValue(self._hover)
+        self._ha.setEndValue(float(target))
+        self._ha.start()
+
+    def _open_menu_at(self, pos):
+        gp = self.mapToGlobal(pos)
+        if self.is_parse:
+            self.win._parse_menu(self.rec, gp)
+        else:
+            self.win._item_menu(self.rec, gp)
+
+    def cover_rect(self):
+        return QRectF(0, 0, self.width(), round(self.width() * 9 / 16))
+
+    def _more_rect(self):
+        r = self.cover_rect()
+        return QRectF(r.left() + 10, r.top() + 10, 30, 30)
+
+    def _folder_rect(self):
+        r = self.cover_rect()
+        return QRectF(r.right() - 40, r.top() + 10, 30, 30)
+
+    def _play_rect(self):
+        r = self.cover_rect()
+        sz = 50.0
+        return QRectF(r.center().x() - sz / 2, r.center().y() - sz / 2, sz, sz)
+
+    def _has_local_file(self):
+        fp = self.rec.get('filepath') or ''
+        return bool(fp) and self.exists and os.path.exists(fp)
+
+    @classmethod
+    def height_for(cls, w):
+        line = ui.px_metrics(cls.TITLE_PX, 600).lineSpacing()
+        return round(w * 9 / 16) + 10 + 2 * line + 4 + ui.px_metrics(cls.META_PX).lineSpacing() + 2
+
+    def enterEvent(self, e):
+        self._animate_hover(1.0)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hot = ''
+        self._animate_hover(0.0)
+        self.unsetCursor()
+        super().leaveEvent(e)
+
+    def _hit(self, pos):
+        if not self.cover_rect().contains(pos):
+            return ''
+        if self._more_rect().contains(pos):
+            return 'more'
+        if self._folder_rect().contains(pos) and (self._has_local_file() or self.is_parse):
+            return 'folder'
+        if self.is_parse or self.exists:
+            return 'play'
+        return ''
+
+    def mouseMoveEvent(self, e):
+        hot = self._hit(e.position())
+        if hot != self._hot:
+            self._hot = hot
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if hot else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        hit = self._hit(e.position())
+        if hit == 'more':
+            mr = self._more_rect()
+            self._open_menu_at(QPoint(int(mr.left()), int(mr.bottom() + 4)))
+            return
+        if hit == 'folder':
+            if self._has_local_file():
+                from .gui import reveal_in_explorer
+                reveal_in_explorer(self.rec['filepath'])
+            elif self.is_parse and self.rec.get('url'):
+                QGuiApplication.clipboard().setText(self.rec['url'])
+                self.win.notify('已复制原链接', 'ok')
+            return
+        if hit == 'play':
+            if self.is_parse:
+                self.win._reparse_record(self.rec)
+            elif self.exists and os.path.exists(self.rec['filepath']):
+                os.startfile(self.rec['filepath'])
+            else:
+                self.win.notify('文件已不在原来的位置（被移动或删除了），可以右键「重新解析」再下一次', 'error')
+
+    def _placeholder_icon(self):
+        if self.rec.get('kind') == 'pan':
+            return 'folder'
+        return 'film'
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = self.cover_rect()
+        ri = r.adjusted(0.5, 0.5, -0.5, -0.5)
+        rad = self.COVER_RAD
+        path = QPainterPath()
+        path.addRoundedRect(ri, rad, rad)
+        p.save()
+        p.setClipPath(path)
+        pm = self.covers.get(self.rec, self.meta)
+        if pm is not None:
+            p.drawPixmap(r.toRect(), pm)
+        else:
+            p.fillRect(r, c('subtle'))
+            if self.is_parse or self.exists:
+                icons.paint(p, self._placeholder_icon(),
+                            QRectF(r.center().x() - 15, r.center().y() - 15, 30, 30), c('text4'))
+        ht = self._hover
+        if not self.is_parse and not self.exists:
+            p.fillRect(r, QColor(0, 0, 0, 125))
             p.setPen(QColor(255, 255, 255, 235))
             p.setFont(ui.px_font(13))
             p.drawText(r, int(Qt.AlignCenter), '文件已不在原位置')
-        elif self.underMouse():
-            p.fillRect(r, QColor(0, 0, 0, 60))
-            icons.paint(p, 'play_circle', QRectF(r.center().x() - 22, r.center().y() - 22, 44, 44), QColor(255, 255, 255, 240), 1.4)
+        elif ht > 0.01:
+            p.fillRect(r, QColor(0, 0, 0, round(86 * ht)))
+            # 中心白色圆形主操作按钮（已下载视频画实心播放三角，纯解析记录画重新解析图标）
+            pr = self._play_rect()
+            scale = (0.88 + 0.12 * ht) * (1.06 if self._hot == 'play' else 1.0)
+            p.save()
+            p.translate(pr.center())
+            p.scale(scale, scale)
+            p.translate(-pr.center())
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, round(242 * ht)))
+            p.drawEllipse(pr)
+            if self.is_parse:
+                icons.paint(p, 'refresh', pr.adjusted(14, 14, -14, -14), QColor(24, 24, 24, round(235 * ht)), 2.0)
+            else:
+                cx, cy = pr.center().x() + 1.5, pr.center().y()
+                tri = QPolygonF([QPointF(cx - 6.5, cy - 8.5), QPointF(cx - 6.5, cy + 8.5), QPointF(cx + 8.5, cy)])
+                p.setBrush(QColor(24, 24, 24, round(240 * ht)))
+                p.drawPolygon(tri)
+            p.restore()
+        # 左上圆形菜单按钮（悬停显现）与右上文件夹/复制快捷按钮（悬停显现）
+        if ht > 0.01:
+            mr = self._more_rect()
+            p.setBrush(QColor(18, 18, 18, round((175 if self._hot == 'more' else 115) * ht)))
+            p.setPen(QPen(QColor(255, 255, 255, round(220 * ht)), 1.4))
+            p.drawEllipse(mr.adjusted(0.7, 0.7, -0.7, -0.7))
+            icons.paint(p, 'more', mr.adjusted(7, 7, -7, -7), QColor(255, 255, 255, round(235 * ht)), 1.7)
+            if self._has_local_file() or self.is_parse:
+                fr = self._folder_rect()
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(18, 18, 18, round((195 if self._hot == 'folder' else 150) * ht)))
+                p.drawRoundedRect(fr, 8, 8)
+                ic = 'folder' if self._has_local_file() else 'copy'
+                icons.paint(p, ic, fr.adjusted(7, 7, -7, -7), QColor(255, 255, 255, round(240 * ht)), 1.7)
+        # 右下角时长 / 数量角标
         n, dur = self.rec.get('count') or 0, self.meta.get('dur') or 0
-        badge = f'{n} 张' if n else details.length(dur) if dur else ''
+        if self.rec.get('kind') == 'pan' and n:
+            badge = f'{n} 个文件'
+        else:
+            badge = f'{n} 张' if n else details.length(dur) if dur else ''
         if badge:
-            p.setFont(ui.px_font(12))
+            p.setFont(ui.px_font(12, 600))
             bw = p.fontMetrics().horizontalAdvance(badge) + 12
             box = QRectF(r.right() - bw - 8, r.bottom() - 28, bw, 20)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 165))
-            p.drawRoundedRect(box, 5, 5)
+            p.setBrush(QColor(0, 0, 0, 195))
+            p.drawRoundedRect(box, 6, 6)
             p.setPen(QColor(255, 255, 255))
             p.drawText(box, int(Qt.AlignCenter), badge)
         p.restore()
         p.setPen(QPen(c('border'), 1))
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
-        # 标题最多两行，放不下的在第二行末尾省略
-        font = ui.px_font(self.TITLE_PX)
-        fm = ui.px_metrics(self.TITLE_PX)
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
+        # 标题最多两行（加粗），放不下的在第二行末尾省略
+        font = ui.px_font(self.TITLE_PX, 600)
+        fm = ui.px_metrics(self.TITLE_PX, 600)
         p.setFont(font)
-        p.setPen(c('text' if self.exists else 'text3'))
-        y, text, w = r.bottom() + 8, self.title, self.width()
+        p.setPen(c('text' if (self.is_parse or self.exists) else 'text3'))
+        y, text, w = r.bottom() + 10, self.title, self.width()
         lay = QTextLayout(text, font)
         opt = QTextOption()
         opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
@@ -278,14 +438,13 @@ class VideoCard(QWidget):
         ms = ui.px_metrics(self.META_PX)
         p.setFont(ui.px_font(self.META_PX))
         p.setPen(c('text3'))
-        room = w - (self.more.width() + 4 if rest and self.more.isVisible() else 0)        # 标题只有一行时，按钮在信息那一行的下面，不挡
-        p.drawText(QRectF(0, y + 4, room, ms.lineSpacing()), int(Qt.AlignLeft | Qt.AlignVCenter),
-                   ms.elidedText(self.bits, Qt.ElideRight, int(room)))
+        p.drawText(QRectF(0, y + 4, w, ms.lineSpacing()), int(Qt.AlignLeft | Qt.AlignVCenter),
+                   ms.elidedText(self.bits, Qt.ElideRight, int(w)))
 
 
 class VideoGrid(QWidget):
-    """按宽度自动排成几列的大封面。"""
-    GAP_X, GAP_Y, MIN_W = 18, 24, 220
+    """按宽度自动排成几列的海报网格。"""
+    GAP_X, GAP_Y, MIN_W = 20, 24, 240
 
     def __init__(self, covers, cards):
         super().__init__()

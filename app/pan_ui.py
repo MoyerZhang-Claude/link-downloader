@@ -13,7 +13,7 @@ import shiboken6
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -25,7 +25,7 @@ from .pan import (
     now,
 )
 from .theme import c
-from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine, SelectButton, Spark
+from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine, RoundedDialog, SelectButton, Spark
 from .widgets import ElidedLabel
 
 log = logging.getLogger(__name__)
@@ -1020,6 +1020,8 @@ class PanBatchView(Card):
         super().__init__(radius=14, fill=None if compact else 'surface', border=None if compact else 'border')
         self.win, self.batch, self.compact = win, batch, compact
         self.expanded = False
+        self._role = None
+        self._icon = None
         self.b1 = IconButton('pause', '暂停', size=30, icon_size=17)
         self.b2 = IconButton('x', '删除任务', size=30, icon_size=17)
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
@@ -1053,6 +1055,7 @@ class PanBatchView(Card):
             top.setSpacing(8)
             icon = QLabel()
             icon.setPixmap(icons.pixmap('download', c('text3'), 15))
+            self._icon = icon
             top.addWidget(icon)
             self.tag = _label('', 'metaStrong')
             top.addWidget(self.tag)
@@ -1151,9 +1154,11 @@ class PanBatchView(Card):
         if len(tasks) > self.MAX_FILES:
             self.files_box.addWidget(_label(f'…还有 {len(tasks) - self.MAX_FILES} 个文件', 'meta'))
 
-    def refresh(self):
+    def refresh(self, force=False):
         eng = self.win.pan
         b = self.batch
+        if force and self.compact and self._icon is not None:
+            self._icon.setPixmap(icons.pixmap('download', c('text3'), 15))
         st = b.stats(eng)
         total = st['total']
         many = total > 1        # 好几个任务时才说「已完成 3/10 个文件」；BT 种子是一个任务（里面有多个文件）
@@ -1236,7 +1241,12 @@ class PanBatchView(Card):
             self._render_files()
 
     def _style_status(self, role):
-        self.status.setStyleSheet(f'color: {c(role).name()};')
+        if role == self._role:
+            return
+        self._role = role
+        self.status.setObjectName('st_' + role)
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
 
 
 class _FileRow(QWidget):
@@ -1266,12 +1276,11 @@ class _FileRow(QWidget):
             text, role = '已暂停', 'text3'
         else:
             text, role = '等待中', 'text3'
-        st = ElidedLabel(text, 'meta')
+        st = ElidedLabel(text, 'st_' + role)
         # ElidedLabel 默认不要求宽度（Ignored），和文件名（占满剩余宽度）放在一行时会被挤到只剩「…」：
         # 状态按文字本身的宽度显示（最宽 300），文件名用剩下的
         st.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         st.setMaximumWidth(300)
-        st.setStyleSheet(f'color: {c(role).name()};')
         st.set_full_text(text, t.get('error') or text)
         h.addWidget(st)
         if s == FAILED:
@@ -1286,7 +1295,7 @@ class _FileRow(QWidget):
 
 # ---------------------------------------------------------------- 扫码登录 / 验证码
 
-class QRLoginDialog(QDialog):
+class QRLoginDialog(RoundedDialog):
     """网盘登录：用手机扫二维码；PikPak 是在浏览器里授权（PikPak 肯给的时候也有二维码，扫了在手机上授权）。
     每 1.5 秒查一次结果。exec() 返回真表示登录成功（账号信息在 self.account）。"""
 
@@ -1296,18 +1305,17 @@ class QRLoginDialog(QDialog):
                   'confirmed': '登录成功'}
 
     def __init__(self, parent, engine, provider):
-        super().__init__(parent)
         self.engine, self.provider = engine, provider
         self.name = PROVIDERS.get(provider, provider)
         self.web = provider in BROWSER_LOGIN
+        super().__init__(parent, title=f'登录 {self.name}' if self.web else f'登录{self.name}',
+                         min_width=440 if self.web else 400, header_margins=(24, 16, 14, 0))
         self.qr_id = self.link = ''
         self.account = None
         self._req = None
-        self.setWindowTitle(f'登录 {self.name}' if self.web else f'{self.name}扫码登录')
-        v = QVBoxLayout(self)
-        v.setContentsMargins(26, 22, 26, 18)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 10, 24, 20)
         v.setSpacing(10)
-        v.addWidget(_label(f'登录 {self.name}' if self.web else f'登录{self.name}', 'sectionTitle'))
         self.hint = _label('', 'rowDesc', wrap=True)
         v.addWidget(self.hint)
         if self.web:
@@ -1348,7 +1356,6 @@ class QRLoginDialog(QDialog):
         btns.addWidget(self.refresh_btn)
         btns.addWidget(_button('取消', self.reject))
         v.addLayout(btns)
-        self.setMinimumWidth(440 if self.web else 400)
         self.timer = QTimer(self, interval=1500)
         self.timer.timeout.connect(self._poll)
         self.start()
@@ -1454,20 +1461,18 @@ class QRLoginDialog(QDialog):
 
 
 
-class CaptchaDialog(QDialog):
+class CaptchaDialog(RoundedDialog):
     """网盘要求输入图片验证码（百度偶尔会要）。"""
 
     def __init__(self, parent, cap):
-        super().__init__(parent)
         self.cap = cap
         self.code = ''
         self.refresh = False        # 看不清，换一张
         name = PROVIDERS.get(cap.get('provider', ''), '网盘')
-        self.setWindowTitle(f'{name}验证码')
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
+        super().__init__(parent, title=f'{name}需要输入验证码', min_width=400, header_margins=(24, 16, 14, 0))
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(24, 10, 24, 20)
         v.setSpacing(10)
-        v.addWidget(_label(f'{name}需要输入验证码', 'sectionTitle'))
         if cap.get('prompt'):
             v.addWidget(_label(cap['prompt'], 'rowDesc', wrap=True))
         img = QLabel()
@@ -1493,7 +1498,6 @@ class CaptchaDialog(QDialog):
         ok.setDefault(True)
         btns.addWidget(ok)
         v.addLayout(btns)
-        self.setMinimumWidth(400)
         self.edit.setFocus()
 
     def _change(self):

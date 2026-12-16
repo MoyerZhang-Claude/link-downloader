@@ -4,10 +4,11 @@ import time
 import segno
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from . import bilibili
 from .theme import P
+from .ui import RoundedDialog
 
 
 def qr_pixmap(text, target=264, border=4):
@@ -33,14 +34,13 @@ class _Signals(QObject):
     done = Signal(object)
 
 
-class BiliLoginDialog(QDialog):
+class BiliLoginDialog(RoundedDialog):
     """用哔哩哔哩手机 App 扫码登录。登录成功后 self.account 为账号信息。"""
 
     def __init__(self, parent=None, long_term=False):
-        super().__init__(parent)
+        super().__init__(parent, title='B站长效登录' if long_term else 'B站扫码登录',
+                         fixed_width=340, header_margins=(20, 16, 12, 0))
         self.long_term = long_term
-        self.setWindowTitle('B站长效登录（电视端扫码）' if long_term else 'B站扫码登录')
-        self.setFixedWidth(340)
         self.account = None
         self._stop = threading.Event()
         self.sig = _Signals()
@@ -48,12 +48,9 @@ class BiliLoginDialog(QDialog):
         self.sig.status.connect(self._show_status)
         self.sig.done.connect(self._finish)
 
-        v = QVBoxLayout(self)
-        v.setContentsMargins(20, 18, 20, 16)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(20, 10, 20, 18)
         v.setSpacing(10)
-        title = QLabel('B站长效登录' if long_term else 'B站扫码登录')
-        title.setObjectName('sectionTitle')
-        v.addWidget(title)
         tip = QLabel('打开 <b>哔哩哔哩</b> 手机 App，点右上角扫一扫，扫描下方二维码并在手机上确认。'
                      + (f'<br><span style="color:{P["accent"]}">长效登录：有效期约 180 天。手机上会显示「登录云视听小电视」，'
                         '这是正常的；下载效果和网页登录完全一样。</span>' if long_term else

@@ -104,12 +104,12 @@ class UpdateHint(ui._HoverButton):
     """侧边栏底部的小条：「新版本 2.5.0 · 查看」。侧边栏收起时只剩一个图标。"""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, wiggle=True)
         self.collapsed = False
         self.version = ''
-        self.setFixedHeight(34)
+        self.setFont(ui.px_font(13, area='side'))
+        self.setFixedHeight(max(ui.side_h(34), ui.px_metrics(13, area='side').height() + 14))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFont(ui.px_font(13))
 
     def set_version(self, version):
         self.version = version
@@ -122,12 +122,13 @@ class UpdateHint(ui._HoverButton):
         self.update()
 
     def sizeHint(self):
-        return QSize(40, 34)
+        return QSize(40, self.height())
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0, 1, 0, -1)
+        r = QRectF(self.rect()).adjusted(1.5, 1, -1.5, -1)
+        self._fx.apply_transform(p, r)
         fill = QColor(c('tint_accent'))
         if self.isDown() or self._hov():
             fill.setAlpha(min(255, round(fill.alpha() * 1.5)))
@@ -140,7 +141,7 @@ class UpdateHint(ui._HoverButton):
         icons.paint(p, 'arrow_up', QRectF(11, (self.height() - 15) / 2, 15, 15), c('accent'), 2)
         p.setPen(c('accent'))
         p.setFont(self.font())
-        text = ui.px_metrics(13).elidedText(f'新版本 {self.version} · 查看', Qt.ElideRight, self.width() - 36 - 8)
+        text = ui.px_metrics(13, area='side').elidedText(f'新版本 {self.version} · 查看', Qt.ElideRight, self.width() - 36 - 8)
         p.drawText(QRectF(36, 0, self.width() - 44, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), text)
 
 
