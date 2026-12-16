@@ -24,6 +24,7 @@ import json
 import os
 import re
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -40,9 +41,18 @@ _API = f'https://api.github.com/repos/{REPO}/releases/latest'
 _ASSET = {
     'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-windows(?:-setup\.exe|\.zip)$'),
     'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
+    'macos': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-macos(?:-[\w.]+)?\.dmg$'),
 }
-_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
+_PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版'),
+                  'macos': ('电脑版', 'macOS', 'Mac', 'PC', '桌面版')}
 GROUPS = ('新功能', '改进', '修复')
+
+
+def current_platform():
+    """这台电脑检查更新时认哪种安装包（安卓版在 android_bridge 里写死了 'android'）。"""
+    if sys.platform == 'darwin':
+        return 'macos'
+    return 'windows'
 
 
 def _norm(v):

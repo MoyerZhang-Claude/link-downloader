@@ -1,4 +1,8 @@
-"""Windows 单实例锁及唤醒通知；进程退出后由系统自动释放。"""
+"""单实例锁及唤醒通知；进程退出后由系统自动释放。
+
+Windows 用命名互斥量 + 事件；macOS / Linux 用数据目录里的 flock 锁文件（进程一死锁就放）。
+macOS 上没有跨进程唤醒事件：第二个实例退出后，由用户自己切回已开着的窗口（macOS 的 Dock 本来就是这个交互）。
+"""
 import ctypes
 import hashlib
 import os
@@ -29,7 +33,21 @@ class SingleInstance:
     def __init__(self, name=None):
         name = name or default_name()
         self._mutex = self._event = None
+        self._lock_file = None
         self.primary = True
+        if sys.platform == 'darwin' or (os.name == 'posix' and sys.platform != 'win32'):
+            if sys.platform != 'darwin' and os.environ.get('ANDROID_ARGUMENT'):
+                return                          # 安卓版不走这里
+            import fcntl
+            from .config import DATA
+            try:
+                os.makedirs(DATA, exist_ok=True)
+                self._lock_file = open(os.path.join(DATA, '.app.lock'), 'a+b')  # noqa: SIM115 - 锁要拿到进程结束
+                fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.primary = True
+            except OSError:
+                self.primary = False
+            return
         if sys.platform != 'win32':
             return
         self._kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -64,9 +82,18 @@ class SingleInstance:
             raise
 
     def activation_requested(self):
+        if self._lock_file is not None:
+            return False                    # POSIX 侧没有唤醒事件
         return bool(self._event and self._kernel.WaitForSingleObject(self._event, 0) == 0)
 
     def close(self):
+        if self._lock_file is not None:
+            try:
+                self._lock_file.close()     # 关闭即释放 flock
+            except OSError:
+                pass
+            self._lock_file = None
+            return
         if self._mutex:
             if self.primary:
                 self._kernel.ReleaseMutex(self._mutex)

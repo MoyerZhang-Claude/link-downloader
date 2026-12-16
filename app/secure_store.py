@@ -2,13 +2,19 @@
 
 B站登录、网站 Cookie 这类能直接当成账号用的东西不落明文：
 - Windows：用系统的 DPAPI 加密，只有当前 Windows 用户能解开（和谷歌云盘令牌、网盘账号同一种做法）。
+- macOS：主密钥保存在登录钥匙串，数据用 AES-256-CBC + HMAC-SHA256 加密；网盘引擎另用独立密钥做 AES-256-GCM。
 - 安卓：android_bridge 启动时用 set_backend() 装上 Kotlin 端的加解密（密钥在 Android Keystore 里，导不出来）。
 文件格式：4 字节标记 + 密文。读出来只放在内存里，不写临时文件。
 """
+import base64
 import ctypes
+import hmac
+import hashlib
 import http.cookiejar
 import json
 import os
+import subprocess
+import sys
 import threading
 
 MAGIC = b'VDS1'             # 加密的
@@ -24,30 +30,110 @@ def set_backend(protect_fn, unprotect_fn):
     _backend = (protect_fn, unprotect_fn)
 
 
-# ---------------------------------------------------------------- DPAPI（只有当前 Windows 用户能解开）
+# ---------------------------------------------------------------- Native encrypted storage
 class _Blob(ctypes.Structure):
     _fields_ = [('cbData', ctypes.c_uint32), ('pbData', ctypes.POINTER(ctypes.c_char))]
 
 
+_MAC_KEY = None
+_MAC_KEY_LOCK = threading.Lock()
+_MAC_MAGIC = b'MAC1'
+_KEYCHAIN_SERVICE = os.environ.get('LINK_DOWNLOADER_KEYCHAIN_SERVICE', 'com.moyerzhang.link-downloader.secure-store')
+_KEYCHAIN_ACCOUNT = 'master-v1'
+
+
+def _mac_master_key():
+    """Return 96 bytes of key material backed by the current user's login Keychain."""
+    global _MAC_KEY
+    if _MAC_KEY is not None:
+        return _MAC_KEY
+    with _MAC_KEY_LOCK:
+        if _MAC_KEY is not None:
+            return _MAC_KEY
+        security = '/usr/bin/security'
+        found = subprocess.run([security, 'find-generic-password', '-a', _KEYCHAIN_ACCOUNT,
+                                '-s', _KEYCHAIN_SERVICE, '-w'], capture_output=True, timeout=15)
+        if found.returncode == 0:
+            try:
+                key = base64.b64decode(found.stdout.strip(), validate=True)
+            except ValueError:
+                key = b''
+            if len(key) != 96:
+                raise OSError('macOS 钥匙串里的加密密钥格式不对')
+        else:
+            key = os.urandom(96)       # encryption / authentication / pan-engine keys
+            encoded = base64.b64encode(key).decode('ascii')
+            added = subprocess.run([security, 'add-generic-password', '-U', '-a', _KEYCHAIN_ACCOUNT,
+                                    '-s', _KEYCHAIN_SERVICE, '-w', encoded], capture_output=True, timeout=15)
+            if added.returncode != 0:
+                raise OSError('无法把加密密钥保存到 macOS 钥匙串：' +
+                              added.stderr.decode('utf-8', 'replace').strip())
+        _MAC_KEY = key
+        return key
+
+
+def _mac_crypt(data, encrypt):
+    """One-shot CommonCrypto AES-256-CBC operation, avoiding a Python crypto dependency."""
+    key = _mac_master_key()[:32]
+    iv = os.urandom(16) if encrypt else data[:16]
+    raw = data if encrypt else data[16:-32]
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+    fn = lib.CCCrypt
+    fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+                   ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                   ctypes.POINTER(ctypes.c_size_t)]
+    fn.restype = ctypes.c_int32
+    out = ctypes.create_string_buffer(len(raw) + 16)
+    moved = ctypes.c_size_t()
+    status = fn(0 if encrypt else 1, 0, 1, key, len(key), iv, raw, len(raw), out, len(out), ctypes.byref(moved))
+    if status != 0:
+        raise OSError(f'macOS 登录信息加密 / 解密失败（CCCrypt {status}）')
+    result = out.raw[:moved.value]
+    if encrypt:
+        tag = hmac.new(_mac_master_key()[32:64], iv + result, hashlib.sha256).digest()
+        return _MAC_MAGIC + iv + result + tag
+    return result
+
+
+def _mac_protect(data):
+    return _mac_crypt(data, True)
+
+
+def _mac_unprotect(data):
+    if len(data) < 4 + 16 + 16 + 32 or data[:4] != _MAC_MAGIC:
+        raise OSError('macOS 加密数据格式不对')
+    body = data[4:]
+    expected = hmac.new(_mac_master_key()[32:64], body[:-32], hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, body[-32:]):
+        raise OSError('macOS 加密数据校验失败')
+    return _mac_crypt(body, False)
+
+
+def engine_key():
+    """Independent AES-256-GCM key for the Go engine; it is passed only to its child process."""
+    return _mac_master_key()[64:].hex() if sys.platform == 'darwin' else None
+
+
 def dpapi(data, protect):
-    """原始的 DPAPI 加解密（谷歌云盘令牌直接用它，文件格式保持不变）。不是 Windows 时原样返回。"""
-    if os.name != 'nt':
-        return data
-    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
-    buf = ctypes.create_string_buffer(data, len(data))
-    src, out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
-    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):    # CRYPTPROTECT_UI_FORBIDDEN
-        raise OSError('登录信息加密 / 解密失败')
-    try:
-        return ctypes.string_at(out.pbData, out.cbData)
-    finally:
-        kernel32.LocalFree(out.pbData)
+    """DPAPI on Windows; the equivalent native protected format on macOS."""
+    if os.name == 'nt':
+        crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(data, len(data))
+        src, out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
+        fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+        if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):
+            raise OSError('登录信息加密 / 解密失败')
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            kernel32.LocalFree(out.pbData)
+    if sys.platform == 'darwin':
+        return _mac_protect(data) if protect else _mac_unprotect(data)
+    return data
 
 
 def available():
-    """这台设备能不能真的加密（安卓装了 Keystore 后端，或者是 Windows）"""
-    return bool(_backend) or os.name == 'nt'
+    return bool(_backend) or os.name == 'nt' or sys.platform == 'darwin'
 
 
 def protect(data):
@@ -55,6 +141,8 @@ def protect(data):
         return MAGIC + _backend[0](data)
     if os.name == 'nt':
         return MAGIC + dpapi(data, True)
+    if sys.platform == 'darwin':
+        return MAGIC + _mac_protect(data)
     return MAGIC_PLAIN + data
 
 
@@ -68,6 +156,8 @@ def unprotect(blob):
         return _backend[1](body)
     if os.name == 'nt':
         return dpapi(body, False)
+    if sys.platform == 'darwin':
+        return _mac_unprotect(body)
     raise OSError('这台设备解不开这个文件')
 
 

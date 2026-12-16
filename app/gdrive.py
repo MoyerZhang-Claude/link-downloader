@@ -148,7 +148,8 @@ def file_md5(path, cancelled=lambda: False):
 def to_recycle_bin(path):
     """移到回收站（可以恢复）；失败返回 False。"""
     if os.name != 'nt':
-        return False
+        from .platform_utils import move_to_trash
+        return move_to_trash(path)
 
     class SHFILEOPSTRUCTW(ctypes.Structure):
         _fields_ = [('hwnd', ctypes.c_void_p), ('wFunc', ctypes.c_uint), ('pFrom', ctypes.c_wchar_p),

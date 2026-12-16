@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
+from .platform_utils import open_path
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
@@ -871,7 +872,7 @@ class SettingsPanel(ui.Overlay):
     def _open_cookie_dir(self):
         from . import core
         os.makedirs(core.COOKIE_DIR, exist_ok=True)
-        os.startfile(core.COOKIE_DIR)
+        open_path(core.COOKIE_DIR)
 
     def _sync_cookie_widgets(self):
         mode = self.cookie_mode.currentData()
@@ -961,7 +962,7 @@ class SettingsPanel(ui.Overlay):
         self._proc = QProcess(self)
         self._proc.setProcessChannelMode(QProcess.MergedChannels)
         self._proc.finished.connect(self._update_done)
-        self._proc.start(sys.executable.replace('pythonw.exe', 'python.exe'),
+        self._proc.start(sys.executable.replace('pythonw.exe', 'python.exe'),  # Windows 的 pythonw 没有控制台
                          ['-m', 'pip', 'install', '-U', '--disable-pip-version-check',
                           *(['--pre'] if self.s.core_channel == 'nightly' else []), 'yt-dlp[default,curl-cffi]'])
 
@@ -1170,7 +1171,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
-        box.addWidget(_btn('打开', lambda: os.startfile(DATA)))
+        box.addWidget(_btn('打开', lambda: open_path(DATA)))
         box.addWidget(_btn('导入旧版数据…', self._import_legacy))
         self._row(lay, '数据文件夹', '设置、历史记录、登录信息、头像和日志都在这里，卸载或升级软件不会丢：', box, status=DATA)
         lay.addSpacing(18)
@@ -1178,7 +1179,7 @@ class SettingsPanel(ui.Overlay):
         h.setSpacing(8)
         from .gui import GITHUB_URL
         h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
-        h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        h.addWidget(_btn('打开程序文件夹', lambda: open_path(ROOT)))
         h.addStretch(1)
         lay.addLayout(h)
 
@@ -1195,7 +1196,7 @@ class SettingsPanel(ui.Overlay):
 
         def work():
             try:
-                self._sig.app_done.emit(app_update.check('windows', proxy=proxy), '')
+                self._sig.app_done.emit(app_update.check(app_update.current_platform(), proxy=proxy), '')
             except Exception as e:  # noqa: BLE001
                 self._sig.app_done.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()

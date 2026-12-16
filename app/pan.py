@@ -20,14 +20,15 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import APP_VERSION
+from . import APP_VERSION, secure_store
 from .bilibili import DATA_DIR as USER_DIR
 from .config import ROOT
+from .platform_utils import executable_name
 
 log = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(USER_DIR, 'pan')
-OLD_PANDL_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'PanDL')
+OLD_PANDL_DIR = os.path.join(os.path.dirname(USER_DIR), 'PanDL')
 
 # 平台 ID → 名称（顺序就是界面里的顺序）
 PROVIDERS = {'baidu': '百度网盘', 'quark': '夸克网盘', 'pan123': '123云盘', 'mega': 'Mega',
@@ -76,10 +77,11 @@ def magnet_links(text):
 
 
 def engine_path():
-    """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。"""
+    """The native Go engine bundled with the app or built under pan/bin for development."""
+    name = executable_name('pan-engine')
     if getattr(sys, 'frozen', False):
-        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), 'pan-engine.exe')
-    return os.path.join(ROOT, 'pan', 'bin', 'pan-engine.exe')
+        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), name)
+    return os.path.join(ROOT, 'pan', 'bin', name)
 
 
 def migrate_pandl_accounts():
@@ -148,9 +150,13 @@ class Engine(QObject):
         migrate_pandl_accounts()
         os.makedirs(DATA_DIR, exist_ok=True)
         try:
+            env = os.environ.copy()
+            key = secure_store.engine_key()
+            if key:
+                env['PAN_ENGINE_KEY'] = key
             self.proc = subprocess.Popen(
                 [exe, '-data', DATA_DIR, '-download', download_dir, '-app-version', APP_VERSION],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError as e:
             self._fail(f'网盘解析组件启动失败：{e}')

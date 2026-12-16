@@ -14,7 +14,9 @@
 """
 import json
 import os
+import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -23,9 +25,12 @@ from .config import DATA
 PROFILE_DIR = os.path.join(DATA, 'browser')
 _OWNER = 'vd_browser.txt'           # 配置目录里记着它是哪个浏览器的
 # 能用的浏览器（都是 Chromium 内核，开窗口、读 Cookie 的办法一样），排在前面的优先
-_KNOWN = (('Edge', 'msedge.exe', r'Microsoft\Edge\Application\msedge.exe'),
-          ('Chrome', 'chrome.exe', r'Google\Chrome\Application\chrome.exe'),
-          ('Brave', 'brave.exe', r'BraveSoftware\Brave-Browser\Application\brave.exe'))
+_KNOWN = (('Edge', 'msedge.exe', r'Microsoft\Edge\Application\msedge.exe',
+           '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
+          ('Chrome', 'chrome.exe', r'Google\Chrome\Application\chrome.exe',
+           '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+          ('Brave', 'brave.exe', r'BraveSoftware\Brave-Browser\Application\brave.exe',
+           '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'))
 NAMES = tuple(k[0] for k in _KNOWN)
 NOT_FOUND = '没有找到 Edge、Chrome 或 Brave 浏览器'
 
@@ -60,12 +65,23 @@ def prefer(name):
     _prefer = name if name in NAMES else ''
 
 
+def _mac_path(mac_rel):
+    """macOS：标准 /Applications 和用户自己的 ~/Applications 里都找一遍。"""
+    for base in ('/Applications', os.path.expanduser('~/Applications')):
+        path = os.path.join(base, os.path.relpath(mac_rel, '/Applications'))
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def installed():
     """电脑上装了哪些：[(名字, 路径)]，优先的在前面。"""
+    if sys.platform == 'darwin':
+        return [(name, p) for name, _exe, _rel, mac in _KNOWN if (p := _mac_path(mac))]
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
     out = []
-    for name, exe, rel in _KNOWN:
+    for name, exe, rel, _mac in _KNOWN:
         path = _app_path(exe) or next((p for p in (os.path.join(r, rel) for r in roots if r) if os.path.isfile(p)), None)
         if path:
             out.append((name, path))
@@ -84,7 +100,7 @@ def find_browser(name=''):
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return (os.name == 'nt' or sys.platform == 'darwin') and bool(find_browser()[0])
 
 
 def owner():
@@ -227,6 +243,7 @@ class Browser:
         except OSError:
             pass
         self.headless = headless
+        self._profile = profile
         args = [exe, f'--user-data-dir={profile}',
                 '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',     # 随机端口，只听本机
                 '--no-first-run', '--no-default-browser-check', '--disable-background-mode']
@@ -298,9 +315,18 @@ class Browser:
         except AttributeError:
             pass
         if self.proc.poll() is None:
-            # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if os.name == 'nt':
+                # 浏览器是多进程的：连它启动的子进程一起结束
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            else:
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+                # 主进程没了，用这个配置目录的渲染进程也会跟着退出；保险起见再扫一遍
+                subprocess.run(['pkill', '-f', f'--user-data-dir={self._profile}'],
+                               capture_output=True, timeout=10)
         try:
             os.remove(self._port_file)
         except OSError:
@@ -315,9 +341,32 @@ class Browser:
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
+def _mac_profile_processes():
+    """macOS：扫进程列表，命令行里带着我们配置目录的浏览器进程。"""
+    try:
+        out = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True,
+                             timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid, cmd = int(parts[0]), parts[1]
+        if PROFILE_DIR not in cmd or f'{PROFILE_DIR}-page-' in cmd:
+            continue
+        if not any(k[3] in cmd for k in _KNOWN):        # 必须是我们认识的浏览器本体
+            continue
+        rows.append((pid, '--type=' not in cmd))
+    return rows
+
+
 def profile_processes():
     """用我们的配置目录（profile_dir，几个浏览器的开头都一样）运行着的浏览器进程：[(进程号, 是不是主进程)]。
     后台打开网页用的（webpage.py，browser-page-…）不算：它没有窗口，自己会关。"""
+    if sys.platform == 'darwin':
+        return _mac_profile_processes()
     needle = PROFILE_DIR.replace("'", "''")
     names = ' OR '.join(f"Name='{k[1]}'" for k in _KNOWN)
     ps = (f"Get-CimInstance Win32_Process -Filter \"{names}\" | "
@@ -355,18 +404,30 @@ def plain_open():
     return any(main for _pid, main in profile_processes())
 
 
+def _terminate(pid, force):
+    """结束一个进程：先正常结束（Cookie 会写回磁盘），不行再强制。"""
+    if os.name == 'nt':
+        cmd = ['taskkill', '/PID', str(pid)] if not force else ['taskkill', '/F', '/T', '/PID', str(pid)]
+        subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+        return
+    try:
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+    except OSError:
+        pass
+
+
 def close_plain(timeout=10):
     """关掉登录用的浏览器：先像点窗口的 × 一样正常关闭（这样 Cookie 会写回磁盘），关不掉再强制结束。"""
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            _terminate(pid, force=False)
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        _terminate(pid, force=True)
     if procs:
         time.sleep(1)
 

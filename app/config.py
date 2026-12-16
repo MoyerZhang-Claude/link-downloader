@@ -13,8 +13,9 @@ def app_root():
 
 
 def data_root():
-    """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
-    装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
+    """Per-user application data, outside the (often read-only) application bundle."""
+    if sys.platform == 'darwin':
+        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'VideoDownloader')
     return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
 
 
@@ -246,7 +247,18 @@ class Settings:
 
 
 def ffmpeg_dir():
+    """Bundled FFmpeg first; when running from source, also allow a system installation."""
+    from .platform_utils import executable_name
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, executable_name('ffmpeg'))):
             return d
+    system = shutil.which(executable_name('ffmpeg'))
+    if system and shutil.which(executable_name('ffprobe')):
+        return os.path.dirname(system)
     return None
+
+
+def ffmpeg_path(name='ffmpeg'):
+    from .platform_utils import executable_name
+    folder = ffmpeg_dir()
+    return os.path.join(folder, executable_name(name)) if folder else None

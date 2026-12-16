@@ -36,6 +36,7 @@ local.properties
 /build/
 /build_single_instance/
 /ffmpeg/
+/pan/bin/
 *.apk
 *.aab
 *.zip
