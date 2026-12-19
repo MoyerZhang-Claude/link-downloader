@@ -348,6 +348,8 @@ func (m *Manager) device() telegram.DeviceConfig {
 	switch runtime.GOOS {
 	case "android":
 		model, system = "Android", "Android"
+	case "ios":
+		model, system = "iPhone", "iOS"
 	case "darwin":
 		model, system = "Mac", "macOS"
 	case "linux":

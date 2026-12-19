@@ -175,7 +175,7 @@ func (m *Manager) clientFor(private bool) (*torrent.Client, error) {
 	cfg.HalfOpenConnsPerTorrent = 50
 	cfg.TotalHalfOpenConns = 150
 	cfg.TorrentPeersHighWater = 1000
-	if runtime.GOOS != "android" {
+	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
 		cfg.EstablishedConnsPerTorrent = 100
 	}
 	if m.testConfig != nil {
