@@ -9,6 +9,7 @@ import types
 import unittest
 from testkit import PROGRAMS, needs, needs_program, BRIDGE
 from app import core, fastdl
+from app.config import exe_name
 from .support import core_settings
 from . import _TMP
 
@@ -648,7 +649,7 @@ class EmbedSubsTest(unittest.TestCase):
         self.logs = []
 
     def ff(self, *args):
-        subprocess.run([os.path.join(self.FF, 'ffmpeg.exe'), '-v', 'error', '-y', *args], check=True, cwd=self.dir)
+        subprocess.run([os.path.join(self.FF, exe_name('ffmpeg')), '-v', 'error', '-y', *args], check=True, cwd=self.dir)
 
     def make(self, name='片 [1080p].mp4', codec=('libx264', 'aac')):
         """和真下载的一样：先有视频，再把封面放进去（封面只有 MP4 有）"""
@@ -670,7 +671,7 @@ class EmbedSubsTest(unittest.TestCase):
         return path
 
     def streams(self, path):
-        out = subprocess.run([os.path.join(self.FF, 'ffprobe.exe'), '-v', 'error', '-show_streams', '-of', 'json', path],
+        out = subprocess.run([os.path.join(self.FF, exe_name('ffprobe')), '-v', 'error', '-show_streams', '-of', 'json', path],
                              capture_output=True, check=True).stdout
         return json.loads(out)['streams']
 
@@ -678,7 +679,7 @@ class EmbedSubsTest(unittest.TestCase):
         return [x for x in self.streams(path) if x['codec_type'] == 'subtitle']
 
     def md5(self, path):
-        return subprocess.run([os.path.join(self.FF, 'ffmpeg.exe'), '-v', 'error', '-i', path, '-map', '0:v:0', '-map', '0:a', '-c', 'copy',
+        return subprocess.run([os.path.join(self.FF, exe_name('ffmpeg')), '-v', 'error', '-i', path, '-map', '0:v:0', '-map', '0:a', '-c', 'copy',
                                '-f', 'streamhash', '-hash', 'md5', '-'], capture_output=True, check=True).stdout
 
     def embed(self, video, langs, autos=(), burned=''):
@@ -946,7 +947,7 @@ class OriginalAudioTest(unittest.TestCase):
             self.assertEqual([p for p, _ in output_paths(task.outputs, str(neighbor))], [str(out)])
             self.assertNotIn(out, saved)
             saved.append(out)
-            raw = subprocess.check_output([os.path.join(os.path.dirname(PROGRAMS['ffmpeg']), 'ffprobe.exe'),
+            raw = subprocess.check_output([os.path.join(os.path.dirname(PROGRAMS['ffmpeg']), exe_name('ffprobe')),
                                            '-v', 'error', '-show_streams', '-of', 'json', out])
             streams = json.loads(raw)['streams']
             self.assertEqual([s['codec_name'] for s in streams], ['aac'])

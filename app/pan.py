@@ -24,7 +24,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import APP_VERSION
 from .bilibili import DATA_DIR as USER_DIR
-from .config import ROOT
+from .config import ROOT, exe_name
 
 log = logging.getLogger(__name__)
 
@@ -88,8 +88,8 @@ def magnet_links(text):
 def engine_path():
     """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。"""
     if getattr(sys, 'frozen', False):
-        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), 'pan-engine.exe')
-    return os.path.join(ROOT, 'pan', 'bin', 'pan-engine.exe')
+        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), exe_name('pan-engine'))
+    return os.path.join(ROOT, 'pan', 'bin', exe_name('pan-engine'))
 
 
 def migrate_pandl_accounts():

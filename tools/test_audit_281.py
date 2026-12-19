@@ -212,7 +212,7 @@ class OwnershipTest(Case):
             t.files.finished(t.filepath)
             return t
 
-        self.put('ffmpeg.exe', b'')
+        self.put(config.exe_name('ffmpeg'), b'')
         self.swap(queue, ffmpeg_dir=lambda: str(self.d))
         self.swap(danmaku, _has_cover=lambda *a: False, _encoder_args=lambda *a: [])
         self.swap(ffmpeg_runner, run_ffmpeg=encode)

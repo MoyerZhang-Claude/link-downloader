@@ -18,10 +18,10 @@ import urllib.request
 import zipfile
 
 from . import fsutil
-from .config import DATA
+from .config import DATA, exe_name
 
 RUNTIME_DIR = os.path.join(DATA, 'runtime')
-DENO = os.path.join(RUNTIME_DIR, 'deno.exe')
+DENO = os.path.join(RUNTIME_DIR, exe_name('deno'))
 META = os.path.join(RUNTIME_DIR, 'runtime.json')
 CHECK_EVERY = 7 * 86400
 
@@ -149,9 +149,11 @@ def install(progress=None, proxy=''):
         if h.hexdigest().lower() != sha:
             raise RuntimeError('下载的 YouTube 组件校验不通过（可能下载不完整），请重试')
         tmp_exe = DENO + '.new'
-        with zipfile.ZipFile(part) as z, z.open('deno.exe') as src, open(tmp_exe, 'wb') as dst:
+        with zipfile.ZipFile(part) as z, z.open(exe_name('deno')) as src, open(tmp_exe, 'wb') as dst:
             while chunk := src.read(1024 * 1024):
                 dst.write(chunk)
+        if os.name != 'nt':
+            os.chmod(tmp_exe, 0o755)
         exe_sha = fsutil.sha256(tmp_exe)
         os.replace(tmp_exe, DENO)           # 正在被使用时会失败：下次再装
     finally:

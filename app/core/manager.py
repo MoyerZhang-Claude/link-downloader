@@ -9,7 +9,7 @@ import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from .. import danmaku, fastdl, ffprog, fragfix, core
-from ..config import ffmpeg_dir
+from ..config import exe_name, ffmpeg_dir
 from .redaction import redact
 
 
@@ -987,7 +987,7 @@ class DownloadManager:
         """把下载好的字幕放进视频文件（不重新编码），放好后删掉单独的字幕文件；失败时字幕文件原样留着。
         第一条（中文优先，见 pick_subtitles）设为默认，播放器打开就显示。"""
         from ..proc_job import run_ffmpeg
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg'))
         videos = [p for p in dict.fromkeys((task.filepath, task.burned_path)) if p and os.path.isfile(p)]
         bases = [os.path.splitext(p)[0] for p in videos]
         files = []                      # 字幕文件和其中一个视频同名（只留弹幕版时已经改成和弹幕版同名）
@@ -1065,7 +1065,7 @@ class DownloadManager:
         temp = task.files.temp(task._expected_name)
         try:
             # 不允许自动转码。过滤器同时拒绝实际为 MP3 等非 AAC 的音轨。
-            run_ffmpeg([os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), '-v', 'error', '-n', '-xerror',
+            run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-n', '-xerror',
                         '-abort_on', 'empty_output', '-i', source, '-map', '0:a:0', '-vn', '-c:a', 'copy',
                         '-bsf:a', 'aac_adtstoasc', temp], should_stop=lambda: bool(task._stop))
         except RuntimeError as e:
@@ -1090,7 +1090,7 @@ class DownloadManager:
         try:
             task.files.check(src)
             original = task.files.check(out) if os.path.lexists(out) else None
-            w, h, size, task.note = gif.make(os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), src, out, task.option.limit,
+            w, h, size, task.note = gif.make(os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), src, out, task.option.limit,
                                              should_stop=lambda: bool(task._stop), original=original)
         except InterruptedError:
             if task._stop == 'cancel':
@@ -1116,7 +1116,7 @@ class DownloadManager:
             task.burned_path = out
             task.extras.append('burned')
             return
-        ff = os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe')
+        ff = os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg'))
         if not os.path.isfile(ff):
             return
         fps = s.danmaku_fps if s.danmaku_fps in (60, 120) else 60

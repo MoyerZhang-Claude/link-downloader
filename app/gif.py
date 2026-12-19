@@ -9,6 +9,7 @@ import os
 import subprocess
 from . import render_files
 
+from .config import exe_name
 from .proc_job import run_ffmpeg
 
 LIMIT = 1_000_000
@@ -51,7 +52,7 @@ def note(w, h, fps, gw, gh, gif_fps):
 
 
 def _probe(ffmpeg, src):
-    out = subprocess.run([os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+    out = subprocess.run([os.path.join(os.path.dirname(ffmpeg), exe_name('ffprobe')), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                           'stream=width,height,avg_frame_rate:format=duration', '-of', 'json', src],
                          capture_output=True, creationflags=_NO_WINDOW, timeout=60).stdout
     d = json.loads(out)

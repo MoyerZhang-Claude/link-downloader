@@ -15,7 +15,8 @@ if os.environ.get('VD_BARE'):
     sys.modules.update(dict.fromkeys(('PySide6', 'shiboken6', 'zxingcpp', 'segno', 'PyInstaller', 'fontTools')))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROGRAMS = {'ffmpeg': os.path.join(ROOT, 'ffmpeg', 'ffmpeg.exe'), 'node': shutil.which('node') or r'D:\AI\nodejs\node.exe'}
+EXE = '.exe' if os.name == 'nt' else ''      # 和 app/config.py 的 exe_name 一样（这里还不能导入 app）
+PROGRAMS = {'ffmpeg': os.path.join(ROOT, 'ffmpeg', 'ffmpeg' + EXE), 'node': shutil.which('node') or r'D:\AI\nodejs\node.exe'}
 BRIDGE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')       # 手机版的 Python（android_bridge、cloud_bridge）
 _box = None
 
@@ -52,7 +53,7 @@ def needs_program(name):
     """要用到 ffmpeg、node 的测试（在哪见 PROGRAMS），没有就跳过。发布前检查（VD_FULL）里少了就算没过，除非说好了没有（VD_WITHOUT）"""
     paths = [PROGRAMS[name]]
     if name == 'ffmpeg':
-        paths.append(os.path.join(ROOT, 'ffmpeg', 'ffprobe.exe'))
+        paths.append(os.path.join(ROOT, 'ffmpeg', 'ffprobe' + EXE))
     missing = [p for p in paths if not os.path.isfile(p)]
     have = not missing
     if not have and os.environ.get('VD_FULL') and os.environ.get('VD_WITHOUT') != name:

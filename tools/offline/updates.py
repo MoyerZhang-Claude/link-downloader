@@ -2,13 +2,17 @@
 import hashlib
 import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
-from app import core_update as cu, runtime_update as rt
+from testkit import needs
+from app import config, core, core_update as cu, runtime_update as rt
 from . import _TMP
 
 
@@ -92,7 +96,7 @@ class ComponentUpdateTest(unittest.TestCase):
         self.assertFalse((self.root / 'core.download').exists())
 
     def deno_service(self, corrupt=False):
-        data = archive({'deno.exe': b'only test bytes', 'other.txt': b'skip'})
+        data = archive({config.exe_name('deno'): b'only test bytes', 'other.txt': b'skip'})
         digest = hashlib.sha256(data).hexdigest()
         url = 'https://example.invalid/deno.zip'
         api = {'tag_name': 'v2.0.1', 'assets': [{'name': rt._asset_name(), 'browser_download_url': url,
@@ -122,3 +126,65 @@ class ComponentUpdateTest(unittest.TestCase):
         self.assertEqual(self.deno.read_bytes(), b'old')
         self.assertFalse((self.root / 'deno.zip.part').exists())
         self.assertFalse((self.root / 'deno.exe.new').exists())
+
+
+class ExeSuffixTest(unittest.TestCase):
+    """可执行文件名后缀：Windows 带 .exe，非 Windows 不带（两分支离线覆盖）"""
+
+    def test_exe_name_and_ffmpeg_dir(self):
+        for os_name, suffix in (('nt', '.exe'), ('posix', '')):
+            with self.subTest(os_name=os_name):
+                d = tempfile.mkdtemp(dir=_TMP)
+                ff_dir = os.path.join(d, 'ffmpeg')
+                os.makedirs(ff_dir)
+                open(os.path.join(ff_dir, 'ffmpeg' + suffix), 'wb').close()
+                with mock.patch.object(os, 'name', os_name), mock.patch.object(config, 'ROOT', d):
+                    self.assertEqual(config.exe_name('ffmpeg'), 'ffmpeg' + suffix)
+                    self.assertEqual(config.exe_name('ffprobe'), 'ffprobe' + suffix)
+                    self.assertEqual(config.ffmpeg_dir(), ff_dir)
+
+    def test_bundled_js_runtime_suffix(self):
+        from app.core import options
+        for os_name, suffix in (('nt', '.exe'), ('posix', '')):
+            with self.subTest(os_name=os_name):
+                d = tempfile.mkdtemp(dir=_TMP)
+                os.makedirs(os.path.join(d, 'runtime'))
+                deno = os.path.join(d, 'runtime', 'deno' + suffix)
+                open(deno, 'wb').close()
+                with mock.patch.object(os, 'name', os_name), mock.patch.object(options, 'ROOT', d), \
+                        mock.patch.object(rt, 'supported', lambda: False), \
+                        mock.patch.object(options.shutil, 'which', lambda _: None):
+                    self.assertEqual(core._find_js_runtimes(verify=False), {'deno': {'path': deno}})
+
+    @needs('PySide6')
+    def test_pan_engine_path_suffix(self):
+        from app import pan
+        for os_name, suffix in (('nt', '.exe'), ('posix', '')):
+            with self.subTest(os_name=os_name), mock.patch.object(os, 'name', os_name), \
+                    mock.patch.object(sys, 'frozen', False, create=True):
+                self.assertTrue(pan.engine_path().endswith(os.path.join('pan', 'bin', 'pan-engine' + suffix)))
+
+    def test_runtime_install_suffix_and_chmod(self):
+        for os_name, suffix in (('nt', '.exe'), ('posix', '')):
+            with self.subTest(os_name=os_name):
+                d = tempfile.mkdtemp(dir=_TMP)
+                payload = archive({'deno' + suffix: b'fake-deno-binary'})
+                sha = hashlib.sha256(payload).hexdigest()
+                deno_dst = os.path.join(d, 'deno' + suffix)
+                opener = mock.Mock()
+                opener.open.side_effect = lambda req, timeout=60: reply(payload)
+                chmod_calls = []
+                real_chmod = os.chmod
+
+                def fake_chmod(path, mode):
+                    chmod_calls.append(mode)
+                    real_chmod(path, mode)
+
+                with mock.patch.object(os, 'name', os_name), \
+                        mock.patch.multiple(rt, RUNTIME_DIR=d, DENO=deno_dst, META=os.path.join(d, 'runtime.json'),
+                                            _verified=None, _opener=lambda proxy='': opener,
+                                            latest=lambda proxy='': ('2.0.0', 'https://example.invalid/deno.zip', sha, len(payload))), \
+                        mock.patch.object(os, 'chmod', fake_chmod):
+                    self.assertEqual(rt.install(), '2.0.0')
+                self.assertEqual(Path(deno_dst).read_bytes(), b'fake-deno-binary')
+                self.assertEqual(chmod_calls, [] if os_name == 'nt' else [0o755])

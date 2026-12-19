@@ -359,8 +359,13 @@ class Settings:
                 self._locked.discard(key)
 
 
+def exe_name(name):
+    """可执行文件名：Windows 带 .exe，其他系统不带。"""
+    return name + ('.exe' if os.name == 'nt' else '')
+
+
 def ffmpeg_dir():
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, exe_name('ffmpeg'))):
             return d
     return None

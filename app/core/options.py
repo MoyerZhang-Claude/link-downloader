@@ -4,7 +4,7 @@ import re
 import shutil
 import time
 from .. import runtime_update, core
-from ..config import ROOT, ffmpeg_dir
+from ..config import ROOT, exe_name, ffmpeg_dir
 
 
 _ALREADY_RE = re.compile(r'\[download\] (.+) has already been downloaded')
@@ -69,7 +69,7 @@ def _find_js_runtimes(verify=True):
     for name in ('deno', 'node', 'bun'):
         if name in runtimes:
             continue
-        bundled = os.path.join(ROOT, 'runtime', f'{name}.exe')
+        bundled = os.path.join(ROOT, 'runtime', exe_name(name))
         if os.path.isfile(bundled):
             runtimes[name] = {'path': bundled}
         elif shutil.which(name):
