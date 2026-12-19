@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   mirror:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    # 只有原仓库配置了 Cloudflare R2 凭据；fork 仓库发布 Release 时跳过，避免缺 Secret 报错
+    if: github.repository == 'MoyerZhang-Claude/link-downloader' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
