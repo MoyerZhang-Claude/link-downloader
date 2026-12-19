@@ -9,6 +9,7 @@ SCROLL_SECONDS = 8.0      # 滚动弹幕从右到左用时
 FIXED_SECONDS = 4.0       # 顶部/底部弹幕停留时间
 AREA = 75                 # 弹幕显示范围：画面高度的百分之几。默认 3/4，留出下面的字幕区域（设置里可以改）
 OPACITY = 0.82
+DEFAULT_FONT = 'Microsoft YaHei'
 
 
 def _ass_time(t):
@@ -53,8 +54,9 @@ def parse_xml(data):
     return items
 
 
-def to_ass(items, width=1920, height=1080, font='Microsoft YaHei', base_size=None, area=AREA):
+def to_ass(items, width=1920, height=1080, font=None, base_size=None, area=AREA):
     width, height = int(width or 1920), int(height or 1080)
+    font = DEFAULT_FONT if font is None else font
     base = base_size or _base_size(width, height)
     alpha = f'{round((1 - OPACITY) * 255):02X}'
     header = f"""[Script Info]

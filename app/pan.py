@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(USER_DIR, 'pan')
 OLD_PANDL_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'PanDL')
+extra_env = None            # 可选：callable() -> dict，启动网盘引擎时合并进子进程环境变量
 
 # 平台 ID → 名称（顺序就是界面里的顺序）
 PROVIDERS = {'baidu': '百度网盘', 'quark': '夸克网盘', 'pan123': '123云盘', 'mega': 'Mega',
@@ -191,9 +192,11 @@ class Engine(QObject):
         try:
             migrate_pandl_accounts()
             os.makedirs(DATA_DIR, exist_ok=True)
+            added = extra_env() if extra_env else None
+            env = {**os.environ, **added} if added else None
             self.proc = subprocess.Popen(
                 [exe, '-data', DATA_DIR, '-download', download_dir, '-app-version', APP_VERSION],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError as e:
             self._fail(f'网盘解析组件启动失败：{e}')

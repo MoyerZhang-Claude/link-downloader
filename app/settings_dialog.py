@@ -342,7 +342,7 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '英文字体', '界面里的英文和数字用这个字体；中文不受影响。可以选电脑上已经安装的任何字体',
                   self._font_combo('font_latin', [('', '默认（VDSans，开源）')] + [(f, f) for f in latin], 260))
         self._row(lay, '中文字体', '界面里的中文用这个字体', self._font_combo('font_cjk', [('', '默认（微软雅黑）')] +
-                                                                [(f, f) for f in cjk if f != 'Microsoft YaHei UI'], 260))
+                                                                [(f, f) for f in cjk if f != theme.DEFAULT_SANS], 260))
         self._row(lay, '标题字体', '首页问候语、页面标题等用的衬线字体（英文部分）',
                   self._font_combo('font_serif', [('', '默认（VDSerif，开源）')] + [(f, f) for f in latin], 260))
         self._section(lay, '预览')

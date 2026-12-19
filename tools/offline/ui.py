@@ -9,6 +9,7 @@ from unittest.mock import patch
 from testkit import needs
 from app import core, help_guide
 from .sites import core_pan_url
+from . import _TMP
 
 
 class DetailsTest(unittest.TestCase):
@@ -1158,3 +1159,86 @@ class PanSubmissionTest(unittest.TestCase):
                 call.call_args.args[2](dict(added=[dict(id='late')]), '')
                 self.assertFalse(card.queued)
                 card.win.notify.assert_not_called()
+
+
+class NeutralHooksTest(unittest.TestCase):
+    """默认字体常量、pan-engine extra_env 钩子与浏览器 _kill_pid 辅助函数"""
+
+    def test_danmaku_default_font(self):
+        from app import danmaku
+        self.assertEqual(danmaku.DEFAULT_FONT, 'Microsoft YaHei')
+        self.assertIn('Style: Danmaku,Microsoft YaHei,', danmaku.to_ass([]))
+        with patch.object(danmaku, 'DEFAULT_FONT', 'CustomCJK'):
+            self.assertIn('Style: Danmaku,CustomCJK,', danmaku.to_ass([]))
+            self.assertIn('Style: Danmaku,ExplicitFont,', danmaku.to_ass([], font='ExplicitFont'))
+
+    @needs('PySide6')
+    def test_theme_font_constants(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from app import theme
+        QApplication.instance() or QApplication([])
+        self.assertEqual(theme.DEFAULT_SANS, 'Microsoft YaHei UI')
+        self.assertEqual(theme.MONO, 'Consolas')
+        with patch.object(theme, 'MONO', 'TestMono'), patch.object(theme, 'SANS', 'TestSans'):
+            self.assertIn('font-family: TestMono, "TestSans";', theme.stylesheet())
+
+    @needs('PySide6')
+    def test_pan_extra_env_hook(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from app import pan
+        QApplication.instance() or QApplication([])
+        fake_exe = os.path.join(_TMP, 'fake-pan-engine')
+        open(fake_exe, 'wb').close()
+        seen_envs = []
+
+        def fake_popen(cmd, **kw):
+            seen_envs.append(kw.get('env'))
+            raise OSError('stop after capturing env')
+
+        eng = pan.Engine()
+        with patch.object(pan, 'engine_path', lambda: fake_exe), \
+                patch.object(pan, 'migrate_pandl_accounts', lambda: None), \
+                patch.object(pan.subprocess, 'Popen', fake_popen):
+            with patch.object(pan, 'extra_env', None):
+                eng.start(_TMP)
+            with patch.object(pan, 'extra_env', lambda: {'PAN_TEST_HOOK': '1'}):
+                eng.start(_TMP)
+        self.assertEqual(len(seen_envs), 2)
+        self.assertIsNone(seen_envs[0])
+        self.assertEqual(seen_envs[1]['PAN_TEST_HOOK'], '1')
+
+    def test_browser_kill_pid_helper(self):
+        from unittest.mock import Mock
+        from app import browser
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            return Mock(returncode=0)
+
+        with patch.object(browser.subprocess, 'run', fake_run):
+            browser._kill_pid(123)
+            browser._kill_pid(456, force=True)
+        self.assertEqual([c[0] for c in calls], [
+            ['taskkill', '/PID', '123'],
+            ['taskkill', '/F', '/T', '/PID', '456'],
+        ])
+
+        killed = []
+        b = object.__new__(browser.Browser)
+        b.proc = Mock(pid=789)
+        b.proc.poll.return_value = None
+        b._port_file = os.path.join(_TMP, 'nonexistent_port_file')
+        with patch.object(browser, '_kill_pid', lambda pid, force=False: killed.append((pid, force))):
+            b.kill()
+        self.assertEqual(killed, [(789, True)])
+
+        killed.clear()
+        seq = [[(10, True), (11, False)], [(11, False)]]
+        with patch.object(browser, 'profile_processes', lambda: seq.pop(0) if seq else []), \
+                patch.object(browser, '_kill_pid', lambda pid, force=False: killed.append((pid, force))), \
+                patch.object(browser.time, 'sleep', lambda _: None):
+            browser.close_plain(timeout=0)
+        self.assertEqual(killed, [(10, False), (10, True), (11, True)])
