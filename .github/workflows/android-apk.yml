@@ -28,7 +28,7 @@ jobs:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
       - name: 构建 debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --stacktrace
+        run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: link-downloader-debug-apk
