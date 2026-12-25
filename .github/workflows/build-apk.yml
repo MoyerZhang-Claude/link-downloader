@@ -31,7 +31,6 @@ jobs:
       - name: 改包名和软件名，和原版并存
         run: |
           sed -i 's/applicationId = "com.videodl.app"/applicationId = "com.videodl.app.my"/' android/app/build.gradle.kts
-          sed -i 's/android:label="链接解析下载器"/android:label="我的下载器"/' android/app/src/main/AndroidManifest.xml
       - name: 编译
         working-directory: android
         run: bash ./gradlew :app:assembleDebug
