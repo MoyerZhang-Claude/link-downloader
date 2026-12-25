@@ -14,7 +14,7 @@ releaseDir?.let { layout.buildDirectory.set(it.resolve("apk")) }
 
 android {
     namespace = "com.videodl.app"
-    compileSdk = 37
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
