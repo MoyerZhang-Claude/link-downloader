@@ -1,4 +1,4 @@
-name: 打包我的APK
+name: 打包 frei 下载器 APK
 
 on:
   workflow_dispatch:
@@ -37,5 +37,5 @@ jobs:
         run: bash ./gradlew :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: my-apk
+          name: frei-下载器-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
