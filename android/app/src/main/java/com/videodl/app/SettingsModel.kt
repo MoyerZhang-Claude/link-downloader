@@ -51,6 +51,8 @@ internal class SettingsModel(private val vm: MainViewModel) {
 
     /** 编码偏好：compat 兼容优先 / quality 体积优先 / best 画质优先 / 指定编码（MainViewModel.CODECS 里的） */
     var codecPref by mutableStateOf("compat")
+    /** 文件名格式：title_quality 标题 [清晰度] / title 标题 / title_id 标题 [视频ID] / uploader_title 作者 - 标题（和电脑版一致） */
+    var filenameTemplate by mutableStateOf("title_quality")
     var showHdr by mutableStateOf(true)                        // 列出 HDR / 杜比视界版本
     var connections by mutableStateOf(8)                       // 直链多连接下载：每个文件的连接数
 
@@ -275,6 +277,13 @@ internal class SettingsModel(private val vm: MainViewModel) {
             in MainViewModel.CODECS -> "之后解析的视频优先选 ${MainViewModel.CODECS[pref]}"
             else -> "兼容优先：之后解析的视频优先选 H.264，任何播放器都能放"
         })
+    }
+
+    fun chooseFilenameTemplate(t: String) {
+        filenameTemplate = t
+        DownloadRepo.filenameTemplate = t
+        vm.prefs.edit().putString("filename_template", t).apply()
+        vm.toast("文件名格式：之后加入下载的按「${MainViewModel.FILENAME_TEMPLATES[t]}」命名")
     }
 
     fun chooseDanmakuFps(fps: Int) {

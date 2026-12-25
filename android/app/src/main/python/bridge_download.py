@@ -40,6 +40,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
         return json.dumps({'files': files, 'numbers': numbers, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
+                           'videoId': info.get('id') or '', 'uploader': info.get('uploader') or info.get('channel') or '',
                            'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
@@ -137,6 +138,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want else []
         ext = os.path.splitext(files[0].removesuffix('.part'))[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
+                           'videoId': info.get('id') or '', 'uploader': info.get('uploader') or info.get('channel') or '',
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
                            'note': '；'.join(filter(None, (frag.note(info.get('duration')), untagged, callback.extra_note))),

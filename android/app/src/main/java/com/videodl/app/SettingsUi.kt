@@ -70,6 +70,12 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     if (vm.codecPref in MainViewModel.CODECS) SettingsRow(null, "指定编码") {
         Choice(MainViewModel.CODECS.toList(), vm.codecPref) { vm.chooseCodecPref(it) }
     }
+    SettingsRow(LineIcons.FileText, "文件名格式",
+        "当前：${MainViewModel.FILENAME_TEMPLATES[vm.filenameTemplate]}。下载好的视频、图片、封面和字幕按这个格式命名；已经加入下载的不受影响",
+        subtitleIsTip = true) {
+        Choice(listOf("title_quality" to "标题+清晰度", "title" to "标题", "title_id" to "标题+ID", "uploader_title" to "作者+标题"),
+            vm.filenameTemplate) { vm.chooseFilenameTemplate(it) }
+    }
     SettingsRow(LineIcons.Sun, "显示 HDR / 杜比视界版本", if (vm.showHdr)
                 "开：清晰度列表里会多出 HDR、杜比视界版本。任何手机都能下载；要在支持 HDR 的屏幕上看，颜色才会更鲜艳"
                 else "关：只列出普通版本。如果视频只有 HDR 版本，会提示到这里打开", subtitleIsTip = true) {
