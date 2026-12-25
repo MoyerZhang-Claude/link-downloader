@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (
 from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
-    SUBFOLDER_MODES, has_legacy_data, import_legacy,
+    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, ROOT, SUB_LANG_MODES,
+    SUBFOLDER_MODES, has_legacy_data, stage_legacy_import,
 )
 from .ai_assistant import Problem
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
@@ -1384,7 +1384,7 @@ class SettingsPanel(ui.Overlay):
                           '旧文件夹里的文件不会动。导入后需要重新打开软件。', ok='导入', danger=True):
             return
         try:
-            got = import_legacy(src, dest=PENDING)
+            got = stage_legacy_import(src)
         except OSError as e:
             ui.alert(self.win, '导入失败', str(e))
             return
