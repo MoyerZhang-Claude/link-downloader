@@ -135,6 +135,37 @@ def import_legacy(src, overwrite=True, dest=DATA):
     return done
 
 
+def stage_legacy_import(src, dest=None):
+    """先复制到同目录临时文件夹，全部成功后再替换待导入目录，避免中途失败留下半截数据。"""
+    dest = os.path.normpath(os.fspath(PENDING if dest is None else dest))
+    stage, backup = dest + '.new', dest + '.old'
+    for path in (stage, backup):
+        if os.path.lexists(path):
+            shutil.rmtree(path)
+    try:
+        got = import_legacy(src, dest=stage)
+        if not got:
+            shutil.rmtree(stage, ignore_errors=True)
+            return got
+        moved = os.path.lexists(dest)
+        if moved:
+            os.replace(dest, backup)
+        try:
+            os.replace(stage, dest)
+        except BaseException:
+            if moved and not os.path.lexists(dest) and os.path.lexists(backup):
+                try:
+                    os.replace(backup, dest)
+                except OSError:
+                    pass
+            raise
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+    return got
+
+
 def _auto_migrate():
     """第一次用新版：数据目录里还没有设置和历史，就从旧版的程序文件夹搬过来（取最近用过的那份，原文件保留）。"""
     if has_legacy_data(DATA):
@@ -162,7 +193,7 @@ def _apply_pending():
     """设置里「导入旧版数据」放进来的文件：启动时（还没打开数据库）换上。"""
     if not os.path.isdir(PENDING):
         return
-    import_legacy(PENDING, overwrite=True)
+    import_legacy(PENDING, overwrite=True, dest=DATA)
     shutil.rmtree(PENDING, ignore_errors=True)
 
 

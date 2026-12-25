@@ -2,7 +2,9 @@
 import importlib.util
 import io
 import json
+import os
 import queue
+import shutil
 import tempfile
 import threading
 import unittest
@@ -65,6 +67,107 @@ class SavedFileTest(unittest.TestCase):
         loaded = task_store.load()
         self.assertEqual([t.video.title for t in loaded], ['first', 'last'])
         self.assert_original_kept(self.tasks, raw)
+
+
+class LegacyImportTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=_TMP)
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.src = root / 'old'
+        self.data = root / 'data'
+        self.pending = self.data / 'import_pending'
+        self.src.mkdir()
+        self.data.mkdir()
+        (self.data / 'config.json').write_text('{"download_dir": "CURRENT"}', encoding='utf-8')
+        (self.data / 'history.db').write_bytes(b'CURRENT-DB')
+        (self.src / 'config.json').write_text('{"download_dir": "OLD-LEGACY"}', encoding='utf-8')
+        (self.src / 'history.db').write_bytes(b'OLD-DB')
+        self.enterContext(patch.object(config, 'DATA', str(self.data)))
+        self.enterContext(patch.object(config, 'PENDING', str(self.pending)))
+
+    def test_failed_staging_leaves_no_partial_pending(self):
+        real_copy2 = shutil.copy2
+
+        def fail_db(src, dst, *args, **kwargs):
+            if os.path.basename(src) == 'history.db':
+                raise OSError(28, 'No space left on device')
+            return real_copy2(src, dst, *args, **kwargs)
+
+        with patch.object(shutil, 'copy2', side_effect=fail_db):
+            with self.assertRaises(OSError):
+                config.stage_legacy_import(str(self.src))
+        self.assertFalse(self.pending.exists())
+        self.assertFalse(Path(str(self.pending) + '.new').exists())
+        self.assertFalse(Path(str(self.pending) + '.old').exists())
+        config._apply_pending()
+        self.assertEqual((self.data / 'config.json').read_text(encoding='utf-8'), '{"download_dir": "CURRENT"}')
+        self.assertEqual((self.data / 'history.db').read_bytes(), b'CURRENT-DB')
+
+    def test_complete_staging_applied_on_next_launch(self):
+        got = config.stage_legacy_import(str(self.src))
+        self.assertEqual(got, ['config.json', 'history.db'])
+        self.assertTrue(self.pending.is_dir())
+        self.assertEqual(sorted(p.name for p in self.pending.iterdir()), ['config.json', 'history.db'])
+        self.assertFalse(Path(str(self.pending) + '.new').exists())
+        self.assertFalse(Path(str(self.pending) + '.old').exists())
+        config._apply_pending()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual((self.data / 'config.json').read_text(encoding='utf-8'), '{"download_dir": "OLD-LEGACY"}')
+        self.assertEqual((self.data / 'history.db').read_bytes(), b'OLD-DB')
+
+    def test_failed_restaging_and_swap_error_preserve_existing_pending(self):
+        config.stage_legacy_import(str(self.src))
+        src2 = self.src.parent / 'old2'
+        src2.mkdir()
+        (src2 / 'config.json').write_text('{"download_dir": "SECOND"}', encoding='utf-8')
+        (src2 / 'history.db').write_bytes(b'SECOND-DB')
+
+        real_copy2 = shutil.copy2
+
+        def fail_db(src, dst, *args, **kwargs):
+            if os.path.basename(src) == 'history.db':
+                raise OSError(28, 'No space left on device')
+            return real_copy2(src, dst, *args, **kwargs)
+
+        with patch.object(shutil, 'copy2', side_effect=fail_db):
+            with self.assertRaises(OSError):
+                config.stage_legacy_import(str(src2))
+        self.assertEqual((self.pending / 'config.json').read_text(encoding='utf-8'), '{"download_dir": "OLD-LEGACY"}')
+        self.assertEqual((self.pending / 'history.db').read_bytes(), b'OLD-DB')
+        self.assertFalse(Path(str(self.pending) + '.new').exists())
+        self.assertFalse(Path(str(self.pending) + '.old').exists())
+
+        real_replace = os.replace
+        stage_path = str(self.pending) + '.new'
+        dest_path = str(self.pending)
+
+        def fail_swap(src, dst):
+            if os.path.normpath(src) == os.path.normpath(stage_path) and os.path.normpath(dst) == os.path.normpath(dest_path):
+                raise PermissionError('locked')
+            return real_replace(src, dst)
+
+        with patch.object(os, 'replace', side_effect=fail_swap):
+            with self.assertRaises(PermissionError):
+                config.stage_legacy_import(str(src2))
+        self.assertEqual((self.pending / 'config.json').read_text(encoding='utf-8'), '{"download_dir": "OLD-LEGACY"}')
+        self.assertEqual((self.pending / 'history.db').read_bytes(), b'OLD-DB')
+        self.assertFalse(Path(stage_path).exists())
+        self.assertFalse(Path(dest_path + '.old').exists())
+
+        got = config.stage_legacy_import(str(src2))
+        self.assertEqual(got, ['config.json', 'history.db'])
+        self.assertEqual((self.pending / 'config.json').read_text(encoding='utf-8'), '{"download_dir": "SECOND"}')
+        self.assertEqual((self.pending / 'history.db').read_bytes(), b'SECOND-DB')
+        self.assertFalse(Path(stage_path).exists())
+        self.assertFalse(Path(dest_path + '.old').exists())
+
+    def test_empty_source_does_not_create_pending(self):
+        empty = self.src.parent / 'empty'
+        empty.mkdir()
+        self.assertEqual(config.stage_legacy_import(str(empty)), [])
+        self.assertFalse(self.pending.exists())
+        self.assertFalse(Path(str(self.pending) + '.new').exists())
 
 
 class BiliPageTest(unittest.TestCase):
