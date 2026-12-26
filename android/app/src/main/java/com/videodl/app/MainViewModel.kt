@@ -788,6 +788,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.title = r.getString("title")
         item.platform = r.optString("platform")
         item.uploader = r.optString("uploader")
+        item.account = r.optString("account")
         item.duration = r.optDouble("duration", 0.0)
         item.thumbnail = r.optString("thumbnail")
         item.locked = r.optString("locked")

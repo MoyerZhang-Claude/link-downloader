@@ -76,7 +76,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         subtitleIsTip = true) {
       Column {
         Row(Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState())) {
-            for (tag in listOf("作者", "標題", "清晰度", "ID", "下載時間")) {
+            for (tag in listOf("作者", "賬號名", "標題", "清晰度", "ID", "下載時間")) {
                 Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)
                     .clickable {
                         val cur = vm.customFilenameFormat

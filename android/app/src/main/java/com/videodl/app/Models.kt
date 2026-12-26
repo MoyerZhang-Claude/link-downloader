@@ -95,6 +95,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var title by mutableStateOf(url)
     var platform by mutableStateOf("")
     var uploader by mutableStateOf("")
+    var account by mutableStateOf("")
     var duration by mutableStateOf(0.0)
     var thumbnail by mutableStateOf("")
     var error by mutableStateOf("")

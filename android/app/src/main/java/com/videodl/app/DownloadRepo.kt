@@ -48,6 +48,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
     val title = item.title
     val uploader = item.uploader
+    val account = item.account
     /** 加入下载时的文件名格式（设置 → 文件名格式），之后改设置不影响这个任务 */
     val filenameTemplate = DownloadRepo.filenameTemplate
     val customFilenameFormat = DownloadRepo.customFilenameFormat
@@ -749,6 +750,7 @@ object DownloadRepo {
         val title = r.getString("title")
         val videoId = r.optString("videoId").ifBlank { "" }
         val uploader = r.optString("uploader").ifBlank { task.uploader }
+        val account = r.optString("account").ifBlank { task.account }.ifBlank { uploader }
         return when (task.filenameTemplate) {
             "title" -> Storage.safeName(title, 100)
             "title_id" -> if (videoId.isBlank()) Storage.safeName(title)
@@ -760,6 +762,7 @@ object DownloadRepo {
             "title_time" -> Storage.safeName(title) + " - " + downloadTime()
             "custom" -> Storage.safeName(task.customFilenameFormat
                 .replace("{作者}", uploader).replace("{作者名}", uploader)
+                .replace("{賬號名}", account).replace("{帐号名}", account).replace("{帳號名}", account)
                 .replace("{標題}", title).replace("{标题}", title)
                 .replace("{清晰度}", r.optString("tag"))
                 .replace("{ID}", videoId).replace("{下載時間}", downloadTime()).replace("{下载时间}", downloadTime())

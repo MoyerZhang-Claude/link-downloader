@@ -7,12 +7,21 @@ from parse_results import _choice
 
 
 
-def _author_name(info):
-    """作者名：優先用帳號名（如 Instagram 的 hk01news），純數字 ID（如 B 站 mid）則用顯示名。"""
+def _account_name(info):
+    """賬號名（如 Instagram 的 hk01news）；攞唔到就空。"""
+    if 'instagram' in str(info.get('extractor') or info.get('webpage_url') or '').lower():
+        ch = str(info.get('channel') or '').strip().lstrip('@')
+        if ch and ' ' not in ch:
+            return ch
     for k in ('uploader_id', 'channel_id', 'creator_id', 'owner_username', 'username'):
         uid = str(info.get(k) or '').strip().lstrip('@')
         if uid and not uid.isdigit() and ' ' not in uid:
             return uid
+    return ''
+
+
+def _author_name(info):
+    """作者顯示名。"""
     return info.get('uploader') or info.get('channel') or ''
 def _col_summary(col):
     if not col:
@@ -269,7 +278,7 @@ def _video_result(info, url, s, logger, probe=True):
         'url': info.get('webpage_url') or url,
         'title': info.get('title') or info.get('id') or url,
         'platform': core.platform_name(info),
-        'uploader': _author_name(info),
+        'uploader': _author_name(info), 'account': _account_name(info),
         'duration': info.get('duration') or 0,
         'thumbnail': _cover_url(info),
         'locked': logger.locked_formats,
