@@ -47,6 +47,11 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val tag = option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
     val title = item.title
+    val uploader = item.uploader
+    val account = item.account
+    /** 加入下载时的文件名格式（设置 → 文件名格式），之后改设置不影响这个任务 */
+    val filenameTemplate = DownloadRepo.filenameTemplate
+    val customFilenameFormat = DownloadRepo.customFilenameFormat
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
     // finishing：主文件已存好，允许跳过剩余附件，不能取消已发布的文件或历史登记。
     // paused：用户暂停或流量保护暂停。已经下载的内容保留，继续时接着下。
@@ -203,6 +208,9 @@ object DownloadRepo {
     @Volatile var wantCover = false
     @Volatile var cloudAccount = ""          // 加入下载时决定是否上传、传到哪个账号
     @Volatile var wantDanmaku = false
+    @Volatile var filenameTemplate = "title_quality"   // 文件名格式，加入下载时定格到任务上
+    @Volatile var customFilenameFormat = "{作者} - {標題} - {下載時間}"
+    @Volatile var gallerySameFolder = false   // 圖文帖多張相存入同一個資料夾
     @Volatile var danmakuFps = 60            // 弹幕版里弹幕的帧率：60 / 120（画面保持原来的帧率）
     @Volatile var danmakuArea = 75           // 弹幕显示范围：画面高度的百分之几
     @Volatile var danmakuHevc = false        // 手机的 H.264 编码器跑不了时，允许弹幕版改用 H.265
@@ -584,7 +592,7 @@ object DownloadRepo {
                             mergeNote = "转成 GIF 失败，已存成 MP4 视频（${e.message ?: e.javaClass.simpleName}）"
                         }
                     }
-                    val base = Storage.safeName(r.getString("title")) + " [${r.getString("tag")}]"
+                    val base = baseName(task, r)
                     val usedChoice = r.getString("choice")
                     val notes = listOfNotNull(
                         r.optString("fallback").takeIf { it.isNotEmpty() }?.let { "$it 下载失败，已自动改为 ${r.getString("tag")}" },
@@ -667,7 +675,7 @@ object DownloadRepo {
                     val cover = if (wantCover && beforeCover(stop) && withContext(Dispatchers.Main) {
                         // 下载封面需要网络，即使最终写的是本机相册。
                         allowWrite(true)
-                    }) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb, allowWrite) else null
+                    }) saveCover(task.parseKey, base, work, cb, allowWrite) else null
                     if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
                     release()
                     withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected, skippedByNet) }
@@ -736,16 +744,48 @@ object DownloadRepo {
         }
     }
 
+    /** 按任务加入时定格的文件名格式拼主文件名（不含扩展名），和电脑版 FILENAME_TEMPLATES 一致。
+     *  缺视频 ID / 作者时退回只用标题，不留空括号。字幕、弹幕 XML 跟主文件同名，自动跟随。 */
+    private fun baseName(task: DownloadTask, r: org.json.JSONObject, gallery: Boolean = false): String {
+        val title = r.getString("title")
+        val videoId = r.optString("videoId").ifBlank { "" }
+        val uploader = r.optString("uploader").ifBlank { task.uploader }
+        val account = r.optString("account").ifBlank { task.account }.ifBlank { uploader }
+        return when (task.filenameTemplate) {
+            "title" -> Storage.safeName(title, 100)
+            "title_id" -> if (videoId.isBlank()) Storage.safeName(title)
+                else Storage.safeName(title) + " [" + Storage.safeName(videoId, 40) + "]"
+            "uploader_title" -> if (uploader.isBlank()) Storage.safeName(title)
+                else Storage.safeName(uploader, 30) + " - " + Storage.safeName(title)
+            "uploader_title_time" -> (if (uploader.isBlank()) Storage.safeName(title)
+                else Storage.safeName(uploader, 30) + " - " + Storage.safeName(title)) + " - " + downloadTime()
+            "title_time" -> Storage.safeName(title) + " - " + downloadTime()
+            "custom" -> Storage.safeName(task.customFilenameFormat
+                .replace("{作者}", uploader).replace("{作者名}", uploader)
+                .replace("{賬號名}", account).replace("{帐号名}", account).replace("{帳號名}", account)
+                .replace("{標題}", title).replace("{标题}", title)
+                .replace("{清晰度}", r.optString("tag"))
+                .replace("{ID}", videoId).replace("{下載時間}", downloadTime()).replace("{下载时间}", downloadTime())
+                .trim().ifBlank { title }, 120)
+            // 图文帖默认格式保持原来的纯标题文件夹名，不带清晰度
+            else -> if (gallery) Storage.safeName(title) else Storage.safeName(title) + " [${r.getString("tag")}]"
+        }
+    }
+
+    /** 下载时间，拼进文件名：yyyyMMdd-HHmmss（本地时间） */
+    private fun downloadTime(): String =
+        java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+
     /** 图文帖：图片（和实况视频）存进相册的「链接解析下载器/<标题>」文件夹；只有一张图时直接放在「链接解析下载器」里 */
     private suspend fun VideoSlots.Permit.saveGallery(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
         val tree = Storage.tree(app)
         beforeSaving(tree != null, stop)
         setStatus(task, TaskStatus.SAVING)
         // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
-        val title = Storage.safeName(r.getString("title"), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
+        val title = Storage.safeName(baseName(task, r, gallery = true), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = files.size > 1 || r.optInt("count", files.size) > 1
-        val folder = if (multi) title else ""
+        val folder = if (multi && !gallerySameFolder) title else ""
         val outputs = mutableListOf<SavedOutput>()
         val numbers = r.getJSONArray("numbers")
         var total = 0L
@@ -757,7 +797,7 @@ object DownloadRepo {
             val role = if (mime.startsWith("video/")) "live" else "image"
             outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
                 if (tree != null) checkTreeRequest(task)
-                val file = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, tree, stop)
+                val file = Storage.saveToPictures(app, f, folder, when { !multi -> "$title.$ext"; gallerySameFolder -> "${Storage.safeName(baseName(task, r, gallery = true), 100)}_${"%02d".format(number)}.$ext"; else -> f.name }, mime, tree, stop)
                 SavedOutput.capture(app, file, role, ext, number)
             }
             if (i == 0) task.mime = mime

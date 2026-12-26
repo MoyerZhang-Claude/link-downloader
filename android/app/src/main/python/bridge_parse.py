@@ -6,6 +6,23 @@ import parse_results as results
 from parse_results import _choice
 
 
+
+def _account_name(info):
+    """賬號名（如 Instagram 的 hk01news）；攞唔到就空。"""
+    if 'instagram' in str(info.get('extractor') or info.get('webpage_url') or '').lower():
+        ch = str(info.get('channel') or '').strip().lstrip('@')
+        if ch and ' ' not in ch:
+            return ch
+    for k in ('uploader_id', 'channel_id', 'creator_id', 'owner_username', 'username'):
+        uid = str(info.get(k) or '').strip().lstrip('@')
+        if uid and not uid.isdigit() and ' ' not in uid:
+            return uid
+    return ''
+
+
+def _author_name(info):
+    """作者顯示名。"""
+    return info.get('uploader') or info.get('channel') or ''
 def _col_summary(col):
     if not col:
         return None
@@ -252,7 +269,7 @@ def _video_result(info, url, s, logger, probe=True):
         length = (f'{dur // 3600}:{dur // 60 % 60:02d}:{dur % 60:02d}' if dur >= 3600 else f'{dur // 60:02d}:{dur % 60:02d}') \
             if dur else ''
         bridge._history.add_parse('video', video_key(info), info.get('title') or url, core.platform_name(info),
-                           info.get('uploader') or info.get('channel') or '', info.get('webpage_url') or url,
+                           _author_name(info), info.get('webpage_url') or url,
                            core.short_summary(info, options, length))
     except Exception:  # noqa: BLE001 - 记不上历史不影响解析
         pass
@@ -261,7 +278,7 @@ def _video_result(info, url, s, logger, probe=True):
         'url': info.get('webpage_url') or url,
         'title': info.get('title') or info.get('id') or url,
         'platform': core.platform_name(info),
-        'uploader': info.get('uploader') or info.get('channel') or '',
+        'uploader': _author_name(info), 'account': _account_name(info),
         'duration': info.get('duration') or 0,
         'thumbnail': _cover_url(info),
         'locked': logger.locked_formats,

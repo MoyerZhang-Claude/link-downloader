@@ -51,6 +51,11 @@ internal class SettingsModel(private val vm: MainViewModel) {
 
     /** 编码偏好：compat 兼容优先 / quality 体积优先 / best 画质优先 / 指定编码（MainViewModel.CODECS 里的） */
     var codecPref by mutableStateOf("compat")
+    /** 文件名格式：title_quality 标题 [清晰度] / title 标题 / title_id 标题 [视频ID] / uploader_title 作者 - 标题（和电脑版一致） */
+    var filenameTemplate by mutableStateOf("title_quality")
+    /** 自訂文件名格式，可用 {作者} {標題} {清晰度} {ID} {下載時間} */
+    var customFilenameFormat by mutableStateOf("{作者} - {標題} - {下載時間}")
+    var gallerySameFolder by mutableStateOf(false)              // 圖文帖多張相存入同一個資料夾，唔另開新資料夾
     var showHdr by mutableStateOf(true)                        // 列出 HDR / 杜比视界版本
     var connections by mutableStateOf(8)                       // 直链多连接下载：每个文件的连接数
 
@@ -252,6 +257,13 @@ internal class SettingsModel(private val vm: MainViewModel) {
         vm.viewModelScope.launch(Dispatchers.IO) { Storage.applyHide(vm.getApplication()) }
     }
 
+    fun toggleGallerySameFolder(on: Boolean) {
+        gallerySameFolder = on
+        DownloadRepo.gallerySameFolder = on
+        vm.prefs.edit().putBoolean("gallery_same_folder", on).apply()
+        vm.toast(if (on) "之後圖文帖嘅相會全部存入同一個資料夾" else "之後圖文帖每篇開一個資料夾")
+    }
+
     fun toggleShowHdr(on: Boolean) {
         showHdr = on
         vm.prefs.edit().putBoolean("show_hdr", on).apply()
@@ -275,6 +287,19 @@ internal class SettingsModel(private val vm: MainViewModel) {
             in MainViewModel.CODECS -> "之后解析的视频优先选 ${MainViewModel.CODECS[pref]}"
             else -> "兼容优先：之后解析的视频优先选 H.264，任何播放器都能放"
         })
+    }
+
+    fun chooseFilenameTemplate(t: String) {
+        filenameTemplate = t
+        DownloadRepo.filenameTemplate = t
+        vm.prefs.edit().putString("filename_template", t).apply()
+        vm.toast("文件名格式：之后加入下载的按「${MainViewModel.FILENAME_TEMPLATES[t]}」命名")
+    }
+
+    fun updateCustomFilenameFormat(f: String) {
+        customFilenameFormat = f
+        DownloadRepo.customFilenameFormat = f
+        vm.prefs.edit().putString("filename_custom", f).apply()
     }
 
     fun chooseDanmakuFps(fps: Int) {

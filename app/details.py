@@ -33,7 +33,12 @@ def codec_name(raw, audio=False):
 
 def collect(info, option=None):
     """下载时从解析结果里记下来的：{author, pub, date, dur, views, likes, comments, desc, tags, thumb, id, w, h, fps, vc, ac, hdr}，没有的就不写。"""
+    _ig = 'instagram' in str(info.get('extractor') or info.get('webpage_url') or '').lower()
+    _ch = str(info.get('channel') or '').strip().lstrip('@')
+    _uid = str(info.get('uploader_id') or '').strip().lstrip('@')
+    _account = _ch if _ig and _ch and ' ' not in _ch else (_uid if _uid and not _uid.isdigit() and ' ' not in _uid else '')
     out = {'author': info.get('uploader') or info.get('channel') or info.get('creator') or '',
+           'account': _account,
            'author_url': info.get('uploader_url') or info.get('channel_url') or '',
            'id': str(info.get('id') or ''), 'dur': round(_num(info.get('duration')), 1),
            'views': int(_num(info.get('view_count'))), 'likes': int(_num(info.get('like_count'))), 'comments': int(_num(info.get('comment_count'))),
@@ -111,6 +116,7 @@ def rows(rec, meta=None, media=None, where=''):
         if value:
             out.append((name, str(value), kind))
     add('作者', meta.get('author') or rec.get('uploader'))
+    add('賬號名', meta.get('account'))
     add('平台', rec.get('platform'))
     if meta.get('pub'):
         add('发布时间', datetime.datetime.fromtimestamp(meta['pub']).strftime('%Y-%m-%d %H:%M'))

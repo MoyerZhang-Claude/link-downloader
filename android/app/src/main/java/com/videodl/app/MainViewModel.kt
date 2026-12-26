@@ -26,6 +26,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** 编码偏好里能单独指定的编码（和解析核心 core/quality.py 的 CODEC_PREFS 一致） */
         val CODECS = linkedMapOf("h264" to "H.264", "h265" to "H.265", "av1" to "AV1", "vp9" to "VP9")
+        val FILENAME_TEMPLATES = linkedMapOf("title_quality" to "标题 [清晰度]", "title" to "标题",
+            "title_id" to "标题 [视频ID]", "uploader_title" to "作者 - 标题",
+            "uploader_title_time" to "作者 - 标题 - 下载时间", "title_time" to "标题 - 下载时间", "custom" to "自訂格式")
         /** 弹幕显示范围：画面高度的百分之几（和电脑版 config.py 的 DANMAKU_AREAS 一致） */
         val DANMAKU_AREAS = linkedMapOf(10 to "10%", 25 to "1/4", 50 to "半屏", 75 to "3/4", 100 to "全屏")
     }
@@ -153,6 +156,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var codecPref by settingsModel::codecPref
         private set
+    var filenameTemplate by settingsModel::filenameTemplate
+        private set
+    var customFilenameFormat by settingsModel::customFilenameFormat
+        private set
+    var gallerySameFolder by settingsModel::gallerySameFolder
+        private set
     var showHdr by settingsModel::showHdr
         private set
     var connections by settingsModel::connections
@@ -182,9 +191,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseSaveLocation(loc: String) = settingsModel.chooseSaveLocation(loc)
     fun onSaveTreePicked(uri: Uri) = settingsModel.onSaveTreePicked(uri)
     fun toggleSaveHide(on: Boolean) = settingsModel.toggleSaveHide(on)
+    fun toggleGallerySameFolder(on: Boolean) = settingsModel.toggleGallerySameFolder(on)
     fun toggleShowHdr(on: Boolean) = settingsModel.toggleShowHdr(on)
     fun chooseConnections(n: Int) = settingsModel.chooseConnections(n)
     fun chooseCodecPref(pref: String) = settingsModel.chooseCodecPref(pref)
+    fun chooseFilenameTemplate(t: String) = settingsModel.chooseFilenameTemplate(t)
+    fun updateCustomFilenameFormat(f: String) = settingsModel.updateCustomFilenameFormat(f)
     fun chooseDanmakuFps(fps: Int) = settingsModel.chooseDanmakuFps(fps)
     fun chooseDanmakuArea(area: Int) = settingsModel.chooseDanmakuArea(area)
     fun chooseDanmakuHevc(on: Boolean) = settingsModel.chooseDanmakuHevc(on)
@@ -294,6 +306,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         AppFonts.apply(app)
         nickname = prefs.getString("nickname", "") ?: ""
         codecPref = prefs.getString("codec_pref", null)?.takeIf { it == "quality" || it == "best" || it in CODECS } ?: "compat"
+        filenameTemplate = "custom"
+        customFilenameFormat = prefs.getString("filename_custom", null) ?: "{作者} - {標題} - {下載時間}"
+        gallerySameFolder = prefs.getBoolean("gallery_same_folder", false)
         showHdr = prefs.getBoolean("show_hdr", true)
         connections = prefs.getInt("connections", 8).coerceIn(1, 32)
         autoCoreUpdate = prefs.getBoolean("auto_core_update", true)
@@ -305,6 +320,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadRepo.wantSubs = wantSubs
         DownloadRepo.wantCover = wantCover
         DownloadRepo.wantDanmaku = wantDanmaku
+        DownloadRepo.filenameTemplate = filenameTemplate
+        DownloadRepo.customFilenameFormat = customFilenameFormat
+        DownloadRepo.gallerySameFolder = gallerySameFolder
         DownloadRepo.danmakuFps = danmakuFps
         DownloadRepo.danmakuArea = danmakuArea
         DownloadRepo.danmakuHevc = danmakuHevc
@@ -770,6 +788,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.title = r.getString("title")
         item.platform = r.optString("platform")
         item.uploader = r.optString("uploader")
+        item.account = r.optString("account")
         item.duration = r.optDouble("duration", 0.0)
         item.thumbnail = r.optString("thumbnail")
         item.locked = r.optString("locked")
