@@ -233,7 +233,7 @@ private fun Stepper(value: Int, onChange: (Int) -> Unit) {
 /** 两个选项的小胶囊：60 / 120 帧 */
 @Composable
 private fun FpsChoice(value: Int, onChange: (Int) -> Unit) =
-    Choice(listOf(60 to "60 帧", 120 to "120 帧"), value, onChange)
+    Choice(listOf(60 to "60 帧", 120 to "120 帧"), value, onChange = onChange)
 
 /** 几个选项的小胶囊（[options]：值 to 显示的文字） */
 @Composable
