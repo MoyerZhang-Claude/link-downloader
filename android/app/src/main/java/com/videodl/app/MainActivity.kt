@@ -28,7 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-const val GITHUB_URL = "https://github.com/MoyerZhang-Claude/link-downloader"
+const val GITHUB_URL = "https://github.com/yugao6263-spec/link-downloader"
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
