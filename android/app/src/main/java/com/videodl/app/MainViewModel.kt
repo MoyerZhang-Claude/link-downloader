@@ -306,7 +306,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         AppFonts.apply(app)
         nickname = prefs.getString("nickname", "") ?: ""
         codecPref = prefs.getString("codec_pref", null)?.takeIf { it == "quality" || it == "best" || it in CODECS } ?: "compat"
-        filenameTemplate = prefs.getString("filename_template", null)?.takeIf { it in FILENAME_TEMPLATES } ?: "title_quality"
+        filenameTemplate = "custom"
         customFilenameFormat = prefs.getString("filename_custom", null) ?: "{作者} - {標題} - {下載時間}"
         gallerySameFolder = prefs.getBoolean("gallery_same_folder", false)
         showHdr = prefs.getBoolean("show_hdr", true)

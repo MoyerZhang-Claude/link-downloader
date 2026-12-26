@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -71,17 +72,25 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(MainViewModel.CODECS.toList(), vm.codecPref) { vm.chooseCodecPref(it) }
     }
     SettingsRow(LineIcons.FileText, "文件名格式",
-        "当前：${MainViewModel.FILENAME_TEMPLATES[vm.filenameTemplate]}。下载好的视频、图片、封面和字幕按这个格式命名；已经加入下载的不受影响",
+        "自己打格式，下载好的视频、图片、封面和字幕按这个格式命名；已经加入下载的不受影响",
         subtitleIsTip = true) {
-        Choice(listOf("title_quality" to "标题+清晰度", "title" to "标题", "title_id" to "标题+ID", "uploader_title" to "作者+标题", "uploader_title_time" to "作者+标题+时间", "title_time" to "标题+时间", "custom" to "自訂"),
-            vm.filenameTemplate) { vm.chooseFilenameTemplate(it) }
-        if (vm.filenameTemplate == "custom") {
-            OutlinedTextField(vm.customFilenameFormat, { vm.updateCustomFilenameFormat(it.take(80)) }, singleLine = true,
-                shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
-            Text("可用：{作者} {標題} {清晰度} {ID} {下載時間}，例如 {作者} - {標題} [{清晰度}]",
-                fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(top = 6.dp))
+        OutlinedTextField(vm.customFilenameFormat, { vm.updateCustomFilenameFormat(it.take(80)) }, singleLine = true,
+            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
+        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
+            for (tag in listOf("作者", "標題", "清晰度", "ID", "下載時間")) {
+                Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)
+                    .clickable {
+                        val cur = vm.customFilenameFormat
+                        val sep = if (cur.isEmpty() || cur.endsWith(" ") || cur.endsWith("-")) "" else " - "
+                        vm.updateCustomFilenameFormat((cur + sep + "{$tag}").take(80))
+                    }.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text(tag, fontSize = 13.sp, color = P.text)
+                }
+            }
         }
+        Text("撳上面嘅掣加入格式，或者自己打。例如 {作者} - {標題} [{清晰度}]",
+            fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(top = 6.dp))
     }
     SettingsRow(LineIcons.FileText, "圖文帖存入同一個資料夾", if (vm.gallerySameFolder)
                 "開：多張相直接存入「連結解析下載器」資料夾，檔名帶標題同序號，唔再每篇開新資料夾"
@@ -228,14 +237,14 @@ private fun FpsChoice(value: Int, onChange: (Int) -> Unit) =
 
 /** 几个选项的小胶囊（[options]：值 to 显示的文字） */
 @Composable
-fun <T> Choice(options: List<Pair<T, String>>, value: T, onChange: (T) -> Unit) {
+fun <T> Choice(options: List<Pair<T, String>>, value: T, scrollable: Boolean = false, onChange: (T) -> Unit) {
     // 系统字体调大时放不下的会折成两行：几个选项一样高、文字居中
-    Row(Modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(10.dp)).background(P.subtle).padding(3.dp)) {
+    Row(Modifier.height(IntrinsicSize.Min).then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier).clip(RoundedCornerShape(10.dp)).background(P.subtle).padding(3.dp)) {
         for ((v, label) in options) {
             val on = value == v
             Box(Modifier.fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(if (on) P.surface else Color.Transparent)
                 .clickable { if (!on) onChange(v) }.padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                Text(label, fontSize = 13.sp, color = if (on) P.text else P.text3, textAlign = TextAlign.Center,
+                Text(label, fontSize = 13.sp, color = if (on) P.text else P.text3, textAlign = TextAlign.Center, maxLines = 1, softWrap = false,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
