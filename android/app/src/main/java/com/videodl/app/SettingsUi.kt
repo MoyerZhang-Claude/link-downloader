@@ -74,10 +74,8 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     SettingsRow(LineIcons.FileText, "文件名格式",
         "自己打格式，下载好的视频、图片、封面和字幕按这个格式命名；已经加入下载的不受影响",
         subtitleIsTip = true) {
-        OutlinedTextField(vm.customFilenameFormat, { vm.updateCustomFilenameFormat(it.take(80)) }, singleLine = true,
-            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
-        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
+      Column {
+        Row(Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState())) {
             for (tag in listOf("作者", "標題", "清晰度", "ID", "下載時間")) {
                 Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)
                     .clickable {
@@ -89,8 +87,12 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
                 }
             }
         }
+        OutlinedTextField(vm.customFilenameFormat, { vm.updateCustomFilenameFormat(it.take(80)) }, singleLine = true,
+            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
         Text("撳上面嘅掣加入格式，或者自己打。例如 {作者} - {標題} [{清晰度}]",
             fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(top = 6.dp))
+      }
     }
     SettingsRow(LineIcons.FileText, "圖文帖存入同一個資料夾", if (vm.gallerySameFolder)
                 "開：多張相直接存入「連結解析下載器」資料夾，檔名帶標題同序號，唔再每篇開新資料夾"

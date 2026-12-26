@@ -13,11 +13,12 @@ _halfway = {}
 
 
 def _author_name(info):
-    """作者名：优先用帳號名（如 Instagram 的 hk01news），純數字 ID（如 B 站 mid）則用顯示名。"""
-    uid = str(info.get('uploader_id') or '').strip().lstrip('@')
-    if uid and not uid.isdigit():
-        return uid
-    return info.get('uploader') or info.get('channel') or uid
+    """作者名：優先用帳號名（如 Instagram 的 hk01news），純數字 ID（如 B 站 mid）則用顯示名。"""
+    for k in ('uploader_id', 'channel_id', 'creator_id', 'owner_username', 'username'):
+        uid = str(info.get(k) or '').strip().lstrip('@')
+        if uid and not uid.isdigit() and ' ' not in uid:
+            return uid
+    return info.get('uploader') or info.get('channel') or ''
 
 
 def download(key, index, out_dir, callback, want_subs=True, pick=''):
