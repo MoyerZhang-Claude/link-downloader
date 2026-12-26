@@ -13,7 +13,7 @@ def _author_name(info):
         uid = str(info.get(k) or '').strip().lstrip('@')
         if uid and not uid.isdigit() and ' ' not in uid:
             return uid
-    return _author_name(info)
+    return info.get('uploader') or info.get('channel') or ''
 def _col_summary(col):
     if not col:
         return None
