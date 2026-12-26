@@ -296,7 +296,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
         vm.toast("文件名格式：之后加入下载的按「${MainViewModel.FILENAME_TEMPLATES[t]}」命名")
     }
 
-    fun setCustomFilenameFormat(f: String) {
+    fun updateCustomFilenameFormat(f: String) {
         customFilenameFormat = f
         DownloadRepo.customFilenameFormat = f
         vm.prefs.edit().putString("filename_custom", f).apply()

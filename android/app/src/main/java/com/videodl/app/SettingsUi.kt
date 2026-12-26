@@ -76,7 +76,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(listOf("title_quality" to "标题+清晰度", "title" to "标题", "title_id" to "标题+ID", "uploader_title" to "作者+标题", "uploader_title_time" to "作者+标题+时间", "title_time" to "标题+时间", "custom" to "自訂"),
             vm.filenameTemplate) { vm.chooseFilenameTemplate(it) }
         if (vm.filenameTemplate == "custom") {
-            OutlinedTextField(vm.customFilenameFormat, { vm.setCustomFilenameFormat(it.take(80)) }, singleLine = true,
+            OutlinedTextField(vm.customFilenameFormat, { vm.updateCustomFilenameFormat(it.take(80)) }, singleLine = true,
                 shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
             Text("可用：{作者} {標題} {清晰度} {ID} {下載時間}，例如 {作者} - {標題} [{清晰度}]",

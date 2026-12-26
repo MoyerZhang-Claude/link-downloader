@@ -196,7 +196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseConnections(n: Int) = settingsModel.chooseConnections(n)
     fun chooseCodecPref(pref: String) = settingsModel.chooseCodecPref(pref)
     fun chooseFilenameTemplate(t: String) = settingsModel.chooseFilenameTemplate(t)
-    fun setCustomFilenameFormat(f: String) = settingsModel.setCustomFilenameFormat(f)
+    fun updateCustomFilenameFormat(f: String) = settingsModel.updateCustomFilenameFormat(f)
     fun chooseDanmakuFps(fps: Int) = settingsModel.chooseDanmakuFps(fps)
     fun chooseDanmakuArea(area: Int) = settingsModel.chooseDanmakuArea(area)
     fun chooseDanmakuHevc(on: Boolean) = settingsModel.chooseDanmakuHevc(on)
