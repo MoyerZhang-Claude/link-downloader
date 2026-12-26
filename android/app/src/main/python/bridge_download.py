@@ -12,6 +12,14 @@ from parse_results import _choice
 _halfway = {}
 
 
+def _author_name(info):
+    """作者名：优先用帳號名（如 Instagram 的 hk01news），純數字 ID（如 B 站 mid）則用顯示名。"""
+    uid = str(info.get('uploader_id') or '').strip().lstrip('@')
+    if uid and not uid.isdigit():
+        return uid
+    return info.get('uploader') or info.get('channel') or uid
+
+
 def download(key, index, out_dir, callback, want_subs=True, pick=''):
     """下载这次解析中选定的各条流到 out_dir（需要时再下字幕）。
     pick：图文帖只下这几张（「1,3,7」，第几张从 1 起；空 = 全部）
@@ -40,7 +48,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
         return json.dumps({'files': files, 'numbers': numbers, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
-                           'videoId': info.get('id') or '', 'uploader': info.get('uploader') or info.get('channel') or '',
+                           'videoId': info.get('id') or '', 'uploader': _author_name(info),
                            'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
@@ -138,7 +146,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want else []
         ext = os.path.splitext(files[0].removesuffix('.part'))[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
-                           'videoId': info.get('id') or '', 'uploader': info.get('uploader') or info.get('channel') or '',
+                           'videoId': info.get('id') or '', 'uploader': _author_name(info),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
                            'note': '；'.join(filter(None, (frag.note(info.get('duration')), untagged, callback.extra_note))),

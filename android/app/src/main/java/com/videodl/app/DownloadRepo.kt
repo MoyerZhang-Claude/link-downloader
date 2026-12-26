@@ -50,6 +50,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val uploader = item.uploader
     /** 加入下载时的文件名格式（设置 → 文件名格式），之后改设置不影响这个任务 */
     val filenameTemplate = DownloadRepo.filenameTemplate
+    val customFilenameFormat = DownloadRepo.customFilenameFormat
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
     // finishing：主文件已存好，允许跳过剩余附件，不能取消已发布的文件或历史登记。
     // paused：用户暂停或流量保护暂停。已经下载的内容保留，继续时接着下。
@@ -207,6 +208,8 @@ object DownloadRepo {
     @Volatile var cloudAccount = ""          // 加入下载时决定是否上传、传到哪个账号
     @Volatile var wantDanmaku = false
     @Volatile var filenameTemplate = "title_quality"   // 文件名格式，加入下载时定格到任务上
+    @Volatile var customFilenameFormat = "{作者} - {標題} - {下載時間}"
+    @Volatile var gallerySameFolder = false   // 圖文帖多張相存入同一個資料夾
     @Volatile var danmakuFps = 60            // 弹幕版里弹幕的帧率：60 / 120（画面保持原来的帧率）
     @Volatile var danmakuArea = 75           // 弹幕显示范围：画面高度的百分之几
     @Volatile var danmakuHevc = false        // 手机的 H.264 编码器跑不了时，允许弹幕版改用 H.265
@@ -752,10 +755,23 @@ object DownloadRepo {
                 else Storage.safeName(title) + " [" + Storage.safeName(videoId, 40) + "]"
             "uploader_title" -> if (uploader.isBlank()) Storage.safeName(title)
                 else Storage.safeName(uploader, 30) + " - " + Storage.safeName(title)
+            "uploader_title_time" -> (if (uploader.isBlank()) Storage.safeName(title)
+                else Storage.safeName(uploader, 30) + " - " + Storage.safeName(title)) + " - " + downloadTime()
+            "title_time" -> Storage.safeName(title) + " - " + downloadTime()
+            "custom" -> Storage.safeName(task.customFilenameFormat
+                .replace("{作者}", uploader).replace("{作者名}", uploader)
+                .replace("{標題}", title).replace("{标题}", title)
+                .replace("{清晰度}", r.optString("tag"))
+                .replace("{ID}", videoId).replace("{下載時間}", downloadTime()).replace("{下载时间}", downloadTime())
+                .trim().ifBlank { title }, 120)
             // 图文帖默认格式保持原来的纯标题文件夹名，不带清晰度
             else -> if (gallery) Storage.safeName(title) else Storage.safeName(title) + " [${r.getString("tag")}]"
         }
     }
+
+    /** 下载时间，拼进文件名：yyyyMMdd-HHmmss（本地时间） */
+    private fun downloadTime(): String =
+        java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
 
     /** 图文帖：图片（和实况视频）存进相册的「链接解析下载器/<标题>」文件夹；只有一张图时直接放在「链接解析下载器」里 */
     private suspend fun VideoSlots.Permit.saveGallery(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
@@ -766,7 +782,7 @@ object DownloadRepo {
         val title = Storage.safeName(baseName(task, r, gallery = true), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = files.size > 1 || r.optInt("count", files.size) > 1
-        val folder = if (multi) title else ""
+        val folder = if (multi && !gallerySameFolder) title else ""
         val outputs = mutableListOf<SavedOutput>()
         val numbers = r.getJSONArray("numbers")
         var total = 0L
@@ -778,7 +794,7 @@ object DownloadRepo {
             val role = if (mime.startsWith("video/")) "live" else "image"
             outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
                 if (tree != null) checkTreeRequest(task)
-                val file = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, tree, stop)
+                val file = Storage.saveToPictures(app, f, folder, when { !multi -> "$title.$ext"; gallerySameFolder -> "${Storage.safeName(baseName(task, r, gallery = true), 100)}_${"%02d".format(number)}.$ext"; else -> f.name }, mime, tree, stop)
                 SavedOutput.capture(app, file, role, ext, number)
             }
             if (i == 0) task.mime = mime

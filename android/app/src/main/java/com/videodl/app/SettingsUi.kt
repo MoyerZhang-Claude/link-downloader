@@ -73,8 +73,20 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     SettingsRow(LineIcons.FileText, "文件名格式",
         "当前：${MainViewModel.FILENAME_TEMPLATES[vm.filenameTemplate]}。下载好的视频、图片、封面和字幕按这个格式命名；已经加入下载的不受影响",
         subtitleIsTip = true) {
-        Choice(listOf("title_quality" to "标题+清晰度", "title" to "标题", "title_id" to "标题+ID", "uploader_title" to "作者+标题"),
+        Choice(listOf("title_quality" to "标题+清晰度", "title" to "标题", "title_id" to "标题+ID", "uploader_title" to "作者+标题", "uploader_title_time" to "作者+标题+时间", "title_time" to "标题+时间", "custom" to "自訂"),
             vm.filenameTemplate) { vm.chooseFilenameTemplate(it) }
+        if (vm.filenameTemplate == "custom") {
+            OutlinedTextField(vm.customFilenameFormat, { vm.setCustomFilenameFormat(it.take(80)) }, singleLine = true,
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                placeholder = { Text("{作者} - {標題} - {下載時間}", fontSize = 14.sp) })
+            Text("可用：{作者} {標題} {清晰度} {ID} {下載時間}，例如 {作者} - {標題} [{清晰度}]",
+                fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+    SettingsRow(LineIcons.FileText, "圖文帖存入同一個資料夾", if (vm.gallerySameFolder)
+                "開：多張相直接存入「連結解析下載器」資料夾，檔名帶標題同序號，唔再每篇開新資料夾"
+                else "關：每篇圖文帖開一個以標題命名嘅資料夾", subtitleIsTip = true) {
+        Switch(vm.gallerySameFolder, { vm.toggleGallerySameFolder(it) })
     }
     SettingsRow(LineIcons.Sun, "显示 HDR / 杜比视界版本", if (vm.showHdr)
                 "开：清晰度列表里会多出 HDR、杜比视界版本。任何手机都能下载；要在支持 HDR 的屏幕上看，颜色才会更鲜艳"
