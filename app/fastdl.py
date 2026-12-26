@@ -707,6 +707,24 @@ def _set_sparse(f):
     return bool(k32.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x900C4, None, 0, None, 0, ctypes.byref(n), None))
 
 
+def _prepare_part(f, size):
+    """先把临时文件扩到目标长度，返回是否支持稀疏写入。"""
+    sparse = _set_sparse(f)
+    if sys.platform != 'win32':
+        f.truncate(size)
+        return sparse
+    # Windows 上 truncate 即使对稀疏文件也会逐块写零，网络共享要等很久。
+    # 在刚打开的句柄上直接设置文件尾，保留已有的下载前缀。
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    f.seek(size)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    if not k32.SetEndOfFile(wintypes.HANDLE(msvcrt.get_osfhandle(f.fileno()))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return sparse
+
+
 def _strong_tag(resp):
     tag = _header(resp, 'ETag').strip()
     return tag if len(tag) >= 2 and tag.startswith('"') and tag.endswith('"') else ''
@@ -961,7 +979,8 @@ class FastDownloader:
             # 单连接留下的前缀没有进度文件，先对过内容才能补齐。
             segs = [_Seg(0, self.total, size)]
             if self.adopt_partial and 0 < size < self.total and self._matches(segs):
-                os.truncate(self.path, self.total)
+                with open(self.path, 'r+b') as f:
+                    _prepare_part(f, self.total)
                 return segs
             return None
         try:
@@ -1095,8 +1114,7 @@ class FastDownloader:
                 park_partial(self.path, self.state_path)
             with open(self.path, 'xb' if self.bind_part else 'wb') as f:
                 self.check_part(f, create=True)
-                sparse = _set_sparse(f)
-                f.truncate(total)
+                sparse = _prepare_part(f, total)
             n = max(1, min(self.connections, total // self.min_split or 1))
             part = total // n
             if not sparse and part > FRONT_CHUNK:       # 往后面写之前系统要把中间全填上零：从前往后一小段一小段地下，就不用填

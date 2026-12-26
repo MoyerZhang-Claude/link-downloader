@@ -585,6 +585,40 @@ class FastDownloadTest(unittest.TestCase):
                     self.assertTrue(os.path.exists(state))
                 sent.clear()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows 文件扩展')
+    def test_ranged_does_not_write_zeros_before_starting(self):
+        """新建和接手前缀时，只改文件长度，不能先把整份文件写一遍。"""
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        process = wintypes.HANDLE(k32.GetCurrentProcess())
+
+        def written():
+            counters = (ctypes.c_ulonglong * 6)()
+            if not k32.GetProcessIoCounters(process, ctypes.byref(counters)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return counters[4]      # IO_COUNTERS.WriteTransferCount
+
+        total = 8 * 1024 * 1024
+        url = 'https://offline.invalid/file'
+        for prefix in (b'', b'partial'):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory(dir=_TMP) as tmp:
+                path = Path(tmp) / 'file.part'
+                if prefix:
+                    path.write_bytes(prefix)
+                dl = fastdl.FastDownloader([url], {}, str(path), None, state_path=str(path) + '.state', adopt_partial=True)
+                with mock.patch.object(dl, '_matches', return_value=True), mock.patch.object(dl, '_start', side_effect=fastdl.Cancelled):
+                    dl.total = total
+                    before = written()
+                    with self.assertRaises(fastdl.Cancelled):
+                        dl._ranged(url)
+                    self.assertLess(written() - before, total // 2)
+                self.assertEqual(path.stat().st_size, total)
+                self.assertEqual(dl.done, len(prefix))
+                with path.open('rb') as f:
+                    self.assertEqual(f.read(len(prefix)), prefix)
+
     def test_resume_only_fetches_the_rest(self):
         """暂停（取消）后再下：按进度文件只补没下完的部分，结果和原文件一样"""
         data = os.urandom(6 * 1024 * 1024 + 77)
