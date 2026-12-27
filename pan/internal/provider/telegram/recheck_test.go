@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
+
+	"pandl/internal/engine"
 )
 
 // 只许向普通群请求历史。该群两条相册消息中间可能夹着本账号的其他对话消息号。
@@ -39,12 +43,12 @@ func TestBasicGroupAlbumStaysWithinPeer(t *testing.T) {
 	}
 }
 
-func TestRecheckProtectedAndChanged(t *testing.T) {
+func TestRecheckChannelAttachment(t *testing.T) {
 	m := testManager(t)
 	login := m.store.currentLogin()
 	p := Peer{Kind: kindChannel, ID: 30, Hash: 222}
 	msg := photoMessage(200, &tg.PeerChannel{ChannelID: p.ID})
-	src := itemFromMessage(msg).source(p, 0)
+	src := itemFromMessage(p, msg).source(p, 0)
 	channel := &tg.Channel{ID: p.ID, AccessHash: p.Hash, Photo: &tg.ChatPhotoEmpty{}}
 	var chat tg.ChatClass = channel
 	messages := []tg.MessageClass{msg}
@@ -63,18 +67,17 @@ func TestRecheckProtectedAndChanged(t *testing.T) {
 			t.Fatalf("附件核对：%v，预期 %v", err, want)
 		}
 	}
-	// 旧引用尚未失效，消息已被删除、替换或保护时也必须停止。
+	// 旧引用尚未失效，消息已被删除、替换时也必须停止。频道自己开的内容保护、定时清旧帖不拦。
 	photo := msg.Media.(*tg.MessageMediaPhoto).Photo.(*tg.Photo)
 	photo.FileReference = []byte("fresh")
 	check(nil)
-	channel.Noforwards = true
-	check(errProtected)
-	channel.Noforwards = false
-	channel.Flags = 0
-	msg.Noforwards = true
-	check(errProtected)
-	msg.Noforwards = false
-	msg.Flags = 0
+	channel.Noforwards, msg.Noforwards, msg.TTLPeriod = true, true, 2592000
+	msg.RestrictionReason = []tg.RestrictionReason{{Platform: "all", Reason: "porn", Text: "限制说明"}}
+	check(nil)
+	photo.FileReference = []byte("fresh")
+	msg.Media.(*tg.MessageMediaPhoto).TTLSeconds = 3
+	check(errOnce)
+	msg.Media.(*tg.MessageMediaPhoto).TTLSeconds, msg.Media.(*tg.MessageMediaPhoto).Flags = 0, 0
 	chat = &tg.ChannelForbidden{ID: p.ID}
 	check(errInaccessible)
 	chat = channel
@@ -82,9 +85,105 @@ func TestRecheckProtectedAndChanged(t *testing.T) {
 	check(errMediaChanged)
 	messages = nil
 	check(errMediaChanged)
-	if srv.count("ChannelsGetMessages") != 6 {
+	if srv.count("ChannelsGetMessages") != 6 { // 每次核对都重新问
 		t.Fatal("重新开始后不应复用旧的授权结果")
 	}
+}
+
+// 机器人、群里的视频常被定时删掉。选中时消息还在、排队时没了的，用当时拿到的文件信息接着下。Telegram 不认了要照实报，不能算下好了。
+// 和真人的私聊里，对方删了就停。
+func TestDeletedWhileQueued(t *testing.T) {
+	for _, c := range []struct {
+		p    Peer
+		from tg.PeerClass
+		chat tg.ChatClass
+		keep bool
+	}{
+		{Peer{Kind: kindBot, ID: fakeBot.ID, Hash: fakeBot.AccessHash}, &tg.PeerUser{UserID: fakeBot.ID}, nil, true},
+		{Peer{Kind: kindChannel, ID: 30, Hash: 5}, &tg.PeerChannel{ChannelID: 30}, &tg.Channel{ID: 30, AccessHash: 5, Photo: &tg.ChatPhotoEmpty{}}, true},
+		{Peer{Kind: kindChat, ID: 32}, &tg.PeerChat{ChatID: 32}, &tg.Chat{ID: 32, Photo: &tg.ChatPhotoEmpty{}}, true},
+		{Peer{Kind: kindDirect, ID: fakeFriend.ID, Hash: fakeFriend.AccessHash}, &tg.PeerUser{UserID: fakeFriend.ID}, nil, false},
+	} {
+		m := testManager(t)
+		login := m.store.currentLogin()
+		msg := protectedVideo(105, c.from)
+		msg.Noforwards = false
+		src := itemFromMessage(c.p, msg).source(c.p, login.user)
+		var left []tg.MessageClass
+		srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+			switch r := in.(type) {
+			case *tg.UsersGetFullUserRequest:
+				u := fakeBot
+				if c.p.Kind == kindDirect {
+					u = fakeFriend
+				}
+				return &tg.UsersUserFull{FullUser: tg.UserFull{ID: c.p.ID}, Users: []tg.UserClass{u}}, nil
+			case *tg.MessagesGetHistoryRequest, *tg.ChannelsGetMessagesRequest:
+				out := &tg.MessagesMessages{Messages: left}
+				if c.chat != nil {
+					out.Chats = []tg.ChatClass{c.chat}
+				}
+				return out, nil
+			default:
+				return nil, fmt.Errorf("意外的请求 %T", r)
+			}
+		}}
+		api := tg.NewClient(srv)
+		// 消息没了，或者被机器人改成了别的视频
+		other := protectedVideo(105, c.from)
+		other.Noforwards = false
+		other.Media.(*tg.MessageMediaDocument).Document.(*tg.Document).ID++
+		for _, left = range [][]tg.MessageClass{nil, {&tg.MessageEmpty{ID: 105}}, {other}} {
+			got, err := m.current(context.Background(), api, login, src, false)
+			if c.keep && (err != nil || got.DocID != src.DocID || string(got.FileRef) != "ref") || !c.keep && !errors.Is(err, errMediaChanged) {
+				t.Errorf("%s：选中的那个文件 %+v %v", c.p.Kind, got, err)
+			}
+			if _, err = m.current(context.Background(), api, login, src, true); !errors.Is(err, errMediaChanged) {
+				t.Errorf("%s：旧的文件信息已经不能用了，要说清楚：%v", c.p.Kind, err)
+			}
+		}
+		// 消息还在：用最新的
+		msg.Media.(*tg.MessageMediaDocument).Document.(*tg.Document).FileReference = []byte("fresh")
+		left = []tg.MessageClass{msg}
+		if got, err := m.current(context.Background(), api, login, src, false); err != nil || string(got.FileRef) != "fresh" {
+			t.Errorf("%s：没有换成最新的文件信息：%v", c.p.Kind, err)
+		}
+	}
+}
+
+type deafTG struct{ calls int }
+
+func (d *deafTG) Invoke(ctx context.Context, _ bin.Encoder, _ bin.Decoder) error {
+	d.calls++
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// 线路断了，请求会一直等到重新连上。核对要有时限：到点让出下载名额，按断网处理，过一会儿再试。
+func TestRecheckGivesUp(t *testing.T) {
+	m := testManager(t)
+	login := m.store.currentLogin()
+	p := Peer{Kind: kindBot, ID: fakeBot.ID, Hash: fakeBot.AccessHash}
+	src := itemFromMessage(p, photoMessage(100, &tg.PeerUser{UserID: p.ID})).source(p, login.user)
+	srv := &deafTG{}
+	synctest.Test(t, func(t *testing.T) {
+		for want := 1; want <= 2; want++ { // 第二次重新去问，不沿用上一次没有回应的
+			ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			start := time.Now()
+			_, err := m.current(ctx, tg.NewClient(srv), login, src, false)
+			waited := time.Since(start)
+			cancel()
+			if err == nil || waited < 40*time.Second || waited > 2*time.Minute {
+				t.Fatalf("等了 %v：%v", waited, err)
+			}
+			if err = friendly(err); !engine.NetworkTimeout(err) || !strings.Contains(err.Error(), "连不上 Telegram") {
+				t.Fatalf("应该按断网处理：%v", err)
+			}
+			if srv.calls != want {
+				t.Fatalf("问了 %d 次", srv.calls)
+			}
+		}
+	})
 }
 
 func TestRecheckBatchesOnlyPendingRequests(t *testing.T) {
@@ -95,7 +194,7 @@ func TestRecheckBatchesOnlyPendingRequests(t *testing.T) {
 	to := &tg.PeerUser{UserID: p.ID}
 	var srcs []taskSource
 	for id := 100; id < 106; id++ {
-		srcs = append(srcs, itemFromMessage(photoMessage(id, to)).source(p, login.user))
+		srcs = append(srcs, itemFromMessage(p, photoMessage(id, to)).source(p, login.user))
 	}
 	blocked := false
 	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {

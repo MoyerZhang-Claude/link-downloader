@@ -3,6 +3,7 @@ package torrent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -153,6 +154,39 @@ func TestV2SingleFile(t *testing.T) {
 	s := open(t, testManager(t, nil), mi)
 	if root, _ := s.List(context.Background(), ""); len(root) != 1 || root[0].IsDir || root[0].Name != "电影.mkv" {
 		t.Fatalf("列表 %+v", root)
+	}
+}
+
+// 只有 v2、文件夹里就一个文件的：名字和路径照旧算（2.9.7 就是这样），升级以后下到一半的才接得上。
+func TestV2FolderWithOneFile(t *testing.T) {
+	for _, rel := range []string{"歌.flac", "CD1/歌.flac"} {
+		data := random(300 << 10)
+		parent := t.TempDir()
+		mi := v2Torrent(t, parent, "专辑", map[string][]byte{rel: data})
+		m := testManager(t, seedInfo(t, filepath.Join(parent, "专辑"), mi, 0))
+		s := open(t, m, mi)
+		root, _ := s.List(context.Background(), "")
+		if s.Title() != "专辑" || len(root) != 1 || root[0].Path != strings.Split(rel, "/")[0] {
+			t.Errorf("%s：列成了 %q %+v", rel, s.Title(), root)
+		}
+		raw, _ := json.Marshal(taskSource{IH: s.ih.HexString(), Files: []int{0}})
+		src, err := NewResolver(m).Resolve(context.Background(), raw, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{filepath.FromSlash(rel)}; src.FileName != "专辑" || !slices.Equal(src.RelativeFiles, want) || len(src.AllFiles) != 1 || src.AllFiles[0].Relative != want[0] {
+			t.Errorf("%s：存成了 %q %q %+v", rel, src.FileName, src.RelativeFiles, src.AllFiles)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		dest := filepath.Join(t.TempDir(), "专辑.pandl")
+		err = src.Fetch(ctx, dest, func(engine.FetchProgress) {})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(rel))); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("%s：内容不对：%v", rel, err)
+		}
 	}
 }
 

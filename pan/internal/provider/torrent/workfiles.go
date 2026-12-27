@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/anacrolix/torrent/metainfo"
 	"pandl/internal/engine"
@@ -133,12 +134,33 @@ func (w *workFiles) cleanup() {
 	}
 }
 
+// 填充文件（BEP 47）里全是零，库当它是现成的，不再去下。零补到一半时暂停过的话，缺的自己补上。别人动过的不碰。
+func (w *workFiles) zero(i int, length int64) {
+	p := filepath.Join(w.root, w.names[i])
+	h, err := os.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	mine := w.accept(i, h)
+	if mine && h.Truncate(0) == nil {
+		_ = h.Truncate(length)
+	}
+	h.Close()
+	if st, err := os.Lstat(p); mine && err == nil && w.guard != nil {
+		w.guard.Reserve(w.relative(i), st.Size(), st.ModTime().UnixNano())
+	}
+}
+
 // 收到字节和校验通过都不能代替核对最终落盘结果。
 func (w *workFiles) finish(info *metainfo.Info, sel []int, path string) error {
 	files := info.UpvertedFiles()
 	for _, i := range sel {
 		p := filepath.Join(w.root, w.names[i])
 		st, err := os.Lstat(p)
+		if err == nil && st.Mode().IsRegular() && st.Size() < files[i].Length && strings.Contains(files[i].Attr, "p") {
+			w.zero(i, files[i].Length)
+			st, err = os.Lstat(p)
+		}
 		if err != nil || !st.Mode().IsRegular() || st.Size() != files[i].Length {
 			return engine.Permanent(fmt.Errorf("种子文件缺失或大小不符：%s", filepath.Base(p)))
 		}

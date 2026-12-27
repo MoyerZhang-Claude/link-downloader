@@ -54,18 +54,14 @@ type Cleanup struct {
 	Tries      int             `json:"tries"`
 	LastErr    string          `json:"lastErr,omitempty"`
 	RetryAfter int64           `json:"retryAfter,omitempty"` // 多次失败后降低定时重试频率
-	Retained   int             `json:"retained,omitempty"`   // 无法确认归属而保留的累计次数，每个平台合并为一条
+	Retained   int             `json:"retained,omitempty"`   // 只用来认出 2.9.8 预览版以前累计的保留记录，读到就丢掉
 }
 
-type CleanupCounts struct {
-	Pending  int `json:"pending"`
-	Retained int `json:"retained"`
-}
-
-// CleanupWarning 只报告本批新增的异常。界面无需知道账号、文件名或转存回执。
+// CleanupWarning 报告本批新增的情况，只在发生时说一次，不存盘。界面无需知道账号、文件名或转存回执。
 type CleanupWarning struct {
 	Provider string `json:"provider"`
-	CleanupCounts
+	Pending  int    `json:"pending"`  // 这次没清理成，以后自动再试
+	Retained int    `json:"retained"` // 留在用户网盘里的副本，软件不会去删
 }
 
 // EventSink 接收队列事件（由外壳转发给界面）。实现必须很快返回，且不能回调 Manager。
@@ -78,6 +74,7 @@ type EventSink interface {
 // Task 是保存到磁盘的任务数据。
 type Task struct {
 	waitSince time.Time
+	waitPhase string // 暂时让出名额的批次。重启后重新查询，不持久化网页状态。
 	BatchID   string `json:"batchId,omitempty"`
 	BatchSize int    `json:"batchSize,omitempty"`
 	BatchKey  string `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重
@@ -113,6 +110,7 @@ type Task struct {
 	RetryAt      int64           `json:"retryAt,omitempty"`
 	CreatedAt    int64           `json:"createdAt"`
 	FinishedAt   int64           `json:"finishedAt,omitempty"`
+	Due          int64           `json:"due,omitempty"` // 来源大概什么时候会消失（毫秒时间戳），0 表示不会。快消失的先下
 	State        engine.State    `json:"state"`
 	Cleaned      bool            `json:"cleaned,omitempty"`  // 善后（如删除临时转存的文件）已做或已交给待清理清单
 	Verified     string          `json:"verified,omitempty"` // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
@@ -175,4 +173,5 @@ type AddRequest struct {
 	Size      int64           // 已知的文件大小，未知传 -1
 	Conns     int             // 连接数，0 表示用默认设置
 	Files     int             // 任务里的文件数（BT 种子把勾选的文件合成一个任务），0 表示一个文件
+	Due       int64           // 见 Task.Due
 }

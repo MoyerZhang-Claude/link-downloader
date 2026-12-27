@@ -13,6 +13,17 @@ import (
 	"pandl/internal/fsutil"
 )
 
+// 种子的名字和里面的路径都从这里拿。只有 v2、文件夹里就一个文件的，库从 v1.66 起不算外层的文件夹了（名字、路径都跟着变），
+// 照它的算，以前下到一半的任务和自己的文件就对不上了，没法接着下。
+func named(info *metainfo.Info) *metainfo.Info {
+	if !info.HasV2() || info.Files != nil {
+		return info
+	}
+	c := *info
+	c.Files = []metainfo.FileInfo{} // 有这一项，库就照文件树原样给
+	return &c
+}
+
 // FilePathMaker 只收到文件信息。按原始分量编码，不能把单项 "a/b" 和两级 "a"、"b" 当成同一个文件。
 func originalPath(f *metainfo.FileInfo) string {
 	var b strings.Builder

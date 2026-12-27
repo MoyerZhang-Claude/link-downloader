@@ -1,5 +1,6 @@
 {
   "methods": [
+    {"request": {"id": 91, "method": "saveMagnet", "params": {"sessionId": "magnet-preview"}}, "reply": {"id": 91, "result": "PENDING"}},
     {"request": {"id": 90, "method": "xunleiWebReply", "params": {"id": "reply1", "webResult": {"status": "OK", "files": []}}}, "reply": {"id": 90, "result": null}},
     {"request": {"id": 1, "method": "shutdown", "params": {}}, "reply": {"id": 1, "result": true}},
     {"request": {"id": 2, "method": "saveSettings", "params": {"settings": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}}}, "reply": {"id": 2, "result": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}}},
@@ -49,7 +50,7 @@
     {"request": {"id": 46, "method": "tgLogout", "params": {}}, "reply": {"id": 46, "result": null}},
     {"request": {"id": 47, "method": "tgDialogs", "params": {"kind": ""}}, "reply": {"id": 47, "result": [{"id": 7, "title": "demo", "url": "https://t.me/example"}]}},
     {"request": {"id": 48, "method": "tgOpen", "params": {"url": "https://t.me/example", "token": ""}}, "reply": {"id": 48, "result": {"sessionId": "s1", "url": "https://t.me/example", "counts": {"video": 2, "photo": 6}}}},
-    {"request": {"id": 49, "method": "tgScan", "params": {"kind": "video", "limit": 5, "sessionId": "s1"}}, "reply": {"id": 49, "result": {"kind": "video", "items": [], "loaded": 0, "total": 0, "done": true}}},
+    {"request": {"id": 49, "method": "tgScan", "params": {"kind": "video", "limit": 5, "sessionId": "s1"}}, "reply": {"id": 49, "result": {"kind": "video", "items": [{"id": "43", "msgId": 43, "kind": "video", "title": "Preview", "size": 512, "protected": true}, {"id": "42", "msgId": 42, "kind": "video", "title": "Sample", "size": 1024, "name": "test.mp4"}], "loaded": 2, "scanned": 2, "total": 2, "done": true}}},
     {"request": {"id": 50, "method": "tgThumbs", "params": {"ids": ["42"], "sessionId": "s1"}}, "reply": {"id": 50, "result": {"42": "dGVzdA=="}}},
     {"request": {"id": 51, "method": "tgDownload", "params": {"ids": ["42"], "saveDir": "test", "sessionId": "s1", "repeatBatch": ""}}, "reply": {"id": 51, "result": {"added": [{"id": "t2", "provider": "telegram", "name": "test.mp4", "status": "queued", "batchId": "t2", "batchSize": 1}], "errors": []}}},
     {"request": {"id": 52, "method": "tgClose", "params": {"sessionId": "s1"}}, "reply": {"id": 52, "result": null}}
@@ -57,7 +58,7 @@
   "events": [
     {"event": "xunleiWeb", "data": {"id": "reply1", "op": "list", "shareId": "Example"}},
     {"event": "cleanupWarning", "data": {"provider": "xunlei", "pending": 1, "retained": 2}},
-    {"event": "ready", "data": {"version": "1.1.0", "settings": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}, "loginWarning": "", "cleanup": {"pending": 1, "retained": 2}}},
+    {"event": "ready", "data": {"version": "1.1.0", "settings": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}, "loginWarning": ""}},
     {"event": "tasks", "data": {"updated": [{"id": "t1", "provider": "quark", "name": "test.mp4", "size": 25, "downloaded": 1, "status": "failed", "error": "登录失效", "code": "login_expired", "needLogin": true}], "removed": ["old"]}},
     {"event": "progress", "data": {"items": [{"id": "t3", "size": 25, "downloaded": 7, "speed": 1, "conns": 1}], "totalSpeed": 1, "running": 1}},
     {"event": "addProgress", "data": {"sessionId": "s1", "folders": 1, "files": 1}},

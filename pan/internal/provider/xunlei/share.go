@@ -34,6 +34,9 @@ type item struct {
 }
 
 func (p *Provider) Open(ctx context.Context, link share.Link, pwd string) (share.Session, error) {
+	if link.Extra["kind"] == "magnet" {
+		return p.openMagnet(ctx, link.ID)
+	}
 	if !validShare.MatchString(link.ID) {
 		return nil, share.ErrNotFound
 	}
@@ -172,6 +175,7 @@ type task struct {
 	Modified int64  `json:"modified,omitempty"`
 	Pending  bool   `json:"pending,omitempty"`
 	Receipt  []byte `json:"receipt,omitempty"`
+	Magnet   []byte `json:"magnet,omitempty"` // 用户明确要求云添加的任务，永不进入临时转存回收流程
 }
 
 func (s *session) TaskSource(e share.Entry) (json.RawMessage, error) {

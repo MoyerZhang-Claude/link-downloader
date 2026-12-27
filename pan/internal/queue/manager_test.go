@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pandl/internal/account"
@@ -367,6 +370,113 @@ func TestMaxConcurrent(t *testing.T) {
 	if maxRunning > 1 {
 		t.Fatalf("同时下载数超过了设置：%d", maxRunning)
 	}
+}
+
+type resolverFunc func(raw json.RawMessage) (*engine.Source, error)
+
+func (f resolverFunc) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*engine.Source, error) {
+	return f(raw)
+}
+
+// 会自己消失的先下（按期限先后），其余的还是照加入的顺序。
+func TestVanishingTasksGoFirst(t *testing.T) {
+	srv := httptest.NewServer(&fileServer{data: randBytes(1024)})
+	defer srv.Close()
+	dir := t.TempDir()
+	m := newManager(t, dir, t.TempDir(), newRecorder(), func(s *config.Settings) { s.MaxConcurrent = 1 })
+	defer m.Close()
+	var mu sync.Mutex
+	var got []string
+	m.Register("order", resolverFunc(func(raw json.RawMessage) (*engine.Source, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, string(raw))
+		return &engine.Source{URL: srv.URL + "/" + string(raw), Size: 1024}, nil
+	}))
+	var reqs []AddRequest
+	for i, due := range []int64{0, 2000, 0, 1000} {
+		reqs = append(reqs, AddRequest{Provider: "order", Source: json.RawMessage(strconv.Itoa(i)), Name: fmt.Sprintf("%d.bin", i), Size: 1024, Due: due})
+	}
+	views, _ := m.AddBatch(reqs)
+	waitFor(t, "全部完成", func() bool {
+		return !slices.ContainsFunc(views, func(v TaskView) bool { return status(m, v.ID) != StatusCompleted })
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"3", "1", "0", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("下载顺序 %v，应该是 %v", got, want)
+	}
+	// 重开软件以后还记得
+	m.Close()
+	again := newManager(t, dir, t.TempDir(), newRecorder(), nil)
+	defer again.Close()
+	for i, due := range []int64{0, 2000, 0, 1000} {
+		if got := again.tasks[views[i].ID].Due; got != due {
+			t.Fatalf("重开以后第 %d 个的期限是 %d，应该是 %d", i, got, due)
+		}
+	}
+}
+
+// Telegram 断着的时候，后加的、会自己消失的，不能把先加的百度、夸克都堵在后面：给别的留一个名额，刚失败过就先不插队。
+func TestVanishingTasksLeaveRoom(t *testing.T) {
+	for name, broken := range map[string]func(context.Context) error{
+		"一直没有回应": func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+		"一分钟没有回应": func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		"连不上": func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+			case <-time.After(45 * time.Second):
+			}
+			return errors.New("连不上")
+		},
+	} {
+		for _, slots := range []int{1, 3} {
+			if name == "一直没有回应" && slots == 1 {
+				continue // 只有一个名额，又不肯放手，谁来都一样
+			}
+			t.Run(fmt.Sprintf("%s，同时下 %d 个", name, slots), func(t *testing.T) {
+				dir, out := t.TempDir(), t.TempDir()
+				synctest.Test(t, func(t *testing.T) {
+					m := newManager(t, dir, out, newRecorder(), func(s *config.Settings) { s.MaxConcurrent = slots })
+					defer m.Close()
+					m.Register("telegram", brokenDrive(broken))
+					m.Register("baidu", resolverFunc(func(json.RawMessage) (*engine.Source, error) {
+						return &engine.Source{Size: 4, Open: func(_ context.Context, off, end int64) (io.ReadCloser, error) {
+							return io.NopCloser(strings.NewReader("demo"[off:end])), nil
+						}}, nil
+					}))
+					var reqs []AddRequest
+					for i := range 30 {
+						q := AddRequest{Provider: "baidu", Source: json.RawMessage("1"), Name: fmt.Sprintf("%d.bin", i), Size: 4}
+						if i >= 10 {
+							q.Provider, q.Due = "telegram", time.Now().UnixMilli()+int64(i)
+						}
+						reqs = append(reqs, q)
+					}
+					start := time.Now()
+					views, _ := m.AddBatch(reqs)
+					for time.Since(start) < 2*time.Minute {
+						if !slices.ContainsFunc(views[:10], func(v TaskView) bool { return status(m, v.ID) != StatusCompleted }) {
+							return
+						}
+						time.Sleep(time.Second)
+					}
+					t.Fatal("过了两分钟，先加的还没有下完")
+				})
+			})
+		}
+	}
+}
+
+type brokenDrive func(context.Context) error
+
+func (d brokenDrive) Resolve(ctx context.Context, _ json.RawMessage, _ bool) (*engine.Source, error) {
+	return nil, d(ctx)
 }
 
 func TestPermanentFailureNoAutoRetry(t *testing.T) {

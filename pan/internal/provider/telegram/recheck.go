@@ -13,7 +13,7 @@ import (
 
 var errInaccessible = errors.New("已无法访问这个 Telegram 对话，请确认账号仍有读取权限")
 
-// 用户级的内容保护不一定标在每条消息上。
+// 一对一私聊的内容保护标在用户上，不一定标在每条消息上。
 func checkUser(ctx context.Context, api *tg.Client, p Peer) (*tg.User, error) {
 	u, err := api.UsersGetFullUser(ctx, &tg.InputUser{UserID: p.ID, AccessHash: p.Hash})
 	if err != nil {
@@ -22,7 +22,7 @@ func checkUser(ctx context.Context, api *tg.Client, p Peer) (*tg.User, error) {
 	if u.FullUser.ID != p.ID {
 		return nil, errInaccessible
 	}
-	if u.FullUser.NoforwardsMyEnabled || u.FullUser.NoforwardsPeerEnabled {
+	if p.guarded() && (u.FullUser.NoforwardsMyEnabled || u.FullUser.NoforwardsPeerEnabled) {
 		return nil, errProtected
 	}
 	for _, user := range u.Users {
@@ -47,9 +47,6 @@ func (m *Manager) checkChats(ctx context.Context, api *tg.Client, p Peer, chats 
 			if p.Kind != kindChat {
 				return false, nil
 			}
-			if v.Noforwards {
-				return true, errProtected
-			}
 			if v.Left || v.Deactivated {
 				return true, errInaccessible
 			}
@@ -57,9 +54,6 @@ func (m *Manager) checkChats(ctx context.Context, api *tg.Client, p Peer, chats 
 		case *tg.Channel:
 			if p.Kind == kindChat {
 				return false, nil
-			}
-			if v.Noforwards {
-				return true, errProtected
 			}
 			return !v.Min, nil
 		case *tg.ChatForbidden:
@@ -206,6 +200,17 @@ type checkBatch struct {
 	err     error
 }
 
+// current 是这次下载要用的文件信息。旧引用仍有效不代表仍有权下载，也不保证这条消息没有被替换：开始和恢复都重新读一遍消息。
+// 机器人、群里的视频常被定时删掉。选中时消息还在、排队时才没了的，用当时拿到的文件信息接着下，还是选中的那个文件。
+// Telegram 也不认那份信息了（refresh），才是真的拿不到，照实报。和真人的私聊里，对方删了就停。
+func (m *Manager) current(ctx context.Context, api *tg.Client, login loginStamp, src taskSource, refresh bool) (taskSource, error) {
+	next, err := m.recheck(ctx, api, login, src)
+	if errors.Is(err, errMediaChanged) && !refresh && !src.Peer.guarded() && len(src.FileRef) > 0 {
+		return src, nil
+	}
+	return next, err
+}
+
 func (m *Manager) recheck(ctx context.Context, api *tg.Client, login loginStamp, src taskSource) (taskSource, error) {
 	if err := ctx.Err(); err != nil {
 		return taskSource{}, err
@@ -221,7 +226,8 @@ func (m *Manager) recheck(ctx context.Context, api *tg.Client, login loginStamp,
 	}
 	b := q.pending[key]
 	if b == nil || len(b.ids) >= scanPage {
-		bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		// 线路断了，请求会一直等到重新连上：到点就当作断网，让出下载名额，过一会儿再试。Telegram 要求等的（最多 30 秒）等得完
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		b = &checkBatch{done: make(chan struct{}), cancel: cancel}
 		q.pending[key] = b
 		time.AfterFunc(80*time.Millisecond, func() {

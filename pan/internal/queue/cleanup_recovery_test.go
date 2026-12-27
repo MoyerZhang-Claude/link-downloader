@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -285,7 +286,8 @@ type cleanupSink struct {
 
 func (s cleanupSink) CleanupWarning(w CleanupWarning) { s.notifications <- w }
 
-func TestRetainedCleanupOnlyCountsAndDoesNotRetry(t *testing.T) {
+// 保留下来的副本只在当时说一次：不重试、不存盘，也不留原始链接。以前累计着存进任务文件，每次打开软件都提醒，删了网盘文件也关不掉。
+func TestRetainedCleanupIsReportedOnceAndForgotten(t *testing.T) {
 	dir, downloads := t.TempDir(), t.TempDir()
 	rows := make([]Cleanup, 32)
 	for i := range rows {
@@ -319,9 +321,39 @@ func TestRetainedCleanupOnlyCountsAndDoesNotRetry(t *testing.T) {
 		if len(sink.notifications) != 0 {
 			t.Fatal("历史记录不能触发新提醒")
 		}
-		if got := m.CleanupCounts(); got.Pending != 0 || got.Retained != 32 || r.first.Load() != 32 || len(m.cleanups) != 1 || string(m.cleanups[0].Source) != "{}" {
-			t.Fatalf("无归属的记录应合并计数且不保留敏感信息，不应再次尝试删除：%+v %d", got, r.first.Load())
+		if m.PendingCleanups() != 0 || r.first.Load() != 32 || len(m.cleanups) != 0 {
+			t.Fatalf("说过一次就不该再记着，也不该再试：%d %+v", r.first.Load(), m.cleanups)
 		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "tasks.json")); err != nil || strings.Contains(string(raw), "retained") || strings.Contains(string(raw), "secret") {
+		t.Fatalf("任务文件里不该留下保留记录：%v %s", err, raw)
+	}
+}
+
+// 从 2.9.1～2.9.8 预览版升上来：累计的保留记录直接丢掉，还没做完的清理照样接着做。
+func TestOldRetainedRecordsAreDropped(t *testing.T) {
+	dir, downloads := t.TempDir(), t.TempDir()
+	if err := fsutil.WriteJSON(filepath.Join(dir, "tasks.json"), map[string]any{"tasks": []Task{}, "cleanups": []map[string]any{
+		{"provider": "test", "source": map[string]any{}, "tries": 0, "retained": 1, "lastErr": "已保留"},
+		{"provider": "test", "source": 2, "tries": 0},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sink := cleanupSink{notifications: make(chan CleanupWarning, 2)}
+	m, err := New(Options{DataDir: dir, Defaults: defaultsFor(downloads), Events: sink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.PendingCleanups() != 1 || len(m.cleanups) != 1 {
+		t.Fatalf("旧的保留记录应该丢掉，只剩没做完的那条：%+v", m.cleanups)
+	}
+	r := &delayedCleanup{}
+	m.Register("test", r)
+	m.Start()
+	waitFor(t, "没做完的清理接着做", func() bool { return r.second.Load() == 1 && m.PendingCleanups() == 0 })
+	if r.first.Load() != 0 || len(sink.notifications) != 0 {
+		t.Fatal("旧的保留记录不该再处理，也不该再提醒")
 	}
 }
 

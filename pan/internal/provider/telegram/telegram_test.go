@@ -78,7 +78,7 @@ func TestItemAndFileName(t *testing.T) {
 		Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{Duration: 61.4, W: 1280, H: 720}}}
 	msg := &tg.Message{ID: 3894, Date: 1700000000, Message: "第 12 期：周末合集 https://t.me/x\n#标签",
 		Media: &tg.MessageMediaDocument{Document: doc, Video: true}}
-	it := itemFromMessage(msg)
+	it := itemFromMessage(Peer{Kind: kindChannel}, msg)
 	if it == nil || it.Kind != KindVideo || it.Duration != 61 || it.Width != 1280 {
 		t.Fatalf("item = %+v", it)
 	}
@@ -89,7 +89,7 @@ func TestItemAndFileName(t *testing.T) {
 		t.Fatalf("name = %q", name)
 	}
 	// 相册里没有说明文字的那个文件用相册的说明文字
-	it2 := itemFromMessage(&tg.Message{ID: 3895, Media: &tg.MessageMediaDocument{Document: doc, Video: true}})
+	it2 := itemFromMessage(Peer{Kind: kindChannel}, &tg.Message{ID: 3895, Media: &tg.MessageMediaDocument{Document: doc, Video: true}})
 	if name := fileName(it2, "相册标题", "频道"); name != "相册标题 [3895].mp4" {
 		t.Fatalf("album name = %q", name)
 	}
@@ -100,19 +100,19 @@ func TestItemAndFileName(t *testing.T) {
 	// 音乐用歌手 - 歌名
 	audio := &tg.Document{ID: 3, MimeType: "audio/mpeg", Attributes: []tg.DocumentAttributeClass{
 		&tg.DocumentAttributeAudio{Duration: 200, Performer: "歌手", Title: "歌名"}}}
-	ia := itemFromMessage(&tg.Message{ID: 7, Media: &tg.MessageMediaDocument{Document: audio}})
+	ia := itemFromMessage(Peer{Kind: kindChannel}, &tg.Message{ID: 7, Media: &tg.MessageMediaDocument{Document: audio}})
 	if ia.Kind != KindAudio || fileName(ia, "", "c") != "歌手 - 歌名 [7].mp3" {
 		t.Fatalf("audio = %+v %q", ia, fileName(ia, "", "c"))
 	}
 	// 贴纸不算
 	st := &tg.Document{Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{}}}
-	if itemFromMessage(&tg.Message{ID: 8, Media: &tg.MessageMediaDocument{Document: st}}) != nil {
+	if itemFromMessage(Peer{Kind: kindChannel}, &tg.Message{ID: 8, Media: &tg.MessageMediaDocument{Document: st}}) != nil {
 		t.Fatal("贴纸不应该算文件")
 	}
 	// 以文件形式发的 mkv
 	mkv := &tg.Document{MimeType: "video/x-matroska", Attributes: []tg.DocumentAttributeClass{
 		&tg.DocumentAttributeFilename{FileName: "Movie.2024.1080p.mkv"}}}
-	im := itemFromMessage(&tg.Message{ID: 9, Media: &tg.MessageMediaDocument{Document: mkv}})
+	im := itemFromMessage(Peer{Kind: kindChannel}, &tg.Message{ID: 9, Media: &tg.MessageMediaDocument{Document: mkv}})
 	if im.Kind != KindFile || fileName(im, "", "c") != "Movie.2024.1080p [9].mkv" {
 		t.Fatalf("mkv = %+v %q", im, fileName(im, "", "c"))
 	}

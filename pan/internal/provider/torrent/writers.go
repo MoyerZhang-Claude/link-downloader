@@ -43,7 +43,7 @@ func (s guardedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ke
 }
 
 type fileWriters struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	work      *workFiles
 	open      map[int]*os.File
 	index     segments.Index
@@ -122,7 +122,28 @@ func (p *checkedPiece) MarkComplete() error {
 	return err
 }
 
+// 整段落在同一个已核对身份的文件里时复用句柄，成功时调用方负责 RUnlock。
+// 共享锁阻止句柄被关闭或回收，同时允许不同分块的定位写入和校验并行。
+func (w *fileWriters) lockSegment(start, length int64) (*os.File, int64) {
+	for i, e := range w.index.LocateIter(segments.Extent{Start: start, Length: length}) {
+		if e.Length == length {
+			w.mu.RLock()
+			if h := w.open[i]; h != nil {
+				return h, e.Start
+			}
+			w.mu.RUnlock()
+		}
+		break
+	}
+	return nil, 0
+}
+
 func (p *checkedPiece) WriteTo(dst io.Writer) (int64, error) {
+	if h, off := p.writers.lockSegment(p.offset, p.length); h != nil {
+		defer p.writers.mu.RUnlock()
+		return io.Copy(dst, io.NewSectionReader(h, off, p.length))
+	}
+	// 跨文件、尾部短块和还没有写入过的续传文件仍交给原存储处理。
 	if src, ok := p.PieceImpl.(io.WriterTo); ok {
 		return src.WriteTo(dst)
 	}
@@ -131,6 +152,10 @@ func (p *checkedPiece) WriteTo(dst io.Writer) (int64, error) {
 
 func (p *checkedPiece) WriteAt(b []byte, off int64) (int, error) {
 	w := p.writers
+	if h, start := w.lockSegment(p.offset+off, int64(len(b))); h != nil {
+		defer w.mu.RUnlock()
+		return h.WriteAt(b, start)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {

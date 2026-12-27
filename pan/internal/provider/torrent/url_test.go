@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,28 @@ import (
 
 	"pandl/internal/share"
 )
+
+// 磁链里的 xs= 指向一份格式不对的种子。解码在 BT 库自己的协程里，1.64.0 会让整个引擎退出，正在下的也全停了。
+func TestBrokenSourceKeepsRunning(t *testing.T) {
+	served := make(chan struct{}, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "d4:infod6:lengthi1e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:v2Spansldeeee")
+		served <- struct{}{}
+	}))
+	defer srv.Close()
+	m := testManager(t, nil)
+	m.testAdded = nil
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	go func() {
+		<-served
+		time.Sleep(300 * time.Millisecond) // 等它解码
+		cancel()
+	}()
+	if _, err := m.magnetInfo(ctx, "magnet:?xt=urn:btih:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a&xs="+url.QueryEscape(srv.URL+"/a.torrent")); !errors.Is(ctx.Err(), context.Canceled) || err == nil {
+		t.Fatal("没有去取 xs= 的种子，或者把它当成了正常的清单", err)
+	}
+}
 
 type urlProbe func(*http.Request) (*http.Response, error)
 

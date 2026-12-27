@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RoaringBitmap/roaring/v2"
@@ -23,6 +22,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 
+	"pandl/internal/engine"
 	"pandl/internal/fsutil"
 )
 
@@ -99,13 +99,17 @@ func (m *Manager) trackers() (list []string, stale bool) {
 
 // fetchTrackers 去网上取新的列表并存下来；取不到返回 nil。
 func (m *Manager) fetchTrackers(ctx context.Context) []string {
+	return m.updateTrackers(ctx, nil)
+}
+
+func (m *Manager) updateTrackers(ctx context.Context, publish func([]string)) []string {
 	var got []string
 	for _, group := range trackerLists {
-		if got = m.fetchGroup(ctx, group); len(got) > 0 {
+		if got = m.fetchGroup(ctx, group, publish); len(got) > 0 || ctx.Err() != nil {
 			break
 		}
 	}
-	if len(got) == 0 {
+	if len(got) == 0 || ctx.Err() != nil {
 		return nil
 	}
 	if err := fsutil.WriteFileAtomic(m.trackerPath(), []byte(strings.Join(got, "\n")+"\n")); err != nil {
@@ -114,22 +118,28 @@ func (m *Manager) fetchTrackers(ctx context.Context) []string {
 	return got
 }
 
-// fetchGroup 同时取一组里的几个列表，按顺序合并。
-func (m *Manager) fetchGroup(ctx context.Context, urls []string) []string {
+// 单份一到就可使用，不让某个慢域名拖住其他列表。最终缓存仍按原顺序合并。
+func (m *Manager) fetchGroup(ctx context.Context, urls []string, publish func([]string)) []string {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	lists := make([][]string, len(urls))
-	var wg sync.WaitGroup
+	ready := make(chan int, len(urls))
 	for i, u := range urls {
-		wg.Go(func() {
+		go func() {
 			list, err := m.fetchTrackerList(ctx, u)
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				log.Printf("取公开 Tracker 列表失败：%v", err)
 			}
 			lists[i] = list
-		})
+			ready <- i
+		}()
 	}
-	wg.Wait()
+	for range urls {
+		i := <-ready
+		if publish != nil && len(lists[i]) > 0 {
+			publish(lists[i])
+		}
+	}
 	return mergeTrackers(lists...)
 }
 
@@ -138,7 +148,25 @@ func (m *Manager) fetchTrackerList(ctx context.Context, u string) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	resp, err := m.http.Do(req)
+	// Tracker 报到走设置里的代理，取公开名单也走同一条线路。不能修改网盘共用的客户端。
+	client := m.http
+	if proxy, err := engine.AbroadProxy(req); err != nil {
+		return nil, err
+	} else if proxy != nil {
+		tr := client.Transport
+		if tr == nil {
+			tr = http.DefaultTransport
+		}
+		if base, ok := tr.(*http.Transport); ok {
+			transport := base.Clone()
+			transport.Proxy = http.ProxyURL(proxy)
+			defer transport.CloseIdleConnections()
+			copy := *client
+			copy.Transport = transport
+			client = &copy
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -149,30 +177,71 @@ func (m *Manager) fetchTrackerList(ctx context.Context, u string) ([]string, err
 	return parseTrackers(io.LimitReader(resp.Body, 1<<20)), nil
 }
 
-// addTrackers 给种子加上公开 Tracker：手里有的马上加，列表旧了就在后台取新的，取到再补上。私有种子不加。
-// 磁力链接在拿到种子信息之前分不出是不是私有的，会先加上（自己带着个人密钥的除外）；拿到以后由 ownTrackers 去掉。
-func (m *Manager) addTrackers(ctx context.Context, t *torrent.Torrent) {
+// 刷新由整个客户端共享。首次批量粘贴磁链时，每个任务都能用上新拿到的地址。
+type trackerRefresh struct {
+	waiting map[*torrent.Torrent]bool
+	fresh   []string
+	done    chan struct{}
+}
+
+// 调用时持有 trackerMu。磁力拿到私有标记后，晚到的公开清单不能把已撤下的地址加回来。
+func addPublicTrackers(t *torrent.Torrent, list []string) {
+	if info := t.Info(); len(list) > 0 && (info == nil || !isPrivate(info)) {
+		t.AddTrackers([][]string{list})
+	}
+}
+
+func (m *Manager) addTrackers(t *torrent.Torrent) {
 	if m.noTrackers {
 		return
 	}
-	add := func(list []string) {
-		m.trackerMu.Lock()
-		defer m.trackerMu.Unlock()
-		if info := t.Info(); info == nil || !isPrivate(info) {
-			t.AddTrackers([][]string{list}) // 种子这时已经关掉也没关系，BT 库会忽略
-		}
+	m.trackerMu.Lock()
+	defer m.trackerMu.Unlock()
+	// 同一磁链可被并发解析。晚到的请求不能把已经释放的任务重新加进等待表。
+	select {
+	case <-t.Closed():
+		return
+	case <-m.trackerCtx.Done():
+		return
+	default:
 	}
 	list, stale := m.trackers()
-	add(list)
-	if !stale || !m.fetching.CompareAndSwap(false, true) {
+	addPublicTrackers(t, list)
+	if !stale || m.trackerCtx.Err() != nil {
 		return
 	}
+	if current := m.refresh; current != nil {
+		current.waiting[t] = true
+		addPublicTrackers(t, current.fresh)
+		return
+	}
+	refresh := &trackerRefresh{waiting: map[*torrent.Torrent]bool{t: true}, done: make(chan struct{})}
+	m.refresh = refresh
 	go func() {
-		defer m.fetching.Store(false)
-		if list := m.fetchTrackers(ctx); list != nil {
-			add(list)
-		}
+		m.updateTrackers(m.trackerCtx, func(list []string) {
+			m.trackerMu.Lock()
+			defer m.trackerMu.Unlock()
+			refresh.fresh = mergeTrackers(refresh.fresh, list)
+			for tt := range refresh.waiting {
+				addPublicTrackers(tt, refresh.fresh)
+			}
+		})
+		m.trackerMu.Lock()
+		m.refresh = nil
+		close(refresh.done)
+		m.trackerMu.Unlock()
 	}()
+}
+
+// 复用任务已有的释放流程，不单独启动等候关闭的协程。
+// Drop 可能等待存储关闭，先释放种子，再持锁从共享刷新中注销。
+func (m *Manager) dropTorrent(t *torrent.Torrent) {
+	t.Drop()
+	m.trackerMu.Lock()
+	if current := m.refresh; current != nil {
+		delete(current.waiting, t)
+	}
+	m.trackerMu.Unlock()
 }
 
 // 已确认 private。旧缓存可能混入当年自动补入的公开地址；没有个人密钥时，
@@ -221,8 +290,7 @@ func isPrivate(info *metainfo.Info) bool { return info.Private != nil && *info.P
 
 func (m *Manager) dhtPath() string { return filepath.Join(m.dir, "dht.dat") }
 
-// dhtStart 是加入 DHT 时先联系谁：上次见过的节点，加上公开的引导节点。引导节点的域名有的查得很慢（已经失效的要十几秒），
-// 手里有地址了就最多再等 2 秒；剩下的查到后会记住，下次用得上。
+// 加入 DHT 时先联系上次见过的节点和公开引导节点。个别失效的域名要十几秒才返回。
 func (m *Manager) dhtStart() ([]dht.Addr, error) {
 	var addrs []dht.Addr
 	if ns, err := dht.ReadNodesFromFile(m.dhtPath()); err == nil {
@@ -233,25 +301,44 @@ func (m *Manager) dhtStart() ([]dht.Addr, error) {
 			addrs = append(addrs, dht.NewAddr(n.Addr.UDP()))
 		}
 	}
-	hosts := dht.DefaultGlobalBootstrapHostPorts
+	return bootstrapNodes(addrs, dht.DefaultGlobalBootstrapHostPorts, dht.ResolveHostPorts)
+}
+
+func bootstrapNodes(cached []dht.Addr, hosts []string, resolve func([]string) ([]dht.Addr, error)) ([]dht.Addr, error) {
+	var addrs []dht.Addr
+	seen := make(map[string]bool)
+	appendNew := func(nodes []dht.Addr) {
+		for _, a := range nodes {
+			if !seen[a.String()] {
+				seen[a.String()] = true
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	appendNew(cached)
 	ch := make(chan []dht.Addr, len(hosts))
 	for _, h := range hosts {
 		go func() {
-			a, _ := dht.ResolveHostPorts([]string{h})
+			a, _ := resolve([]string{h})
 			ch <- a
 		}()
 	}
-	slow, soon := time.After(15*time.Second), time.After(2*time.Second)
-	for range hosts {
+	// 有足够不同的地址就提早开始。只有一两个时多等一会，避免过早舍弃其余引导节点。
+	quick, soon, slow := time.After(350*time.Millisecond), time.After(2*time.Second), time.After(15*time.Second)
+	for remaining := len(hosts); remaining > 0; {
 		select {
 		case a := <-ch:
-			addrs = append(addrs, a...)
+			appendNew(a)
+			remaining--
+		case <-quick:
+			quick = nil
+		case <-soon:
+			soon = nil
 		case <-slow:
 			return addrs, nil
-		case <-soon:
-			if len(addrs) > 0 {
-				return addrs, nil
-			}
+		}
+		if quick == nil && len(addrs) >= 3 || soon == nil && len(addrs) > 0 {
+			break
 		}
 	}
 	return addrs, nil
@@ -287,7 +374,7 @@ func (m *Manager) noDHT(cl *torrent.Client) bool {
 	return good < 20
 }
 
-const noDHTHint = "连不上 DHT，多半是代理 / VPN 没有转发 UDP，关掉它再试会快很多"
+const noDHTHint = "DHT 可用节点太少，请检查网络，代理 / VPN 可能没有转发 UDP"
 
 // saveNodes 把现在认识的 DHT 节点存下来，下次打开 BT 时不用从头找。
 func (m *Manager) saveNodes(cl *torrent.Client) {

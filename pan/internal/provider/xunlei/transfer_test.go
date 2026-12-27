@@ -55,7 +55,7 @@ func TestStagingReceipt(t *testing.T) {
 	raw, _ := json.Marshal(task{Share: "TestShare", ID: id, Name: file.Name, Size: 150, Pass: "demo"})
 	ctx := engine.WithSourcePersister(context.Background(), func(b json.RawMessage) error { saved = append(json.RawMessage(nil), b...); return nil })
 	src, err := p.Resolve(ctx, raw, false)
-	if err != nil || src.VerifyName != "GCID" || src.Verify == nil || string(src.Persist) != string(saved) {
+	if err != nil || src.VerifyName != "GCID" || src.Verify == nil || !src.ShrinkOn503 || string(src.Persist) != string(saved) {
 		t.Fatal("未返回持久化回执", err)
 	}
 	for _, blocked := range []string{login.Token, "newcopy", "tempdir", "only-for-download", hash} {

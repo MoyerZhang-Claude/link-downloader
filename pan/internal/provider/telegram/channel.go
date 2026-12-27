@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,11 +73,12 @@ type chanSession struct {
 	url      string
 	lastUsed time.Time
 
-	mu      sync.Mutex
-	items   map[int]*Item       // 消息号 → 文件
-	scans   map[string]*scanPos // 分类 → 扫到哪里了
-	albums  map[string]string   // 相册 ID → 说明文字
-	scanned int                 // 正在进行的扫描数（扫描中不回收）
+	mu       sync.Mutex
+	items    map[int]*Item       // 消息号 → 文件
+	readOnly map[int]bool        // 仅记已展示的只读行编号，权限变化后通知界面撤下
+	scans    map[string]*scanPos // 分类 → 扫到哪里了
+	albums   map[string]string   // 相册 ID → 说明文字
+	scanned  int                 // 正在进行的扫描数（扫描中不回收）
 }
 
 type scanPos struct {
@@ -149,61 +151,57 @@ type OpenResult struct {
 // Open 打开一个频道链接：查出频道、各类文件的数量，链接指向某条消息时顺便读出这条消息里的文件。
 func (m *Manager) Open(ctx context.Context, l Link) (*OpenResult, error) {
 	var res *OpenResult
-	err := m.call(ctx, func(api *tg.Client) error {
-		t, err := m.resolve(ctx, api, l)
-		if err != nil {
-			return err
-		}
-		p := t.Peer
-		if p.private() {
-			l.Post = 0 // 私聊里的消息没有链接；消息号又是所有私聊共用的，照着读会读到别的对话里去
-		}
-		res = &OpenResult{PeerID: p.ID, URL: p.url(), Kind: p.Kind, Title: p.Title, Username: p.Username,
-			Counts: map[string]int{}, Post: l.Post}
-		var photo tg.ChatPhotoClass
-		switch c := t.chat.(type) {
-		case *tg.Channel:
-			res.Noforwards = c.Noforwards
-			if v, ok := c.GetParticipantsCount(); ok {
-				res.Members = v
-			}
-			photo = c.Photo
-		case *tg.Chat:
-			res.Noforwards = c.Noforwards
-			res.Members = c.ParticipantsCount
-			photo = c.Photo
-		}
-		if res.Noforwards {
-			return errProtected
-		}
-		m.fullInfo(ctx, api, p, res)
-		if res.Noforwards {
-			return errProtected
-		}
-		if ph, ok := photo.(*tg.ChatPhoto); ok {
-			res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
-		} else if t.user != nil {
-			if ph, ok := t.user.Photo.(*tg.UserProfilePhoto); ok {
-				res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
-			}
-		}
-		if err := m.counts(ctx, api, p, res); err != nil {
-			return err
-		}
-		res.Note = openNote(p, l, res.Counts)
-		sess := m.newSession(p, res.URL)
-		res.SessionID = sess.id
-		if l.Post > 0 {
-			items, err := m.postItems(ctx, api, sess, l.Post)
-			if err != nil {
-				res.PostError = friendly(err).Error()
-			}
-			res.PostItems = items
-		}
-		return nil
+	err := m.call(ctx, func(api *tg.Client) (err error) {
+		res, err = m.open(ctx, api, l)
+		return err
 	})
+	return res, err
+}
+
+func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult, error) {
+	t, err := m.resolve(ctx, api, l)
 	if err != nil {
 		return nil, err
+	}
+	p := t.Peer
+	if p.private() {
+		l.Post = 0 // 私聊里的消息没有链接；消息号又是所有私聊共用的，照着读会读到别的对话里去
+	}
+	res := &OpenResult{PeerID: p.ID, URL: p.url(), Kind: p.Kind, Title: p.Title, Username: p.Username,
+		Counts: map[string]int{}, Post: l.Post}
+	var photo tg.ChatPhotoClass
+	switch c := t.chat.(type) {
+	case *tg.Channel:
+		res.Noforwards = c.Noforwards
+		if v, ok := c.GetParticipantsCount(); ok {
+			res.Members = v
+		}
+		photo = c.Photo
+	case *tg.Chat:
+		res.Noforwards = c.Noforwards
+		res.Members = c.ParticipantsCount
+		photo = c.Photo
+	}
+	m.fullInfo(ctx, api, p, res)
+	if ph, ok := photo.(*tg.ChatPhoto); ok {
+		res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
+	} else if t.user != nil {
+		if ph, ok := t.user.Photo.(*tg.UserProfilePhoto); ok {
+			res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
+		}
+	}
+	if err := m.counts(ctx, api, p, res); err != nil {
+		return nil, err
+	}
+	res.Note = openNote(p, l, res.Counts)
+	sess := m.newSession(p, res.URL)
+	res.SessionID = sess.id
+	if l.Post > 0 {
+		items, err := m.postItems(ctx, api, sess, l.Post)
+		if err != nil {
+			res.PostError = friendly(err).Error()
+		}
+		res.PostItems = items
 	}
 	return res, nil
 }
@@ -569,8 +567,8 @@ func (m *Manager) postItems(ctx context.Context, api *tg.Client, sess *chanSessi
 	if !ok {
 		return nil, errors.New("这条消息不存在（可能已被删除）")
 	}
-	if protected(tm) {
-		return nil, errors.New("这条消息受保护或会自动销毁，不能保存附件")
+	if err := protected(sess.peer, tm); err != nil {
+		return nil, err
 	}
 	group, grouped := tm.GetGroupedID()
 	var out []*Item
@@ -584,7 +582,7 @@ func (m *Manager) postItems(ctx context.Context, api *tg.Client, sess *chanSessi
 				continue
 			}
 		}
-		if it := itemFromMessage(msg); it != nil {
+		if it := itemFromMessage(sess.peer, msg); it != nil {
 			out = append(out, it)
 		}
 	}
@@ -602,7 +600,7 @@ func (m *Manager) newSession(p Peer, url string) *chanSession {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	s := &chanSession{id: hex.EncodeToString(b), peer: p, login: m.store.currentLogin(), title: p.Title, url: url, lastUsed: time.Now(),
-		items: map[int]*Item{}, scans: map[string]*scanPos{}, albums: map[string]string{}}
+		items: map[int]*Item{}, readOnly: map[int]bool{}, scans: map[string]*scanPos{}, albums: map[string]string{}}
 	m.sessMu.Lock()
 	m.sessions[s.id] = s
 	m.sessMu.Unlock()
@@ -660,14 +658,36 @@ func (m *Manager) gcSessions() {
 func (s *chanSession) add(items []*Item) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.addLocked(items)
+}
+
+// 返回是否曾经向界面展示过这条消息。不保留其下载引用或用于其他文件名的相册说明。
+func (s *chanSession) forgetLocked(id int) bool {
+	old := s.items[id]
+	listed := old != nil || s.readOnly[id]
+	if old != nil && old.Grouped != "" && old.Caption != "" && s.albums[old.Grouped] == old.Caption {
+		delete(s.albums, old.Grouped)
+	}
+	delete(s.items, id)
+	delete(s.readOnly, id)
+	return listed
+}
+
+func (s *chanSession) addLocked(items []*Item) {
 	for _, it := range items {
-		if it.Grouped != "" && it.Caption != "" {
+		if it.Protected {
+			s.forgetLocked(it.MsgID)
+			s.readOnly[it.MsgID] = true
+		} else if it.Grouped != "" && it.Caption != "" {
 			if _, ok := s.albums[it.Grouped]; !ok {
 				s.albums[it.Grouped] = it.Caption
 			}
 		}
 	}
 	for _, it := range items {
+		if it.Protected {
+			continue
+		}
 		if old, ok := s.items[it.MsgID]; ok {
 			*it = *old // 已经有了（例如扫描「文件」时又遇到了视频）：用同一份，名字保持一致
 			continue
@@ -697,11 +717,69 @@ func (s *chanSession) add(items []*Item) {
 
 // ScanResult 是一次扫描的结果。
 type ScanResult struct {
-	Kind   string  `json:"kind"`
-	Items  []*Item `json:"items"`  // 这次新扫到的
-	Loaded int     `json:"loaded"` // 这一类一共扫到了多少条
-	Total  int     `json:"total"`  // 这一类一共有多少条（Telegram 给的数）
-	Done   bool    `json:"done"`   // 已经扫完了
+	Kind    string   `json:"kind"`
+	Items   []*Item  `json:"items"`             // 这次新扫到的
+	Removed []string `json:"removed,omitempty"` // 之前列过，现在不可见，要从所有分类移除
+	Loaded  int      `json:"loaded"`            // 累计展示的条数，含只读行
+	Scanned int      `json:"scanned,omitempty"` // 累计读过的消息数，含被过滤的消息
+	Total   int      `json:"total"`             // 这一类一共有多少条（Telegram 给的数）
+	Done    bool     `json:"done"`              // 已经扫完了
+}
+
+// 按消息顺序合入本页，同时用实际读过的消息推进分页。
+func (s *chanSession) collectPage(pos *scanPos, res *ScanResult, r tg.MessagesMessagesClass, n int) int {
+	msgs, total, complete := searchMessages(r)
+	var items []*Item
+	var unavailable []int
+	minID := 0
+	for _, mc := range msgs {
+		if id := mc.GetID(); minID == 0 || id < minID {
+			minID = id
+		}
+		msg, ok := mc.(*tg.Message)
+		if !ok || !s.peer.owns(msg) {
+			continue
+		}
+		if it := scanItem(s.peer, msg); it != nil {
+			items = append(items, it)
+		} else {
+			unavailable = append(unavailable, msg.ID)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removedBefore := len(res.Removed)
+	for _, id := range unavailable {
+		if s.forgetLocked(id) {
+			res.Removed = append(res.Removed, strconv.Itoa(id))
+		}
+	}
+	if len(unavailable) > 0 {
+		hidden := func(it *Item) bool { return slices.Contains(unavailable, it.MsgID) }
+		items = slices.DeleteFunc(items, hidden)
+		if len(res.Removed) > removedBefore {
+			// 扫描全部时，撤掉同一份回复前几页中重叠的旧行。
+			before := len(res.Items)
+			res.Items = slices.DeleteFunc(res.Items, hidden)
+			pos.loaded -= before - len(res.Items)
+		}
+	}
+	s.addLocked(items)
+	res.Items = append(res.Items, items...)
+	pos.loaded += len(items)
+	pos.msgs += len(msgs)
+	if total > 0 {
+		pos.total = total
+	}
+	// 一页不满不一定是到头了（Telegram 偶尔少给几条）：有总数的话以总数为准，下一页一条都没有才算完
+	short := len(msgs) < n && (pos.total == 0 || pos.msgs >= pos.total)
+	if complete || len(msgs) == 0 || short || minID <= 1 {
+		pos.done = true
+	} else {
+		pos.offset = minID
+	}
+	res.Loaded, res.Scanned, res.Total, res.Done = pos.loaded, pos.msgs, pos.total, pos.done
+	return len(msgs)
 }
 
 // Scan 继续扫描某一类文件（从最新的往前），limit 是这次最多读多少条（0 表示读完为止）。
@@ -734,7 +812,7 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 
 	res := &ScanResult{Kind: kind, Items: []*Item{}}
 	err = m.call(ctx, func(api *tg.Client) error {
-		if sess.peer.Kind == kindDirect {
+		if sess.peer.Kind == kindDirect || sess.peer.Kind == kindBot {
 			if !m.sessionActive(sess) {
 				return errChooseAgain
 			}
@@ -768,40 +846,9 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 					return err
 				}
 			}
-			msgs, total, complete := searchMessages(r)
-			var items []*Item
-			minID := 0
-			for _, mc := range msgs {
-				if id := mc.GetID(); minID == 0 || id < minID {
-					minID = id
-				}
-				if !sess.peer.owns(mc) {
-					continue
-				}
-				if it := itemFromMessage(mc); it != nil {
-					items = append(items, it)
-				}
-			}
-			sess.add(items)
-			res.Items = append(res.Items, items...)
-			got += len(msgs)
-			sess.mu.Lock()
-			pos.loaded += len(items)
-			pos.msgs += len(msgs)
-			if total > 0 {
-				pos.total = total
-			}
-			// 一页不满不一定是到头了（Telegram 偶尔少给几条）：有总数的话以总数为准，下一页一条都没有才算完
-			short := len(msgs) < n && (pos.total == 0 || pos.msgs >= pos.total)
-			if complete || len(msgs) == 0 || short || minID <= 1 {
-				pos.done = true
-			} else {
-				pos.offset = minID
-			}
-			loaded, tot, d := pos.loaded, pos.total, pos.done
-			sess.mu.Unlock()
-			if limit > scanPage && !d {
-				m.reportScan(ScanProgress{SessionID: sessionID, Kind: kind, Loaded: loaded, Total: tot})
+			got += sess.collectPage(pos, res, r, n)
+			if limit > scanPage && !res.Done {
+				m.reportScan(ScanProgress{SessionID: sessionID, Kind: kind, Loaded: res.Scanned, Total: res.Total})
 				t := time.NewTimer(350 * time.Millisecond) // 慢一点，免得被限速
 				select {
 				case <-t.C:
@@ -814,9 +861,9 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 		return nil
 	})
 	sess.mu.Lock()
-	res.Loaded, res.Total, res.Done = pos.loaded, pos.total, pos.done
-	if res.Done && res.Total < res.Loaded {
-		res.Total = res.Loaded
+	res.Loaded, res.Scanned, res.Total, res.Done = pos.loaded, pos.msgs, pos.total, pos.done
+	if res.Done && res.Total < res.Scanned {
+		res.Total = res.Scanned
 	}
 	sess.mu.Unlock()
 	if !m.sessionActive(sess) {
@@ -826,7 +873,7 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 		m.CloseSession(sessionID)
 		return nil, err
 	}
-	if err != nil && len(res.Items) == 0 {
+	if err != nil && len(res.Items) == 0 && len(res.Removed) == 0 {
 		return nil, err
 	}
 	return res, nil
@@ -1093,7 +1140,7 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	for _, mc := range msgs {
-		it := itemFromMessage(mc)
+		it := itemFromMessage(sess.peer, mc)
 		if it == nil || !selected[it.MsgID].sameAttachment(it.source(sess.peer, sess.login.user)) {
 			continue
 		}

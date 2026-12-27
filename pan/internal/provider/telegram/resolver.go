@@ -71,7 +71,7 @@ func (src taskSource) location() tg.InputFileLocationClass {
 var errMediaChanged = errors.New("这条消息里的文件已经被删除或替换了")
 
 func accessDenied(err error) bool {
-	return errors.Is(err, errProtected) || errors.Is(err, errInaccessible) || errors.Is(err, ErrNotLoggedIn) ||
+	return errors.Is(err, errProtected) || errors.Is(err, errOnce) || errors.Is(err, errInaccessible) || errors.Is(err, ErrNotLoggedIn) ||
 		tgerr.Is(err, "CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_ID_INVALID", "PEER_ID_INVALID", "USER_ID_INVALID", "USER_DEACTIVATED")
 }
 
@@ -85,10 +85,12 @@ func (src taskSource) refreshed(msgs []tg.MessageClass) (taskSource, error) {
 		if mc.GetID() != src.MsgID || !src.Peer.owns(mc) {
 			continue
 		}
-		if msg, ok := mc.(*tg.Message); ok && protected(msg) {
-			return taskSource{}, errProtected
+		if msg, ok := mc.(*tg.Message); ok {
+			if err := protected(src.Peer, msg); err != nil {
+				return taskSource{}, err
+			}
 		}
-		if it := itemFromMessage(mc); it != nil {
+		if it := itemFromMessage(src.Peer, mc); it != nil {
 			next := it.source(src.Peer, src.Owner)
 			if src.sameAttachment(next) {
 				return next, nil
@@ -118,7 +120,7 @@ func (m *Manager) TaskRequests(sessionID string, ids []string, saveDir string) (
 			return nil, nil, err
 		}
 		reqs = append(reqs, queue.AddRequest{Provider: ProviderID, Source: src, Name: it.Name, NameFixed: true,
-			SaveDir: saveDir, Size: it.Size})
+			SaveDir: saveDir, Size: it.Size, Due: it.due(sess.peer, time.Now())})
 	}
 	if !m.sessionActive(sess) {
 		return nil, nil, errChooseAgain
@@ -156,9 +158,8 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 	} else {
 		engine.ReportPhase(ctx, "正在核对 Telegram 附件和保存权限…")
 	}
-	// 旧引用仍有效不代表仍有权下载，也不保证这条消息没有被替换。开始和恢复都重新核对。
 	previous := src
-	src, err = m.recheck(ctx, api, login, previous)
+	src, err = m.current(ctx, api, login, previous, refresh)
 	if err != nil {
 		if telegram.IsAuthLost(err) {
 			m.authLost(client, login)

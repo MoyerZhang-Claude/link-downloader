@@ -21,6 +21,41 @@ import (
 	"pandl/internal/share"
 )
 
+// 只测从磁链取文件列表。使用独立空目录，不记录链接、文件名或节点地址，不启动下载。
+// VD_METADATA_HASH=<40 位特征码> go test -tags nowebtorrent,purego_utp,realnet -run TestRealMetadata -count=1 -v ./internal/provider/torrent
+func TestRealMetadata(t *testing.T) {
+	h := strings.TrimSpace(os.Getenv("VD_METADATA_HASH"))
+	if h == "" {
+		t.Skip("未指定要测试的磁链")
+	}
+	if len(h) != 40 || strings.Trim(h, "0123456789abcdefABCDEF") != "" {
+		t.Fatal("只接受 40 位特征码")
+	}
+	client, err := engine.NewHTTPClient("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	m := New(t.TempDir(), client)
+	defer m.Close()
+	var active *torrent.Torrent
+	m.testAdded = func(tt *torrent.Torrent) { active = tt }
+	start := time.Now()
+	s, err := NewProvider(m).Open(t.Context(), share.Link{Provider: ProviderID, URL: "magnet:?xt=urn:btih:" + h,
+		Extra: map[string]string{"kind": "magnet"}}, "")
+	if err != nil {
+		t.Fatalf("取种子信息 %.2fs 失败：%v", time.Since(start).Seconds(), err)
+	}
+	if active != nil {
+		st := active.Stats()
+		if st.BytesReadUsefulData.Int64() != 0 {
+			t.Fatal("只解析时不应下载文件内容")
+		}
+	}
+	parsed := s.(*session)
+	t.Logf("获取元数据 %.2fs，%d 个文件", time.Since(start).Seconds(), len(parsed.files))
+}
+
 func TestRealSpeed(t *testing.T) {
 	dir := os.Getenv("VD_BTDIR")
 	if dir == "" {

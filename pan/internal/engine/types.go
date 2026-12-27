@@ -36,6 +36,8 @@ type Source struct {
 	NoRange bool
 	// MaxConns 是平台建议的最大连接数，0 表示不限制。
 	MaxConns int
+	// ShrinkOn503 允许在并发请求连续被 503 拒绝、其他连接仍有进展时减少并发。
+	ShrinkOn503 bool
 	// ReconnectSlow 为 true 表示服务器对每条连接先给高速、几秒后限速（有用户反馈夸克非会员是这样：先 4～6 MB/s，
 	// 几秒后掉到 250 KB/s，暂停一下再继续又快几秒）：发现一条连接从高速掉下来，就断开重连；重连也快不起来时换一次下载地址。
 	// 只在「先快后慢」时触发（见 slowWatch），一直慢的不会反复重连。

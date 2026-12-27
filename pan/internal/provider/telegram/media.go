@@ -39,7 +39,7 @@ var kindFilters = map[string]tg.MessagesFilterClass{
 	KindFile:  &tg.InputMessagesFilterDocument{},
 }
 
-// Item 是一条消息里可下载的附件。下载所需的引用只留在引擎里。
+// Item 是一条消息的附件信息。受保护的消息只能显示文字和规格，不带任何文件引用。
 type Item struct {
 	ID        string `json:"id"`    // 消息号（字符串，界面里当作行的 ID）
 	MsgID     int    `json:"msgId"` // 消息号
@@ -58,17 +58,51 @@ type Item struct {
 	Performer string `json:"performer,omitempty"`
 	Song      string `json:"song,omitempty"`
 	Views     int    `json:"views,omitempty"`
+	Protected bool   `json:"protected,omitempty"`
 
 	doc       *tg.Document
 	photo     *tg.Photo
 	photoSize string
 	fileArg   string // 文档里的文件名
+	ttl       int    // 对话开了自动删除：发出多少秒后整条消息会没
 }
 
-func protected(msg *tg.Message) bool {
-	if msg.Noforwards || msg.TTLPeriod > 0 {
-		return true
+// 机器人只能删两天以内发的消息（Bot API 的规定），过了两天还在的就不会自己没了。
+const botDeletes = 48 * time.Hour
+
+// due 估计这个附件什么时候会消失（毫秒时间戳），0 表示不会。快消失的先下。
+// 对话开了自动删除的，消息上写着期限。机器人自己定时删的，消息上看不出来：两天以内的都当它随时会没，早发的先没。
+func (it *Item) due(p Peer, now time.Time) int64 {
+	sent := time.Unix(it.Date, 0)
+	if p.Kind == kindBot && now.Sub(sent) < botDeletes {
+		return sent.UnixMilli()
 	}
+	if it.ttl > 0 {
+		return sent.Add(time.Duration(it.ttl) * time.Second).UnixMilli()
+	}
+	return 0
+}
+
+// guarded：只有和真人的一对一私聊，按对方设的「禁止保存」「自动删除」和访问限制来。
+// 频道、群组、机器人发的，账号看得到就能列出来、能下载：不少频道开着内容保护、定时清旧帖或者带访问限制说明，
+// 2.9.7 按这几个标记拦，整个频道都解析不出东西。
+func (p Peer) guarded() bool { return p.Kind == kindDirect }
+
+// protected 说明这条消息的附件为什么不能存，能存是 nil。
+func protected(p Peer, msg *tg.Message) error {
+	switch {
+	case viewOnce(msg):
+		return errOnce
+	case p.guarded() && msg.Noforwards || hiddenMedia(p, msg):
+		return errProtected
+	}
+	return nil
+}
+
+// viewOnce 是 Telegram 自己的「阅后即焚」：时限写在媒体上（ttl_seconds），看过就没，只有一对一的对话（包括机器人）里有。
+// 没看之前接口给得出文件，但 Telegram 的接口条款 1.4 不许软件让这种内容留下来，违反的会停掉整个软件的接口，所以在哪里都不存。
+// 和整条消息的自动删除（ttl_period）、机器人自己定时删消息是两回事：那两种在消失前就是普通附件，照样能下。
+func viewOnce(msg *tg.Message) bool {
 	switch m := msg.Media.(type) {
 	case *tg.MessageMediaPhoto:
 		return m.TTLSeconds != 0
@@ -78,10 +112,23 @@ func protected(msg *tg.Message) bool {
 	return false
 }
 
-// itemFromMessage 只处理消息自己的附件，不跟进网页预览或付费内容。
-func itemFromMessage(mc tg.MessageClass) *Item {
+// hiddenMedia：连只读列表也不进入的。和真人的私聊里，会自动删除、带访问限制的也算。
+func hiddenMedia(p Peer, msg *tg.Message) bool {
+	return viewOnce(msg) || p.guarded() && (msg.TTLPeriod > 0 || len(msg.RestrictionReason) > 0)
+}
+
+// itemFromMessage 用于下载、单条消息和缩略图。只读行不能进入这几个入口。
+func itemFromMessage(p Peer, mc tg.MessageClass) *Item {
 	msg, ok := mc.(*tg.Message)
-	if !ok || protected(msg) {
+	if !ok || p.guarded() && msg.Noforwards {
+		return nil
+	}
+	return scanItem(p, msg)
+}
+
+// scanItem 只处理消息自己的附件，不跟进网页预览或付费内容。
+func scanItem(p Peer, msg *tg.Message) *Item {
+	if hiddenMedia(p, msg) {
 		return nil
 	}
 	it := &Item{
@@ -89,6 +136,7 @@ func itemFromMessage(mc tg.MessageClass) *Item {
 		MsgID:   msg.ID,
 		Date:    int64(msg.Date),
 		Caption: limitRunes(strings.TrimSpace(msg.Message), 1000),
+		ttl:     msg.TTLPeriod,
 	}
 	if g, ok := msg.GetGroupedID(); ok {
 		it.Grouped = strconv.FormatInt(g, 10)
@@ -99,11 +147,11 @@ func itemFromMessage(mc tg.MessageClass) *Item {
 	var thumbs []tg.PhotoSizeClass
 	switch m := msg.Media.(type) {
 	case *tg.MessageMediaPhoto:
-		p, ok := m.Photo.(*tg.Photo)
-		if !ok || !it.setPhoto(p) {
+		photo, ok := m.Photo.(*tg.Photo)
+		if !ok || !it.setPhoto(photo) {
 			return nil
 		}
-		thumbs = p.Sizes
+		thumbs = photo.Sizes
 	case *tg.MessageMediaDocument:
 		doc, ok := m.Document.(*tg.Document)
 		if !ok || !it.setDocument(m, doc) {
@@ -113,13 +161,22 @@ func itemFromMessage(mc tg.MessageClass) *Item {
 	default:
 		return nil
 	}
+	it.Title = displayTitle(it)
+	if p.guarded() && msg.Noforwards {
+		// Telegram 的搜索统计也包含禁止保存的消息。只交给界面可读字段，
+		// 不保留文档、照片、缩略图或能被其他相册项用作文件名的说明。
+		return &Item{
+			Protected: true, ID: it.ID, MsgID: it.MsgID, Kind: it.Kind, Date: it.Date,
+			Title: it.Title, Caption: it.Caption, Mime: it.Mime, Size: it.Size,
+			Duration: it.Duration, Width: it.Width, Height: it.Height,
+		}
+	}
 	for _, t := range thumbs {
 		if s, ok := t.(*tg.PhotoStrippedSize); ok {
 			it.Thumb = blurred(s.Bytes)
 			break
 		}
 	}
-	it.Title = displayTitle(it)
 	return it
 }
 

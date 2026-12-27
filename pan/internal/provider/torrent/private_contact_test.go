@@ -110,6 +110,12 @@ func TestPrivateContact(t *testing.T) {
 				t.Errorf("自身 Tracker %d 次，普通 Tracker %d 次，DHT %d 次", own.Load(), public.Load(), d.calls.Load())
 			}
 			if test.keyed {
+				m.mu.Lock()
+				remembered := len(m.recent)
+				m.mu.Unlock()
+				if remembered != 0 {
+					t.Error("私有种子的连接信息不能留给公开任务复用")
+				}
 				if !restricted || len(got.UrlList) > 0 {
 					t.Error("应先禁用公开节点发现且不保留额外来源")
 				}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,56 @@ func TestTorrentRepeatedPadding(t *testing.T) {
 	files[2].Length++
 	if _, err := indexFiles(files); err == nil {
 		t.Error("不同长度的重复填充文件没有拒绝")
+	}
+}
+
+// 做种时勾了「对齐」的种子，每个文件后面用一个填充文件（BEP 47）补零。零补到一半时暂停，库以后当它是现成的，不再去下：
+// 缺的要自己补上，不然别的都下满了也交不出来，重试多少次都一样。
+func TestPaddingAfterPause(t *testing.T) {
+	const piece, size = 64 << 10, 16 << 10
+	info := metainfo.Info{Name: "pack", PieceLength: piece}
+	want := map[string][]byte{}
+	var all []byte
+	for i := range 5 {
+		f, data := metainfo.FileInfo{Path: []string{fmt.Sprintf("%d.bin", i)}, Length: size}, bytes.Repeat([]byte{byte(i + 1)}, size)
+		if i%2 == 1 {
+			f.Path, f.Length, f.Attr = []string{".pad", "49152"}, piece-size, "p"
+			data = make([]byte, f.Length)
+		}
+		info.Files = append(info.Files, f)
+		all = append(all, data...)
+	}
+	for part := range slices.Chunk(all, piece) {
+		h := sha1.Sum(part)
+		info.Pieces = append(info.Pieces, h[:]...)
+	}
+	mi := collisionMeta(t, info)
+	m := testManager(t, nil)
+	add := func(*torrent.Torrent) {}
+	m.testAdded = func(tt *torrent.Torrent) { add(tt) }
+	s := open(t, m, mi)
+	_, rel := layout(&info, "")
+	for i, f := range info.UpvertedFiles() {
+		want[rel(i)] = all[f.TorrentOffset : f.TorrentOffset+f.Length]
+	}
+	dataDir, out := t.TempDir(), t.TempDir()
+	putLegacy(t, filepath.Join(out, "pack.pandl", rel(0)), want[rel(0)])
+	putLegacy(t, filepath.Join(out, "pack.pandl", rel(1)), make([]byte, 20<<10))
+	killed290(t, dataDir, out, s, pickFiles(t, s, func(share.Entry) bool { return true }))
+	q := localQueue(t, dataDir, out, m)
+	waitSeed(t, q, "bt1", queue.StatusRunning)
+	if err := q.Pause("bt1"); err != nil {
+		t.Fatal(err)
+	}
+	waitSeed(t, q, "bt1", queue.StatusPaused)
+	peer := collisionSeed(t, info, mi)
+	add = func(tt *torrent.Torrent) { tt.AddClientPeer(peer) }
+	if err := q.Resume("bt1"); err != nil {
+		t.Fatal(err)
+	}
+	v := waitSeed(t, q, "bt1", queue.StatusCompleted)
+	for name, data := range want {
+		checkSeedFile(t, filepath.Join(v.FilePath, name), data)
 	}
 }
 

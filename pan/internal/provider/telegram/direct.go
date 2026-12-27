@@ -77,6 +77,7 @@ func (s *store) checkOwner(owner int64) error {
 var (
 	errChooseAgain = problem.With(problem.Session, errors.New("请从「我的 Telegram 对话」里的「私聊」重新选择"))
 	errProtected   = errors.New("这个对话已开启内容保护，不能保存附件")
+	errOnce        = errors.New("这是阅后即焚的内容，看过就没，不能保存")
 )
 
 // 普通用户不进频道缓存，也不接受外部链接或用户 ID 来打开私聊。

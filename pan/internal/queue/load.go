@@ -75,7 +75,9 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 					ok = false
 					continue
 				}
-				m.cleanups = append(m.cleanups, c)
+				if c.Retained == 0 { // 以前累计的保留记录：当时已经提醒过，再留着每次启动都要提醒
+					m.cleanups = append(m.cleanups, c)
+				}
 				continue
 			}
 			t := new(Task)

@@ -150,7 +150,7 @@ func TestPrivateQueueAndRefresh(t *testing.T) {
 	sess := m.newSession(p, "")
 	msg := photoMessage(456, &tg.PeerUser{UserID: p.ID})
 	msg.Message = "敏感正文"
-	it := itemFromMessage(msg)
+	it := itemFromMessage(p, msg)
 	sess.add([]*Item{it})
 	reqs, errs, err := m.TaskRequests(sess.id, []string{it.ID}, "out")
 	if err != nil || len(errs) != 0 || len(reqs) != 1 || reqs[0].Size != 9500 {

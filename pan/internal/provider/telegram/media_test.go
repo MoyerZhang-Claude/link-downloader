@@ -26,22 +26,22 @@ func photoMessage(id int, peer tg.PeerClass) *tg.Message {
 func TestPhotoAndAnimated(t *testing.T) {
 	msg := photoMessage(45, &tg.PeerChannel{ChannelID: 20})
 	msg.Message = "夕阳"
-	it := itemFromMessage(msg)
+	it := itemFromMessage(Peer{Kind: kindChannel}, msg)
 	if it == nil || it.Kind != "photo" || it.Width != 1280 || it.Height != 960 || it.Size != 9500 || it.Mime != "image/jpeg" || fileName(it, "", "sample") != "夕阳 [45].jpg" {
 		t.Fatalf("没有选中最大、完整的照片：%+v", it)
 	}
 	p := msg.Media.(*tg.MessageMediaPhoto).Photo.(*tg.Photo)
 	p.Sizes = p.Sizes[2:]
-	if it := itemFromMessage(msg); it == nil || it.Width != 320 || it.Size != 1100 {
+	if it := itemFromMessage(Peer{Kind: kindChannel}, msg); it == nil || it.Width != 320 || it.Size != 1100 {
 		t.Fatalf("普通照片：%+v", it)
 	}
 	p.Sizes = p.Sizes[1:]
-	if itemFromMessage(msg) != nil {
+	if itemFromMessage(Peer{Kind: kindChannel}, msg) != nil {
 		t.Fatal("只有预览时不能当作原图下载")
 	}
 	msg.Media = &tg.MessageMediaDocument{Document: &tg.Document{ID: 10, MimeType: "video/mp4", Size: 42,
 		Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{W: 320, H: 180}, &tg.DocumentAttributeAnimated{}}}}
-	if it := itemFromMessage(msg); it == nil || it.Kind != "gif" || extFor(it) != ".mp4" {
+	if it := itemFromMessage(Peer{Kind: kindChannel}, msg); it == nil || it.Kind != "gif" || extFor(it) != ".mp4" {
 		t.Fatalf("动图：%+v", it)
 	}
 }
@@ -57,16 +57,16 @@ func TestMixedAlbumAndPhotoRead(t *testing.T) {
 		ID: 5678, AccessHash: 100, MimeType: "video/mp4", Size: 591, DCID: 1, Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{}},
 	}}}
 	other := photoMessage(103, &tg.PeerChannel{ChannelID: 31})
-	protected := photoMessage(104, peer)
-	protected.Noforwards = true
-	for _, msg := range []*tg.Message{photo, doc, other, protected} {
+	vanishing := photoMessage(104, peer)
+	vanishing.Media.(*tg.MessageMediaPhoto).TTLSeconds = 5
+	for _, msg := range []*tg.Message{photo, doc, other, vanishing} {
 		msg.SetGroupedID(250)
 	}
 	content := bytes.Repeat([]byte{12, 13, 14, 15}, 2375)
 	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
 		switch r := in.(type) {
 		case *tg.ChannelsGetMessagesRequest:
-			return &tg.MessagesMessages{Messages: []tg.MessageClass{doc, photo, other, protected, photoMessage(99, peer)},
+			return &tg.MessagesMessages{Messages: []tg.MessageClass{doc, photo, other, vanishing, photoMessage(99, peer)},
 				Chats: []tg.ChatClass{&tg.Channel{ID: 30, AccessHash: 11, Photo: &tg.ChatPhotoEmpty{}}}}, nil
 		case *tg.UploadGetFileRequest:
 			loc, ok := r.Location.(*tg.InputPhotoFileLocation)
@@ -80,10 +80,10 @@ func TestMixedAlbumAndPhotoRead(t *testing.T) {
 	api := tg.NewClient(srv)
 	items, err := m.postItems(ctx, api, s, 101)
 	if err != nil || len(items) != 2 || items[0].Name != "春日 [101].jpg" || items[1].Name != "春日 [102].mp4" {
-		t.Fatalf("含照片和视频的相册不能混入其他对话、非相册或受保护的消息：%v %v", items, err)
+		t.Fatalf("含照片和视频的相册不能混入其他对话、非相册或阅后即焚的消息：%v %v", items, err)
 	}
 	if _, err = m.postItems(ctx, api, s, 104); err == nil {
-		t.Fatal("不能从受保护的消息打开相册")
+		t.Fatal("不能从阅后即焚的消息打开相册")
 	}
 	reqs, errs, err := m.TaskRequests(s.id, []string{"101", "102"}, "out")
 	if err != nil || len(errs) != 0 || len(reqs) != 2 {
@@ -111,7 +111,7 @@ func TestProtectedMediaExcluded(t *testing.T) {
 			msg.Media = &tg.MessageMediaDocument{Document: &tg.Document{ID: 12, Size: 20, MimeType: "application/pdf"}}
 		}
 		msg.Noforwards = true
-		if itemFromMessage(msg) != nil {
+		if itemFromMessage(Peer{Kind: kindDirect, ID: 42}, msg) != nil {
 			t.Errorf("不能保存受保护附件，photo=%v", photo)
 		}
 		msg.Noforwards = false
@@ -120,7 +120,7 @@ func TestProtectedMediaExcluded(t *testing.T) {
 		} else {
 			msg.Media.(*tg.MessageMediaDocument).TTLSeconds = 1
 		}
-		if itemFromMessage(msg) != nil {
+		if itemFromMessage(Peer{Kind: kindDirect, ID: 42}, msg) != nil {
 			t.Errorf("不能保存阅后即焚附件，photo=%v", photo)
 		}
 	}

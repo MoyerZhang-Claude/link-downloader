@@ -376,6 +376,7 @@ func (m *Manager) addLocked(req AddRequest) error {
 		Status:    StatusQueued,
 		Conns:     req.Conns,
 		Files:     req.Files,
+		Due:       req.Due,
 		CreatedAt: time.Now().UnixMilli(),
 		State:     engine.State{Size: -1},
 	}
@@ -696,21 +697,48 @@ func (m *Manager) scheduleLocked() {
 			return
 		}
 	}
+	// 同一批文件还在等待云端准备时，不让后面的每个文件也去查一遍。
+	// 定时器被暂停、移除或触发后自然失效，其他批次仍可以调度。
+	var pending map[string]bool
+	for id := range m.timers {
+		if t := m.tasks[id]; t != nil && t.waitPhase != "" && t.BatchID != "" && t.Status == StatusQueued {
+			if pending == nil {
+				pending = make(map[string]bool)
+			}
+			pending[t.BatchID] = true
+		}
+	}
+	// 会自己消失的先下，最快消失的最先，但给别的任务留一个名额。其中有刚失败、正等着重试的，就都照加入的顺序：
+	// 多半是 Telegram 断了，再插队只会把先加的百度、夸克一直堵在后面。
+	urgent, room := 0, max(1, m.settings.MaxConcurrent-1)
+	for _, t := range m.tasks {
+		switch {
+		case t.Due == 0:
+		case t.AutoRetries+t.NetworkWaits > 0 && (t.Status == StatusQueued || t.Status == StatusRunning || t.RetryAt != 0):
+			room = 0
+		case t.Status == StatusRunning:
+			urgent++
+		}
+	}
 	for len(m.jobs) < m.settings.MaxConcurrent {
 		var next *Task
 		for _, id := range m.order {
-			if t := m.tasks[id]; t.Status == StatusQueued && t.RetryAt == 0 && (!probing || t.NetworkWaits == 0) {
+			if t := m.tasks[id]; t.Status == StatusQueued && t.RetryAt == 0 && !pending[t.BatchID] && (!probing || t.NetworkWaits == 0) {
 				if t.NetworkWaits == 0 && waiting >= 2 && !m.allowFresh {
 					continue
 				}
-				next = t
-				break
+				if next == nil || t.Due != 0 && urgent < room && (next.Due == 0 || t.Due < next.Due) {
+					next = t
+				}
 			}
 		}
 		if next == nil {
 			return
 		}
 		m.startLocked(next)
+		if next.Due != 0 {
+			urgent++
+		}
 		if next.NetworkWaits == 0 {
 			m.allowFresh = false
 		}
@@ -725,6 +753,7 @@ func (m *Manager) startLocked(t *Task) {
 	j := &job{cancel: cancel, phase: "正在解析", done: make(chan struct{})}
 	m.jobs[t.ID] = j
 	t.Status = StatusRunning
+	t.waitPhase = ""
 	t.Error, t.NeedLogin, t.Code = "", false, ""
 	t.RetryAt = 0
 	m.saveLocked()
@@ -1047,8 +1076,8 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 	}
 	now := time.Now().Unix()
 	due := func(c Cleanup) bool {
-		return c.Retained == 0 && (c.Tries == 0 || trigger == cleanupOnStart ||
-			trigger == cleanupPeriodic && c.RetryAfter <= now)
+		return c.Tries == 0 || trigger == cleanupOnStart ||
+			trigger == cleanupPeriodic && c.RetryAfter <= now
 	}
 	if !slices.ContainsFunc(m.cleanups, due) {
 		return
@@ -1066,15 +1095,10 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 			return
 		}
 		var waiting, failed []Cleanup
-		retained := make(map[string]int)
-		warnings := make(map[string]CleanupCounts)
+		warnings := make(map[string]CleanupWarning)
 		// 首次清理不受旧记录限额影响。未轮到的排到下轮最前，避免长期失败的任务堵住后面的。
 		retries := 20
 		for i, c := range pending {
-			if c.Retained > 0 {
-				retained[c.Provider] += c.Retained
-				continue
-			}
 			if !due(c) || (c.Tries > 0 && retries == 0) || m.bgCtx.Err() != nil {
 				waiting = append(waiting, c)
 				continue
@@ -1102,8 +1126,7 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 			})
 			err := engine.Guard("清理临时文件", func() error { return f.Finish(ctx, c.Source) })
 			cancel()
-			if errors.Is(err, staging.ErrRetained) {
-				retained[c.Provider]++
+			if errors.Is(err, staging.ErrRetained) { // 不确定归属的副本不再尝试删除，说一次就不再记着
 				w := warnings[c.Provider]
 				w.Retained++
 				warnings[c.Provider] = w
@@ -1130,10 +1153,6 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 				failed = append(failed, c)
 			}
 		}
-		// 不确定归属的副本不再尝试删除，也不保留原始链接、提取码或账号标记。
-		for provider, count := range retained {
-			failed = append(failed, Cleanup{Provider: provider, Source: json.RawMessage("{}"), Retained: count, LastErr: staging.ErrRetained.Error()})
-		}
 		m.mu.Lock()
 		added := len(m.cleanups) > len(pending) && m.cleanups[len(pending)].Tries == 0
 		m.cleanups = append(append(waiting, failed...), m.cleanups[len(pending):]...)
@@ -1144,8 +1163,9 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 		}
 		m.mu.Unlock()
 		if sink, ok := m.events.(interface{ CleanupWarning(CleanupWarning) }); ok {
-			for provider, counts := range warnings {
-				sink.CleanupWarning(CleanupWarning{Provider: provider, CleanupCounts: counts})
+			for provider, w := range warnings {
+				w.Provider = provider
+				sink.CleanupWarning(w)
 			}
 		}
 	}()
@@ -1186,24 +1206,11 @@ func (m *Manager) noteExpired(provider string, err error) {
 	}
 }
 
-// PendingCleanups 返回还没完成的善后工作数量（给界面提示用）。
+// PendingCleanups 返回还没完成的善后工作数量。
 func (m *Manager) PendingCleanups() int {
-	return m.CleanupCounts().Pending
-}
-
-// CleanupCounts 将仍会重试的记录与仅提示、不会再尝试删除的累计记录分开。
-func (m *Manager) CleanupCounts() CleanupCounts {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var counts CleanupCounts
-	for _, c := range m.cleanups {
-		if c.Retained > 0 {
-			counts.Retained += c.Retained
-		} else {
-			counts.Pending++
-		}
-	}
-	return counts
+	return len(m.cleanups)
 }
 
 // 同一任务只有一个下载协程修改路径。锁住路径分配，不妨碍查询任务和接收暂停请求。
@@ -1307,6 +1314,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 	t.Crashes = 0
 	cause := context.Cause(ctx)
 	var rc removeCause
+	var wait *engine.BatchWait
 	switch {
 	case errors.As(cause, &rc):
 		j.removal = m.removeLocked(t, err == nil, rc.deleteFile)
@@ -1326,6 +1334,11 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		t.Status = StatusPaused
 	case errors.Is(cause, errShutdown):
 		t.Status = StatusQueued // 下次启动继续
+	case errors.As(err, &wait) && wait.Delay > 0 && !m.closed:
+		t.Status = StatusQueued
+		t.NetworkWaits, t.waitSince = 0, time.Time{}
+		t.waitPhase = wait.Phase
+		m.retryLaterLocked(t, wait.Delay)
 	case engine.NetworkTimeout(err) && !account.NeedsLogin(err) && !m.closed &&
 		(t.waitSince.IsZero() || !m.networkOK.After(t.waitSince)):
 		// 尚无证据表明只是一个坏节点。让出下载名额，原任务自己限频重连。
@@ -1466,7 +1479,10 @@ func (m *Manager) viewLocked(t *Task) TaskView {
 		Verified:   t.Verified,
 		Files:      t.Files,
 	}
-	if t.Status == StatusQueued && t.NetworkWaits > 0 && t.RetryAt != 0 {
+	if t.Status == StatusQueued && t.waitPhase != "" && t.RetryAt != 0 {
+		v.Status = StatusRunning
+		v.Phase = t.waitPhase
+	} else if t.Status == StatusQueued && t.NetworkWaits > 0 && t.RetryAt != 0 {
 		// 沿用两端已支持的可暂停等待状态，不向 UI 报失败，也不占实际连接。
 		v.Status = StatusRunning
 		v.Phase = "网络没有反应，正在重新连接"

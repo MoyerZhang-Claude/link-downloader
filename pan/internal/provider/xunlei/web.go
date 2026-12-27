@@ -18,20 +18,23 @@ import (
 )
 
 type Request struct {
-	ID      string `json:"id"`
-	Op      string `json:"op"`
-	Profile string `json:"profile,omitempty"`
-	Owner   string `json:"owner,omitempty"`
-	ShareID string `json:"shareId,omitempty"`
-	Pass    string `json:"pass,omitempty"`
-	Folder  string `json:"folder,omitempty"`
-	Page    string `json:"page,omitempty"`
-	FileID  string `json:"fileId,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Bytes   string `json:"bytes,omitempty"`
-	Digest  string `json:"digest,omitempty"`
-	Dir     string `json:"dir,omitempty"`
-	Backup  string `json:"backup,omitempty"`
+	ID       string `json:"id"`
+	Op       string `json:"op"`
+	Profile  string `json:"profile,omitempty"`
+	Owner    string `json:"owner,omitempty"`
+	ShareID  string `json:"shareId,omitempty"`
+	Pass     string `json:"pass,omitempty"`
+	Folder   string `json:"folder,omitempty"`
+	Page     string `json:"page,omitempty"`
+	FileID   string `json:"fileId,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Bytes    string `json:"bytes,omitempty"`
+	Digest   string `json:"digest,omitempty"`
+	Dir      string `json:"dir,omitempty"`
+	Backup   string `json:"backup,omitempty"`
+	InfoHash string `json:"infoHash,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
+	Path     string `json:"path,omitempty"`
 }
 
 type Result struct {
@@ -47,6 +50,7 @@ type Result struct {
 	Dir    string `json:"dir"`
 	Backup string `json:"backup"`
 	Owned  bool   `json:"owned"`
+	TaskID string `json:"taskId"`
 }
 
 type File struct {
@@ -55,6 +59,8 @@ type File struct {
 	Name     string `json:"name"`
 	Size     string `json:"size"`
 	Modified string `json:"modified"`
+	Path     string `json:"path,omitempty"`
+	Digest   string `json:"digest,omitempty"`
 }
 
 type WebSink interface{ XunleiWeb(Request) }
@@ -66,6 +72,7 @@ type Provider struct {
 	gate     chan struct{}
 	mu       sync.Mutex
 	waiting  map[string]chan Result
+	polls    map[magnetKey]magnetPoll // 仅在持有 gate 时访问
 }
 
 func New(a *account.Store, web WebSink, prot account.Protector) *Provider {
@@ -120,10 +127,18 @@ func (p *Provider) send(ctx context.Context, q Request, beforeSend func() error)
 		return Result{}, ctx.Err()
 	}
 	// 排队期间账号可能已退出或切换，不再向旧登录窗口发送转存或回收指令。
-	if q.Op == "stage" || q.Op == "saved" || q.Op == "trash" {
+	if q.Op == "stage" || q.Op == "saved" || q.Op == "trash" || q.InfoHash != "" {
 		a, ok := p.loggedIn()
 		if !ok || q.Owner != a.UID || q.Profile != a.Token {
 			return Result{}, engine.Permanent(staging.ErrAccountChanged)
+		}
+	}
+	// 其他文件可能同时排队等这一个任务。持有 gate 后再看刚才的查询结果。
+	var poll magnetKey
+	if q.Op == "magnetFile" {
+		poll = magnetKey{q.Owner, q.TaskID, q.InfoHash}
+		if delay := time.Until(p.polls[poll].next); delay > 0 {
+			return Result{}, magnetWait(delay)
 		}
 	}
 	if beforeSend != nil {
@@ -144,7 +159,7 @@ func (p *Provider) send(ctx context.Context, q Request, beforeSend func() error)
 	select {
 	case <-ctx.Done():
 		// 已提交的写操作即使关闭网页也可能在服务器上完成。短暂等待回执，便于续传或清理。
-		if q.Op == "stage" {
+		if q.Op == "stage" || q.Op == "magnetSave" {
 			select {
 			case res = <-ch:
 				return webReply(res)
@@ -157,6 +172,12 @@ func (p *Provider) send(ctx context.Context, q Request, beforeSend func() error)
 		p.web.XunleiWeb(Request{Op: "cancel", ID: q.ID})
 		return Result{}, errWeb
 	case res = <-ch:
+	}
+	if q.Op == "magnetFile" && res.Error == "" {
+		if res.Status == "PENDING" {
+			return Result{}, p.deferMagnet(poll)
+		}
+		delete(p.polls, poll)
 	}
 	return webReply(res)
 }
@@ -183,8 +204,20 @@ func webReply(res Result) (Result, error) {
 		return Result{}, engine.Permanent(staging.ErrRetained)
 	case "missing":
 		return Result{}, errMissing
+	case "magnet":
+		return res, engine.Permanent(errors.New("迅雷云盘没有返回完整的种子信息，请改用本机 BT 或其他应用"))
+	case "magnetConflict":
+		return res, engine.Permanent(errors.New("迅雷云盘中有同名文件或正在处理的任务，请先在「PanDL磁力下载」核对"))
+	case "magnetHistory":
+		return res, engine.Permanent(errors.New("未能核对完整的迅雷传输列表，未新建任务。请稍后重试"))
+	case "magnetFailed":
+		return res, engine.Permanent(errors.New("迅雷云盘没有完成此任务，请到云盘的传输列表核对"))
+	case "quota":
+		return res, engine.Permanent(errors.New("迅雷云盘的云添加次数已用完，请改用本机 BT 或其他应用"))
+	case "magnetPending":
+		return res, errMagnetPending
 	default:
-		return Result{}, errWeb
+		return res, errWeb
 	}
 }
 
