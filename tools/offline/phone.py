@@ -13,7 +13,7 @@ import types
 import unittest
 from unittest import mock
 from testkit import needs, BRIDGE
-from app import core
+from app import core, fastdl
 from .support import _Server, _small_buffer, slow_suite
 from . import _TMP
 
@@ -360,6 +360,7 @@ class VideoRestoreTest(unittest.TestCase):
         self.key = b.results.remember((self.i, self.opts))
         self.addCleanup(b.release_result, self.key)
         self.rid = self.h.add_parse('video', video_key(self.i), 'Test', '', '', self.url)
+        self.real_options = b._phone_options
         for p in (mock.patch.object(b, '_history', self.h), mock.patch.object(b, '_core', core),
                   mock.patch.object(core, 'extract', return_value=self.i),
                   mock.patch.object(b, '_phone_options', lambda i: (i, self.opts))):
@@ -422,6 +423,28 @@ class VideoRestoreTest(unittest.TestCase):
         # 手机上只差大小写的是同一个文件夹；标题前 40 个字一样的，截短以后也重名
         self.assertEqual([save('u1', 'Tom'), save('u2', 'TOM')], ['Tom', 'TOM (2)'])
         self.assertEqual([save(f'l{i}', '长' * 50 + str(i), '长' * 40) for i in (1, 2)], ['长' * 40, '长' * 40 + ' (2)'])
+
+    def test_says_which_one(self):
+        """重新解析时说明原来选的是哪一档：抖音只写在作品网页里的那几档，说了要它才会再去拿。以前的版本存下来的记录里没有这一项，照样能接着下"""
+        token = self.b.video_resume_token(self.key, self.choice)
+        self.assertEqual(self.restore(token)['choice'], self.choice)
+        self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['hi'])
+        self.assertTrue(self.b._refresh_info(self.key, self.opts[1], self.cb))
+        self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['lo'])
+        self.assertEqual(self.restore(json.dumps(json.loads(token)[:4]))['choice'], self.choice)
+
+    def test_not_listed_this_time(self):
+        """重新解析以后，同样分辨率的多了一种更合适的编码，列表里就不列原来选的那种了：它还在，照样接着下"""
+        token = self.b.video_resume_token(self.key, self.choice)
+        with mock.patch.object(self.b, '_phone_options', lambda i: (i, self.opts[1:] if len(i['formats']) > 1 else self.opts[:1])):
+            self.assertTrue(self.b._refresh_info(self.key, self.opts[0], self.cb))
+            got = self.restore(token)
+            self.assertEqual(got['choice'], self.choice)
+            self.assertGreaterEqual(self.b.results.selection(got['key'], self.choice)[2], 0)
+            core.extract.return_value = dict(self.i, formats=[f for f in self.fs if f['format_id'] != 'hi'])
+            self.assertFalse(self.b._refresh_info(self.key, self.opts[0], self.cb))
+        with mock.patch.object(self.b, '_phone_options', self.real_options):
+            self.assertIn('没拿到原来的画质', self.restore(token)['error'])   # 解析是成功的，不能说成网络、登录的事
 
     def test_choice_and_identity(self):
         token = self.b.video_resume_token(self.key, self.choice)
@@ -698,6 +721,7 @@ class _FakeNet:
         self.page_if_range = False  # 请求里有 Range 就给网页
         self.free_list = False      # 换了出口 IP，列表（m3u8）还拿得到，只有分片 403
         self.sent = {'hi': 0, 'lo': 0, 'a': 0}
+        self.rate, self.queued = 0, 0.0     # 一共就这么快（字节/秒，0 不限），几条连接排队用
         self.asked = []
         self.srv = _Server(self.handle)
         self.srv.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)      # 发数据的缓冲也改小，见 _small_buffer
@@ -715,6 +739,14 @@ class _FakeNet:
                          fragments=[{'url': f'{base}/{q}/s{i}', 'duration': 4.0} for i in range(self.SEGS)])
             out.append(f)
         return out
+
+    def queue(self, size):
+        """信号弱：排到了才送得到。这里的 time.sleep 被测试改短了，用 Event 等"""
+        with self.lock:
+            now = time.monotonic()
+            self.queued = max(self.queued, now) + size / self.rate if self.rate else now
+            wait = self.queued - now
+        threading.Event().wait(wait)
 
     @staticmethod
     def drop(h):
@@ -751,6 +783,7 @@ class _FakeNet:
             return self.page(h, 'text/html', rng)
         _, ip, q, name = h.path.split('/')
         self.before(q, name)
+        self.queue(5 * 1024)                # 加密握手
         with self.lock:
             mode = self.mode
             self.refused += bool(mode)
@@ -779,14 +812,18 @@ class _FakeNet:
                 '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + '#EXT-X-MAP:URI="init"\n' * bool(self.init)
                 + ''.join(f'#EXTINF:4,\ns{i}\n' for i in range(self.SEGS)) + '#EXT-X-ENDLIST\n').encode()
             self.reply(h, 200, body)
-        for i in range(0, len(body), 65536):
+        i = 0
+        while i < len(body):
+            piece = body[i:i + (14 * 1024 if self.rate else 65536)]
+            self.queue(len(piece))
             with self.lock:
                 if self.mode or int(ip) != self.ip and not self.free_list or self.tail_cut == q and off + i >= self.SIZE // 2:
                     return self.drop(h)
-                self.sent[q] += len(body[i:i + 65536])
+                self.sent[q] += len(piece)
                 if self.at and sum(self.sent.values()) >= self.at[0][0]:
                     self.at.pop(0)[1]()
-            h.wfile.write(body[i:i + 65536])
+            h.wfile.write(piece)
+            i += len(piece)
 
 
 @needs('yt_dlp')
@@ -875,6 +912,58 @@ class PhoneOfflineTest(unittest.TestCase):
         self.assertLess(self.net.sent['hi'], 18_000_000)                    # 从头下的话至少要发 1800 万字节
         cut = next(i for i, d in enumerate(self.dones) if d > 3_000_000)
         self.assertGreater(min(self.dones[cut:]), 2_000_000)                # 进度没有回到 0
+
+    def test_weak_signal_halfway(self):
+        """下到一半信号变得很弱，光是几条连接握手就占满了：慢慢往前走，不能停住，更不能清掉已经下好的、换低一档"""
+        from app import fastdl
+        for name in ('STALL', 'STALL_FIRST', 'STALL_MAX', 'GIVE_UP', 'MORE_WAIT', 'SPARE_WAIT', 'CRAWL_WAIT'):
+            self.enterContext(mock.patch.object(fastdl, name, getattr(fastdl, name) / 10))      # 时间都缩成十分之一，速度放大十倍
+        for name in ('CROWD', 'CRAWL'):
+            self.enterContext(mock.patch.object(fastdl, name, getattr(fastdl, name) * 10))
+        end, began, say = time.monotonic() + 40, [], self.say
+        self.net.at.append((6_000_000, lambda: (setattr(self.net, 'rate', 90 * 1024), began.append(max(self.dones)))))
+
+        def better(stage):          # 信号一直弱着，手机上真的又往前走了 100 KB 才好起来：停住不动的话等到时间就失败
+            say(stage)
+            if began and self.dones[-1] > began[0] + 100 * 1024:
+                with self.net.lock:
+                    self.net.rate = 0
+        self.say = better
+        self.stop = lambda: time.monotonic() > end
+        self.complete(self.run_phone())
+        self.assertLess(self.net.sent['hi'], 18_000_000)
+        cut = next(i for i, d in enumerate(self.dones) if d > 3_000_000)
+        self.assertGreater(min(self.dones[cut:]), 2_000_000)
+
+    def test_nodes_are_measured_once(self):
+        """有几个下载地址，服务器一直不给剩下的数据、又来一轮：不用把每个地址再测一遍速（每次多用几 MB 流量）。断过网的重新测"""
+        from app import fastdl
+        run = fastdl.FastDownloader.run
+        for error, want in ((fastdl.Starved('不给'), [0, 1, 1]), (fastdl.Broken('断开'), [0, 0, 0])):
+            fails, seen = [error, error], []
+
+            def rank(urls, *a, known, **k):
+                seen.append(len(known))
+                known['节点'] = 1.0
+                return urls
+
+            def broken(dl):
+                if fails:
+                    raise fails.pop()
+                return run(dl)
+            with self.subTest(want=want), mock.patch.object(fastdl, 'rank_urls', rank), mock.patch.object(fastdl.FastDownloader, 'run', broken):
+                self.complete(self.run_phone())
+                self.assertEqual(seen, want)
+                self.b._clear_dir(self.dir)
+
+    def test_update_says_its_own_words(self):
+        """更新软件时服务器一直不给剩下的数据：更新窗口里没有清晰度可换，不能照下视频的那句说"""
+        from app import app_update, fastdl
+        for error, want in ((fastdl.Starved('一直这样就换一个清晰度'), '用浏览器下载'), (fastdl.DownloadFailed('原话'), '原话')):
+            with self.subTest(want=want), mock.patch.object(app_update, 'download_package', side_effect=error):
+                r = json.loads(self.b.app_download('{}', self.dir, mock.Mock(is_cancelled=lambda: False)))
+            self.assertIn(want, r['error'])
+            self.assertNotIn('清晰度', r['error'])
 
     def test_network_never_comes_back_then_retry(self):
         self.drop_at(6_000_000)
@@ -1194,6 +1283,42 @@ class PhoneOfflineTest(unittest.TestCase):
                 r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
                 self.assertTrue(r.get('cancelled'), r)
                 self.assertLess(time.monotonic() - asked[0], 2)
+
+    def test_clip_swaps_a_dead_connection(self):
+        """只下一段：读到一半连接不给数据了，几秒就另开一条接着要，也说一声。以前剪到最后停在 98%，等到超时才换"""
+        data, sick, hold, said = os.urandom(600 * 1024), [], threading.Event(), []
+
+        def handle(h, _n):
+            a, b = (int(x) for x in h.headers['Range'][6:].split('-'))
+            b = min(b, len(data) - 1)
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            if a and not sick:
+                sick.append(a)
+                h.wfile.write(data[a:a + 100_000])
+                h.wfile.flush()
+                hold.wait(30)
+                return
+            h.wfile.write(data[a:b + 1])
+        srv = _Server(handle)
+        self.addCleanup(srv.close)
+        self.addCleanup(hold.set)
+        self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'webpage_url': '', 'duration': 240, 'formats': [
+            {'format_id': '0', 'url': f'http://127.0.0.1:{srv.port}/a.mp4', 'protocol': 'http', 'ext': 'mp4'}]},
+            [core.QualityOption('原画', '原画', '0', 'video', streams=[('0', 0)])])
+        self.addCleanup(self.b._infos.pop, 'off', None)
+        for name, value in (('STALL', 0.5), ('STALL_FIRST', 0.5)):
+            self.enterContext(mock.patch.object(fastdl, name, value))
+        cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=said.append, is_cancelled=lambda: False)
+        r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
+        n = r['streams'][0]['id']
+        self.addCleanup(self.b.clip_close, n)
+        began = time.monotonic()
+        self.assertTrue(bytes(self.b.clip_read(n, 200_000, 500_000)) == data[200_000:500_000])
+        self.assertEqual((sick, said), ([200_000], ['网络没有反应，正在重新连接', '']))       # 又有数据了就收回去，不等这一块（1 MB）收齐
+        self.assertLess(time.monotonic() - began, 15)       # 平时一两秒，以前要等到连接超时
 
     def test_network_lost_before_the_first_segment(self):
         """刚拿到 m3u8 就断网，一片都还没下成：等网络好了接着下，不换清晰度"""

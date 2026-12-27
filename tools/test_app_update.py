@@ -67,6 +67,18 @@ class ParseRelease(unittest.TestCase):
         self.assertIsNotNone(app_update.parse_release(release(version='2.10.0'), 'windows', '2.9.0'))
         self.assertIsNone(app_update.parse_release(release(version='2.5.0'), 'windows', '2.5.0'))
 
+    def test_preview_gets_its_stable_release_but_never_pushes_to_stable(self):
+        for platform, stable in (('windows', '2.9.8'), ('android', '2.1.1')):
+            data = release(version=stable)
+            preview = stable + '-preview.1'
+            with self.subTest(platform=platform):
+                self.assertIsNotNone(app_update.parse_release(data, platform, preview))
+                self.assertIsNone(app_update.parse_release(data, platform, '2.10.0-preview.1'))
+                for flag in ('draft', 'prerelease'):
+                    self.assertIsNone(app_update.parse_release({**data, flag: True}, platform, '2.0.0'))
+        self.assertIsNone(app_update.parse_release(release(version='2.9.8-preview.1'), 'windows', '2.9.7'))
+        self.assertLess(app_update._norm('2.9.8-preview.2'), app_update._norm('2.9.8-preview.10'))
+
     def test_no_digest(self):
         self.assertEqual(app_update.parse_release(release(digest=None), 'windows', '1.0')['digest'], '')
 
@@ -475,6 +487,18 @@ class DownloadPackage(unittest.TestCase):
             app_update.download_package(self.rel(digest='00' * 32), self.dir.name, note=notes.append)
         self.assertEqual(notes.count('网络断了，等一下接着下'), 2 + 3)
 
+    def test_server_holds_back_the_rest(self):
+        """连得上，就是一直不给剩下的数据：也等一下再试，但是不说「网络断了」"""
+        run, fails, notes = fastdl.FastDownloader.run, [fastdl.Starved('不给'), urllib.error.URLError('断了')], []
+
+        def broken(dl):
+            if fails:
+                raise fails.pop(0)
+            return run(dl)
+        with mock.patch.object(app_update, 'RETRY_WAITS', (0.01, 0.01)), mock.patch.object(fastdl.FastDownloader, 'run', broken):
+            self.ok(app_update.download_package(self.rel(mirror=''), self.dir.name, note=notes.append))
+        self.assertEqual([x for x in notes if x.endswith('接着下')], ['服务器没有给数据，等一下接着下', '网络断了，等一下接着下'])
+
     def test_keeps_going_while_it_gets_something(self):
         """一路上断断续续的：只要两次之间下到了东西，等待的次数就重新算；一直没有进展才报错"""
         got = iter([1, 2, 3, 4, 4, 4])          # 每次断的时候一共下了多少 MB
@@ -661,6 +685,31 @@ class InstallHere(unittest.TestCase):
             (self.root / '_internal-2.9.5/installed-files.sha256').unlink()
             self.assertEqual(self.installer.drop_old(), 0)
             self.assertTrue(old.exists())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
+    def test_preview_cleanup_keeps_the_next_install(self):
+        preview, stable = '2.9.8-preview.1', '2.9.8'
+        old = '_internal-2.9.7/a.dll'
+        keep = '_internal-2.9.8-preview.mine/b.dll'
+        backup = f'LinkDownloader.previous-{preview}-0a1b2c3d.exe'
+        for version in (preview, stable):
+            runtime = self.root / f'_internal-{version}'
+            runtime.mkdir()
+            (runtime / 'a.dll').write_bytes(b'x')
+        (self.root / old).parent.mkdir()
+        (self.root / old).write_bytes(b'x')
+        (self.root / keep).parent.mkdir()
+        (self.root / keep).write_bytes(b'x')
+        for version in (preview, stable):
+            with mock.patch('app.APP_VERSION', version), mock.patch.object(sys, '_MEIPASS', str(self.root / f'_internal-{version}'), create=True):
+                self.assertEqual(self.installer.drop_old(), 1)
+                self.assertFalse((self.root / old).exists())
+                self.assertTrue((self.root / keep).exists())
+                self.assertTrue((self.root / f'_internal-{stable}/a.dll').exists())
+                self.assertEqual((self.root / f'_internal-{preview}/a.dll').exists(), version == preview)
+                self.assertFalse((self.root / backup).exists())
+            if version == preview:
+                (self.root / backup).write_bytes(b'x')
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
     def test_drops_older_versions_only(self):

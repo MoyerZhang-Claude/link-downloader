@@ -188,7 +188,10 @@ def build(work, out, stamp, compiler, files):
         raise ValueError('发现个人数据，停止打包')
     entry, mcp = out / 'installed-entry.exe', out / 'installed-mcp.exe'
     manifest = installation_manifest(folder, entry, mcp, work / 'installed-files.sha256')
-    subprocess.run([compiler, '/Q', f'/DAppVersion={version()}', f'/DSrcDir={folder}', f'/DBuildStamp={setup_stamp(stamp)}',
+    # Windows 文件版本只能用数字，显示名称、运行库目录和文件名保留预览版序号。
+    file_version = version().partition('-preview.')[0]
+    subprocess.run([compiler, '/Q', f'/DAppVersion={version()}', f'/DFileVersion={file_version}',
+                    f'/DSrcDir={folder}', f'/DBuildStamp={setup_stamp(stamp)}',
                     f'/DInstalledExe={entry}', f'/DInstalledMcp={mcp}', f'/DManifest={manifest}',
                     f'/O{setup.parent}', 'installer.iss'], cwd=ROOT, check=True)
     verify(setup, stamp)

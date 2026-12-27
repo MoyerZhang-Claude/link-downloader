@@ -214,7 +214,7 @@ class AndroidLayoutTest(unittest.TestCase):
     def test_turning_the_phone(self):
         """看得见网页的界面，转屏时不能重来：网页会从头加载，看到哪、填到一半的都没了"""
         manifest = read(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml')
-        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\bWebView\(|\bXunleiWeb\.', s)
+        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\b(?:Login)?WebView\(|\bXunleiWeb\.', s)
                    for name in re.findall(r'class (\w+) : ComponentActivity\(', s)]
         self.assertEqual(sorted(screens), ['BiliLoginActivity', 'CommentViewerActivity', 'SiteLoginActivity',
                                            'UcLoginActivity', 'XunleiLoginActivity'])
@@ -260,7 +260,7 @@ class BridgeTest(unittest.TestCase):
                     n += 1
                     self.assertIn(x.func.attr, methods, file)
                     self.assertIn(len(x.args), methods[x.func.attr], f'{file} 里的 {ast.unparse(x)[:80]}')
-        self.assertEqual(n, 7, '叫它的写法变了，上面的查法要跟着改')
+        self.assertEqual(n, 8, '叫它的写法变了，上面的查法要跟着改')
 
     def test_catches_a_deleted_bridge_function(self):
         """真的查得出来：桥里少一个函数、多一个必填的参数、Kotlin 少给一个参数"""
@@ -489,7 +489,7 @@ class EngineTest(unittest.TestCase):
 PC_ONLY = {
     ('douyin_posts._Page.__init__', 'webpage'),  # 手机上的同一页由 PageFetcher 管理
     ('douyin_comments.fetch', 'webpage'),        # 作品网页也是
-    ('douyin_comments._open', 'webpage'),
+    ('douyin_comments.open_tab', 'webpage'),
     ('douyin_comments._ffmpeg_jpg', 'ffmpeg_runner'),    # 手机用系统自带的解码（PageFetcher.toJpeg）
     ('browser.Browser.__init__', 'stdio'),   # 安卓用系统 WebView，不启动电脑版浏览器
     ('browser.open_plain', 'stdio'),
@@ -838,6 +838,7 @@ def numbers(v):
 
 
 def check_growth(version, current, base, versions):
+    version = version.partition('-preview.')[0]
     previous = base.get('version') if isinstance(base, dict) else None
     if not isinstance(previous, str) or not re.fullmatch(r'\d+(\.\d+)+', previous) or numbers(previous) >= numbers(version):
         raise AssertionError('上一正式版基线缺失或版本不正确')
@@ -853,11 +854,12 @@ def check_growth(version, current, base, versions):
 class VersionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.version = one(r"^APP_VERSION = '([\d.]+)'", read(APP, '__init__.py'), 'APP_VERSION')
+        cls.pattern = r'\d+(?:\.\d+)+(?:-preview\.[1-9]\d*)?'
+        cls.version = one(rf"^APP_VERSION = '({cls.pattern})'", read(APP, '__init__.py'), 'APP_VERSION')
         cls.gradle, cls.needs = read(GRADLE), read(ROOT, 'requirements.txt')
 
     def test_both_apps(self):
-        self.assertEqual(self.version, one(r'^\s*versionName = "([\d.]+)"', self.gradle, 'versionName'), '电脑版和手机版的版本号不一样')
+        self.assertEqual(self.version, one(rf'^\s*versionName = "({self.pattern})"', self.gradle, 'versionName'), '电脑版和手机版的版本号不一样')
 
     def test_version_code_grows(self):
         """上一正式版来自已核对的记录。即使只有当前提交，也必须比较。"""
@@ -869,11 +871,19 @@ class VersionTest(unittest.TestCase):
         check_growth(self.version, current, base, versions)
         previous = base['version']
         notes = [n[:-3] for n in os.listdir(os.path.join(ROOT, '发布说明')) if re.fullmatch(r'\d+(\.\d+)+\.md', n)]
-        self.assertEqual(previous, max((v for v in notes if numbers(v) < numbers(self.version)), key=numbers),
+        target = self.version.partition('-preview.')[0]
+        self.assertEqual(previous, max((v for v in notes if numbers(v) < numbers(target)), key=numbers),
                          '请按上一正式版复核基线')
         if previous in versions:
             tagged = subprocess.check_output(['git', '-C', ROOT, 'show', f'v{previous}:android/app/build.gradle.kts'])
             self.assertEqual(base['versionCode'], int(one(code, tagged.decode('utf-8'), '标签的 versionCode')))
+        # 正式版也要能覆盖同一版本已经发出的预览包。
+        from app import version_key
+        for tag in tags.split():
+            if (tag.startswith(f'v{target}-preview.') and re.fullmatch(self.pattern, tag[1:])
+                    and version_key(tag[1:]) < version_key(self.version)):
+                tagged = subprocess.check_output(['git', '-C', ROOT, 'show', f'{tag}:android/app/build.gradle.kts'])
+                self.assertGreater(current, int(one(code, tagged.decode('utf-8'), tag)), f'versionCode 必须高于 {tag}')
         print(f"versionCode v{previous} = {base['versionCode']} -> {self.version} = {current}，已核对增长", flush=True)
 
     def test_growth_baseline(self):
@@ -881,6 +891,7 @@ class VersionTest(unittest.TestCase):
         for versions in ([], ['2.7.1'], ['2.7.1', '2.8.1']):
             with self.subTest(versions=versions):
                 check_growth('2.9.0', 22, base, versions)
+                check_growth('2.9.0-preview.1', 22, base, versions)
                 for bad in (21, 20):
                     with self.assertRaisesRegex(AssertionError, 'versionCode'):
                         check_growth('2.9.0', bad, base, versions)
@@ -1060,7 +1071,7 @@ class VersionTest(unittest.TestCase):
             self.assertRegex(data['sha256'][name], '^[a-f0-9]{64}$')
 
     def test_release_notes(self):
-        """更新窗口照这个结构显示：第一行是署名，第二行是这一端的镜像地址（写裸网址，旧版软件不认 Markdown 链接）"""
+        """署名后写正式版镜像地址，预览版只从 GitHub 手动下载。"""
         from app import app_update
         path = os.path.join(ROOT, '发布说明', self.version + '.md')
         self.assertTrue(os.path.isfile(path), f'还没写 发布说明/{self.version}.md')
@@ -1069,7 +1080,14 @@ class VersionTest(unittest.TestCase):
             self.assertEqual('', top['title'], '「## 更新内容」下面先写署名和镜像地址，再分「### 新功能」这些组')
             self.assertEqual(2, len(top['items']), top['items'])
             self.assertRegex(top['items'][0], r'^本次更新(?:(?:主要)?由.+完成(?:，.+收尾)?|全程使用.+(?:模式|完成))$')
-            self.assertTrue(top['items'][1].endswith(f'：{app_update.MIRROR}LinkDownloader-{self.version}-{tail}'), top['items'][1])
+            if '-preview.' in self.version:
+                self.assertIn('预览版', top['items'][1])
+                self.assertIn('GitHub', top['items'][1])
+                self.assertNotIn(app_update.MIRROR, read(path))
+                for asset in (tail, 'windows.zip'):
+                    self.assertIn(f'LinkDownloader-{self.version}-{asset}', read(path))
+            else:
+                self.assertTrue(top['items'][1].endswith(f'：{app_update.MIRROR}LinkDownloader-{self.version}-{tail}'), top['items'][1])
 
 
 if __name__ == '__main__':

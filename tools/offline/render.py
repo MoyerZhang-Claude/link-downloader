@@ -171,16 +171,17 @@ class BiliOpusTest(unittest.TestCase):
     """B站 图文（动态里的图片、专栏）：yt-dlp 只认动态里的视频，图文报 No valid video URL found"""
 
     @staticmethod
-    def _page(top=(), body=(), title='标题', words='第一段'):
+    def _page(top=(), body=(), title='标题', words='第一段', *, extra=(), web_title='网页标题', opus_id=''):
         pic = lambda u, live='': {'url': u, 'width': 1984, 'height': 1184, 'size': 2318.8, 'live_url': live}
         paragraphs = [{'para_type': 1, 'text': {'nodes': [{'type': 'TEXT_NODE_TYPE_WORD', 'word': {'words': words}}]}, 'pic': None}]
         paragraphs += [{'para_type': 2, 'text': None, 'pic': {'pics': [pic(*([u] if isinstance(u, str) else u))], 'style': 2}} for u in body]
+        paragraphs.extend(extra)
         modules = [{'module_type': 'MODULE_TYPE_TOP', 'module_top': {'display': {'type': 1, 'album': {'pics': [pic(u) for u in top]}, 'video': None}}},
                    {'module_type': 'MODULE_TYPE_TITLE', 'module_title': {'text': title} if title else None},
                    {'module_type': 'MODULE_TYPE_AUTHOR', 'module_author': {'name': '甲', 'mid': 123, 'pub_ts': '1716177905'}},
                    {'module_type': 'MODULE_TYPE_CONTENT', 'module_content': {'paragraphs': paragraphs}},
                    {'module_type': 'MODULE_TYPE_STAT', 'module_stat': {'like': {'count': 364}, 'comment': {'count': 6}}}]
-        state = {'detail': {'basic': {'title': '网页标题 - 哔哩哔哩'}, 'modules': modules}}
+        state = {'detail': {'id_str': opus_id, 'basic': {'title': f'{web_title} - 哔哩哔哩'}, 'modules': modules}}
         return '<html><script>window.__INITIAL_STATE__=' + json.dumps(state, ensure_ascii=False) + ';(function(){})();</script></html>'
 
     def _extract(self, url, webpage, landed=None, video=None):
@@ -239,6 +240,29 @@ class BiliOpusTest(unittest.TestCase):
                                                    'https://www.bilibili.com/read/mobile/1', 'https://www.bilibili.com/read/mobile?id=1')))
         self.assertFalse(any(suitable(u) for u in ('https://www.bilibili.com/video/BV1GJ411x7h7', 'https://space.bilibili.com/1/dynamic',
                                                     'https://live.bilibili.com/1', 'https://www.bilibili.com/read/home')))
+
+    def test_full_text_from_the_post_instead_of_its_preview(self):
+        # 主页只给几句话和一张封面，选中后读原帖。保留空行、提及、链接原文和图片顺序。
+        extra = [{'text': {'nodes': []}},
+                 {'heading': {'nodes': [{'word': {'words': '详情'}}]}},
+                 {'text': {'nodes': [{'rich': {'text': '@乙 ', 'orig_text': ''}},
+                                     {'rich': {'text': '网页链接', 'orig_text': 'https://example.com/news'}}]}},
+                 {'list': {'items': [{'nodes': [{'word': {'words': '公式'}}, {'formula': {'latex_content': 'a+b'}}]},
+                                     {'nodes': [{'word': {'words': '示例'}}]}]}},
+                 {'code': {'content': 'a = 1\nb = 2'}}]
+        page = self._page(top=['https://i0.hdslb.com/bfs/a.jpg'], body=['https://i0.hdslb.com/bfs/b.jpg'],
+                          title='', web_title='甲的动态', extra=extra, opus_id='231')
+        r, _ = self._extract('https://www.bilibili.com/opus/231', page)
+        self.assertEqual(r['description'], '第一段\n\n详情\n@乙 https://example.com/news\n公式a+b\n示例\na = 1\nb = 2')
+        self.assertTrue(r['title'].startswith('第一段 详情'))
+        self.assertEqual(len(r['vd_gallery']), 2)
+        self.assertEqual([j[0] for j in core.gallery_files(r, pick=[2])], [2])
+
+    def test_wrong_post_is_not_downloaded(self):
+        from yt_dlp.utils import ExtractorError
+        with self.assertRaisesRegex(ExtractorError, '图文编号'):
+            self._extract('https://www.bilibili.com/opus/231',
+                          self._page(top=['https://i0.hdslb.com/bfs/a.jpg'], opus_id='232'))
 
     def test_posts_without_pictures(self):
         from yt_dlp.utils import ExtractorError

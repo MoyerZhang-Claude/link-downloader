@@ -132,6 +132,15 @@ class DesktopPage(unittest.TestCase):
         self.assertFalse(any(s in str(out) for s in ('secret', 'file:', 'snssdk.com')))
         self.assertEqual((out['thumbnail'], out['title']), ('https://media.example.org/1.jpg', '自制 #风景 第二行'))
         self.assertEqual(page.media(dict(obj, desc=None), WORK)['title'], f'抖音_{WORK}')
+        # 真网页有二十来档，一半是没有声音的：最多看 16 档，先把它们去掉，不然后面的轮不到
+        rates = [{'format': k, 'play_addr': dict(url_list=[f'{MEDIA}?n={i}-{k}'])} for i in range(14) for k in ('mp4', 'dash')]
+        got = [f['url'] for f in page.media(dict(aweme_id=WORK, video=dict(bit_rate=rates)), WORK)['formats']]
+        self.assertEqual(got, [f'{MEDIA}?n={i}-mp4' for i in range(14)])
+        # H.266 也去掉。网页自己给的播放入口排在直接的地址前面，后者过几个小时就不能用了
+        entry = f'https://www.douyin.com/aweme/v1/play/?video_id={WORK}'
+        rates = [{'is_bytevc1': 2, 'play_addr': dict(url_list=[MEDIA+'?h266'])}, {'is_bytevc1': 1, 'play_addr': dict(url_list=[MEDIA, entry])}, 'x']
+        got = page.media(dict(aweme_id=WORK, video=dict(bit_rate=rates)), WORK)['formats']
+        self.assertEqual([(f['url'], f['url_candidates']) for f in got], [(entry, [MEDIA])])
 
     def test_page_never_substitutes_recommendations_or_protected_media(self):
         for obj, code in [(dict(DETAIL_ITEM, aweme_id='123'), 'mismatch'),

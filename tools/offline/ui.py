@@ -83,6 +83,24 @@ class DetailsTest(unittest.TestCase):
         info.update(title='就一行', description='就一行')           # 和标题一模一样：标题就在最上面，不再写一遍
         self.assertNotIn('文案', [n for n, _, _ in self.d.rows(*self.d.parsed(info, '抖音'))])
 
+    def test_bili_opus_text_and_copy_in_both_details_views(self):
+        import sys
+        from testkit import BRIDGE
+        with patch.object(sys, 'path', [BRIDGE, *sys.path]):
+            import bridge_history
+        for title, text in (('标题', '第一段\n\n第二段'), ('内容', '内容'), ('长' * 100, '长' * 6000 + '\n结尾')):
+            info = {'extractor_key': 'BilibiliOpus', 'vd_gallery': [{'url': 'https://example.com/a.jpg'}],
+                    'title': title, 'description': text, 'webpage_url': 'https://www.bilibili.com/opus/123'}
+            rec, parsed = self.d.parsed(info, 'B站')
+            for meta in (parsed, self.d.loads(self.d.dumps(self.d.collect(info)))):
+                with self.subTest(title=title, size=len(text)):
+                    rows = self.d.rows(rec, meta)
+                    self.assertIn(('文字内容', text, 'long'), rows)
+                    self.assertNotIn('简介', {n for n, _, _ in rows})
+                    phone = json.loads(bridge_history._details(rec, meta))
+                    self.assertIn(['文字内容', text], phone['texts'])
+                    self.assertIn(['文字内容', text, 'long'], phone['rows'])
+
     def test_generic_history_after_downgrade(self):
         from app.history import History, video_key
         box = self.enterContext(tempfile.TemporaryDirectory())
@@ -326,8 +344,10 @@ class RecentDirsTest(unittest.TestCase):
         with patch.object(QFileDialog, 'getExistingDirectory', return_value=self.b):
             cards[0]._choose_dir()
         self.assertEqual(cards[1].save_dir, tg)
+        cards[1]._update_summary = Mock()
         next(x for x in self.menu(cards[1]).actions() if x.data() == self.b).trigger()
         cards[1].list.refresh_marks.assert_called_once()
+        cards[1]._update_summary.assert_called_once_with()
         next(x for x in self.menu(cards[0]).actions() if x.data() == self.a).trigger()
         self.assertEqual([c.save_dir for c in cards], [self.a, self.b])
         self.assertEqual(win.settings.download_dir, self.a)
@@ -559,7 +579,9 @@ class SettingsPanelTest(unittest.TestCase):
         engine = types.SimpleNamespace(list_progress=types.SimpleNamespace(connect=lambda cb: None),
                                        call=lambda method, params, cb: replies.append(cb))
         card = types.SimpleNamespace(engine=engine, session='test', adding=False, _stage_blocked=False,
+                                     state='list', is_magnet=False, cloud_magnet=False, result={},
                                      win=types.SimpleNamespace(notify=lambda msg, role: messages.append(msg)))
+        card.can_download = pan_ui.PanCard.can_download.fget(card)
         tree = card.tree = pan_ui.PanTree(card)
         self.addCleanup(shiboken6.delete, tree)
         tree.add_entries(None, [dict(id='dir', name='文件夹', isDir=True), dict(id='other', name='旁边')])
@@ -1234,6 +1256,12 @@ class PanSubmissionTest(unittest.TestCase):
                 card.session, card.provider, card.save_dir = 's', 'quark', 'out'
                 card.adding, card.result, card.tree = False, {}, Mock()
                 card._stage_blocked = False
+                if cls is pan_ui.PanCard:
+                    card.state, card.is_magnet, card.cloud_magnet = 'list', False, False
+                    card.can_download = cls.can_download.fget(card)
+                else:
+                    card.key, card._reopen_after_add = 'current', False
+                    card.win.tg_cards = {card.key: card}
                 card.win.pan_adding, card.res, card.share_url = [], {}, Mock(return_value='')
                 card.link, card.pwd, card.list = {}, '', None
                 card.dl_btn, card.add_label, card._update_summary = Mock(), Mock(), Mock()

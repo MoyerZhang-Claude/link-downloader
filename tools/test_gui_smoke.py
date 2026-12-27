@@ -38,12 +38,13 @@ if kit.HAVE_QT:
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication, QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QSystemTrayIcon
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QSystemTrayIcon, QWidget
 
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui,
-        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, ui, update_ui, widgets,
+        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
+        widgets,
     )
     from link_agent import workspace
     from link_agent.runtime import execution_lock
@@ -147,8 +148,8 @@ def open_comment():
         kit.look(d, 'comment-failed')
         if d.yt:
             kit.step(d._edit_key, (folder_dialog.TextDialog, lambda t: (t.edit.setText('AIza'), t.accept())))
-        if d.dy:                        # 抖音：没有排序、楼中楼可选；没登录的先登录，登录好了提示就收起来
-            assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, False, True, True]
+        if d.dy:                        # 抖音：没有排序可选；没登录的先登录，登录好了提示就收起来
+            assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, True, True, True]
             with mock.patch.object(login_ui, 'login', lambda *_: True):
                 d.login_btn.click()
                 assert not d.login.isVisibleTo(d) and not d.login_btn.isVisibleTo(d)
@@ -159,6 +160,12 @@ def open_comment():
                     assert (d.status.text() == '登录好了，再抓一次') == need
             saved = WIN.settings.extra
             assert saved['comments_douyin']['sub_mode'] == 'none' != saved['comments']['sub_mode'], '抖音的选择单独记，不盖掉 B站的'
+            took = []
+            d.sub_n.setValue(1)
+            for i in range(3):                  # 要楼中楼的要一层一层点开：预计的时间也要跟着长
+                d.subm.setCurrentIndex(i)
+                took.append(int(''.join(filter(str.isdigit, d.est.text())) or 1))
+            assert took[0] > took[1] > took[2], took
         d._show_done({'files': {}, 'out_dir': ''}, '上次抓过')
         d.running = True
         d._left()                       # 停止
@@ -170,7 +177,7 @@ def open_comment():
         kit.clean(url)
     row, = kit.parse('douyin')          # 抖音的卡片和 B站一样有「评论」，点了打开的是抖音的窗口
     chip = next(b for b in row.card.findChildren(ui.Chip) if b.text() == '评论 1165')
-    assert '楼中楼' not in chip.toolTip()
+    assert '楼中楼' in chip.toolTip()
 
     def douyin(d):
         assert d.dy and d.count == 1165
@@ -1279,6 +1286,116 @@ class MenuTest(kit.Smoke):
 
 @needs('PySide6')
 class CardTest(kit.Smoke):
+    @staticmethod
+    def _pixiv_book(count=1):
+        chapter = count == 1
+        url = 'https://www.pixiv.net/novel/' + ('show.php?id=21' if chapter else 'series/35')
+        book = dict(kind='novel', id='21', series_id='35', count=1) if chapter else dict(kind='series', id='35', count=count)
+        info = dict(extractor_key='PixivNovel', id='novel-21' if chapter else 'series-35', title='山中游记',
+                    webpage_url=url, vd_novel=book, vd_pixiv_uid='456', tags=['旅行'], description='书的简介')
+        return core.ParsedVideo(url, info, info['title'], 'Pixiv', 0, '作者', core.build_options(info))
+
+    def test_pixiv_chapter_opens_series_and_refreshes_updated_book(self):
+        WIN._set_preset('audio')
+        chapter = self._pixiv_book()
+        whole = self._pixiv_book(6)
+        token = WIN._new_row(chapter.url)
+        WIN._on_parsed(token, chapter)
+        kit.parsed()
+        row = WIN.rows[token]
+        self.assertEqual('单章 TXT', row.combo.currentText())
+        chip, = [b for b in row.card.body.findChildren(ui.Chip) if b.text() == '解析整本']
+        with mock.patch.object(WIN.parser, 'submit') as submit:
+            chip.click()
+            self.assertEqual(whole.url, submit.call_args.args[0])
+            series, = [r for r in WIN.rows.values() if r.url == whole.url]
+            WIN._on_parsed(series.token, whole)
+            kit.parsed()
+            self.assertFalse(any(b.text() == '解析整本' for b in series.card.body.findChildren(ui.Chip)))
+            self.assertEqual('整本 TXT', series.combo.currentText())
+            chip.click()
+            self.assertEqual(2, submit.call_count)
+            self.assertEqual(2, len(WIN.rows))
+            WIN._on_parsed(series.token, self._pixiv_book(7))
+            kit.parsed()
+        self.assertEqual('TXT · 7 章', series.combo.currentData().tag)
+        self.assertTrue(WIN._download_row(series.token))
+        task, = WIN.manager.tasks
+        self.assertEqual(('text', 'txt', False), (task.option.kind, task.option.format, task.save_cover))
+
+    def test_pixiv_chapter_locked_before_download(self):
+        """下载前又锁了一章：卡片、任务和记录都写实际存下的，「全部下载」不会每次再下一份"""
+        book = self._pixiv_book(3)
+        token = WIN._new_row(book.url)
+        WIN._on_parsed(token, book)
+        kit.parsed()
+        row = WIN.rows[token]
+        self.assertTrue(WIN._download_row(token))
+        task, = WIN.manager.tasks
+        kit.spin(lambda: task.id in WIN.task_lines and task.id in WIN.task_views, why='任务显示出来')
+        tag = 'TXT · 2 章（共 3 章）'
+        # manager._download_novel 下完以后换的就是这三样
+        info = core.novel_saved(book.info, [2])
+        book.info, book.options = info, core.build_options(info)
+        task.option, = book.options
+        task.filepath, task.status = os.path.join(kit.SAVE, '山中游记.txt'), core.DONE
+        pathlib.Path(task.filepath).write_text('正文', encoding='utf-8')
+        with mock.patch.object(WIN, '_history_of', return_value=[dict(quality=tag, exists=True, ts=time.time(), filepath=task.filepath)]):
+            WIN._on_task_updated(task)
+            kit.spin(lambda: row.combo.currentText() == '能看的 2 章 TXT', why='卡片跟着改')
+            kit.spin(lambda: bool(row.hist), why='查到刚下的这一份')
+            for view in (WIN.task_lines[task.id], WIN.task_views[task.id]):
+                view.refresh()
+                self.assertEqual(tag, view.tag._full)
+            WIN._remove_task(task)
+            WIN._download_all()
+            kit.settle()
+        self.assertFalse(WIN.manager.tasks)
+
+    def test_pixiv_early_parse_and_late_history_autodownload_once(self):
+        book = self._pixiv_book(6)
+        token = WIN._new_row(book.url)
+        row = WIN.rows[token]
+        row.auto_download = True
+        self.assertTrue(row.pending_render)
+        WIN._on_parsed(token, book)
+        self.assertTrue(row.auto_download)
+        kit.spin(lambda: not row.auto_download, why='等绘制与历史查询后自动下载')
+        self.assertEqual(1, len(WIN.manager.tasks))
+        WIN._render_result(row)
+        kit.settle()
+        self.assertFalse(row.auto_download)
+        self.assertEqual(1, len(WIN.manager.tasks))
+        self.assertEqual('TXT · 6 章', WIN.manager.tasks[0].tag)
+
+    def test_pixiv_automatic_download_waits_for_existing_history(self):
+        book = self._pixiv_book(6)
+        record = dict(quality='TXT · 6 章', exists=True, ts=time.time(), filepath='book.txt')
+        with mock.patch.object(WIN, '_history_of', return_value=[record]):
+            token = WIN._new_row(book.url)
+            row = WIN.rows[token]
+            row.auto_download = True
+            WIN._on_parsed(token, book)
+            kit.spin(lambda: not row.auto_download, why='已有整本时跳过本次下载')
+        self.assertFalse(WIN.manager.tasks)
+        self.assertEqual([record], row.hist)
+        with mock.patch.object(WIN, '_history_of', return_value=[dict(record, exists=False)]):
+            WIN._download_all()
+            kit.spin(lambda: bool(WIN.manager.tasks), why='移走文件后再点全部下载')
+        self.assertEqual(1, len(WIN.manager.tasks))
+
+    def test_pixiv_bulk_reselect_clears_old_page_numbers(self):
+        row, = kit.parse('gallery')
+        row.url = 'https://www.pixiv.net/artworks/123'
+        row.video.platform, row.pick = 'Pixiv', (2,)
+        with mock.patch.object(WIN.parser, 'submit') as submit:
+            self.assertEqual(1, WIN._submit_urls([row.url], from_collection=True, auto_download=True))
+            submit.assert_called_once()
+        self.assertEqual('parsing', row.state)
+        self.assertIsNone(row.pick)
+        self.assertTrue(row.auto_download)
+        self.assertEqual(1, len(WIN.rows))
+
     def check(self, what, make, skip=()):
         """make() 造出一张卡片：画一遍，再把上面能点的都点一遍"""
         looked = []
@@ -1927,6 +2044,190 @@ class CardTest(kit.Smoke):
         WIN._save_cover(token_of(row))
         self.assertGreaterEqual(len([n for n in os.listdir(kit.SAVE) if '[封面]' in n]), 2)
 
+    def test_magnet_routes(self):
+        """切换解析来源时旧回复不能覆盖列表。云添加需要专门点击，保留已勾的文件和原始磁链。"""
+        from app import pan_ui
+        kit.reset()
+        ih = 'ab' * 20
+        exe = os.path.join(kit.SAVE, '磁链 工具.exe')
+        with open(exe, 'wb') as f:
+            f.write(b'fixture')
+        link = {'provider': 'torrent', 'url': 'magnet:?xt=urn:btih:' + ih + '&dn=示例&tr=https://tracker.invalid/a', 'id': ih,
+                'extra': {'kind': 'magnet'}, 'pwd': ''}
+        ENGINE.hold = 'openShare'
+        WIN._pan_submit_links([link])
+        card, = WIN.pan_cards.values()
+        kit.spin()
+        original = card.req
+        self.assertGreater(WIN.pan._timers[original].interval(), 180000)
+
+        def click(text):
+            buttons = [w for w in kit.buttons(card) if w.text() == text]
+            self.assertEqual(len(buttons), 1, text)
+            buttons[0].click()
+            kit.spin()
+
+        kit.look(WIN, 'magnet-bt')
+        with mock.patch.object(pan_ui.QDesktopServices, 'openUrl', return_value=True) as launch, \
+                mock.patch.object(pan_ui, 'QProcess', create=True) as proc, \
+                mock.patch.object(pan_ui.QFileDialog, 'getOpenFileName') as choose:
+            # 打开选择菜单不应立即发给系统默认处理程序。
+            click('其他应用打开')
+            launch.assert_not_called()
+            proc.startDetached.assert_not_called()
+            kit.MENU.pick = kit.MENU.items.index('用默认应用打开')
+            click('其他应用打开')
+            self.assertEqual(launch.call_args.args[0].toString(), link['url'])
+            proc.startDetached.return_value = True, 1
+            for path in ('', exe + '.cmd', exe):
+                kit.MENU.pick = kit.MENU.items.index('选择磁链工具…')
+                choose.return_value = path, ''
+                click('其他应用打开')
+            proc.startDetached.assert_called_once_with(exe, [link['url']], kit.SAVE)
+            launch.assert_called_once()
+        preview = ENGINE.do_openShare(link, '')
+        preview.update(sessionId='cloud-test', title='示例种子', entries=preview['entries'][2:],
+                       downloadNote='迅雷云盘会将整个种子保存在「PanDL磁力下载」。勾选只决定下载到本机的文件。')
+        ENGINE.hold = ''
+        with mock.patch.object(ENGINE, 'do_openShare', return_value=preview), \
+                mock.patch.object(ENGINE, 'do_saveMagnet', create=True, return_value='PENDING') as submit:
+            click('迅雷云盘解析')
+            self.assertIn(original, ENGINE.stopped)
+            WIN.pan._message.emit(ENGINE.held.pop())
+            kit.spin(lambda: card.state == 'list', why='收到云盘的种子列表')
+            self.assertEqual(card.session, 'cloud-test')
+            self.assertEqual(card.key, ('torrent', ih))
+            self.assertEqual(card.provider, 'xunlei')
+            self.assertEqual(link['provider'], 'torrent')
+            self.assertEqual(WIN._pan_submit_links([link]), 0)
+            WIN._do_update_res_label()
+            self.assertFalse(WIN.download_all_btn.isEnabled())
+            submit.assert_not_called()
+            # 回执丢失时保留清单。核对后点一次只重读，不得直接再提交一份。
+            submit.return_value = ''
+            click('存到迅雷云盘')
+            self.assertFalse(card.dl_btn.isEnabled())
+            self.assertIn('核对', card.magnet_note.text())
+            click('重新解析')
+            submit.assert_called_once_with(sessionId='cloud-test')
+            submit.reset_mock()
+            submit.return_value = 'PENDING'
+            self.assertFalse(card.can_download)
+            card.tree.set_all(False)
+            card.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+            picked = card.tree.picked()
+            self.assertEqual(len(picked), 1)
+            kit.look(WIN, 'magnet-preview')
+            click('存到迅雷云盘')
+            submit.assert_called_once_with(sessionId='cloud-test')
+            self.assertEqual(card.tree.picked(), picked)
+            self.assertTrue(card.dl_btn.isEnabled())
+            self.assertEqual(card.dl_btn.text(), '下载到本机')
+            kit.look(WIN, 'magnet-ready')
+        click('本机 BT 解析')
+        self.assertEqual(card.provider, 'torrent')
+        card.remove()
+        self.assertFalse(WIN.pan_cards)
+
+    def test_magnet_invalid_preview_and_receipt(self):
+        """残缺预览不能提交，错误回复和同一会话号上的过期回复不能触发本机下载。"""
+        kit.reset()
+        ih = 'fe' * 20
+        link = {'provider': 'torrent', 'id': ih, 'url': 'magnet:?xt=urn:btih:' + ih, 'extra': {'kind': 'magnet'}}
+        preview = ENGINE.do_openShare(link, '')
+        preview.update(sessionId='preview-test', entries=preview['entries'][2:], downloadNote='云端保存整份种子')
+        WIN._pan_submit_links([link])
+        card, = WIN.pan_cards.values()
+        kit.spin()
+        with mock.patch.object(ENGINE, 'do_openShare', return_value=preview) as opener, \
+                mock.patch.object(ENGINE, 'do_addShareTasks') as add:
+            for field in ('sessionId', 'entries', 'downloadNote'):
+                opener.return_value = dict(preview, **{field: [] if field == 'entries' else ' '})
+                card.open() if card.cloud_magnet else card.route_btn.click()
+                kit.spin()
+                self.assertEqual(card.state, 'error')
+                self.assertIn('完整', card.error)
+                self.assertFalse(card.can_save_magnet or card.can_download)
+            opener.return_value = preview
+            callbacks = []
+            for _ in range(2):
+                card.open()
+                kit.spin()
+                self.assertTrue(card.can_save_magnet)
+                with mock.patch.object(card.engine, 'call', side_effect=lambda op, data, cb: callbacks.append(cb)):
+                    card.dl_btn.click()
+                self.assertTrue(card.magnet_saving)
+                if len(callbacks) > 1:
+                    callbacks[0]('OK', '')
+                    self.assertTrue(card.magnet_saving)
+                callbacks[-1]('OK', pan.EngineMessage('', 'unknown'))
+                self.assertTrue(card.magnet_retry)
+                self.assertFalse(card.can_download or card.can_save_magnet)
+            add.assert_not_called()
+            card.remove()
+
+    def test_magnet_save_and_download_selection(self):
+        """默认只本机。用户主动选中优先云盘以后仅自动读清单，单卡按钮才同时保存并下载。"""
+        kit.reset()
+        ih = 'cd' * 20
+        link = {'provider': 'torrent', 'id': ih, 'url': 'magnet:?xt=urn:btih:' + ih, 'extra': {'kind': 'magnet'}}
+        preview = ENGINE.do_openShare(link, '')
+        preview.update(sessionId='quick-test', title='示例种子', entries=preview['entries'][2:],
+                       downloadNote='在迅雷云盘保存整个种子，本机仅下载选择的文件。')
+        with mock.patch.object(ENGINE, 'do_openShare', return_value=preview), \
+                mock.patch.object(ENGINE, 'do_saveMagnet', create=True, return_value='PENDING') as save, \
+                mock.patch.object(ENGINE, 'do_addShareTasks', return_value={'added': [], 'errors': []}) as add:
+            WIN._pan_submit_links([link])
+            card, = WIN.pan_cards.values()
+            kit.spin()
+            self.assertFalse(card.cloud_magnet)
+            card.route_btn.click()
+            kit.spin()
+            self.assertFalse(card.magnet_first.isChecked())
+            card.magnet_first.click()
+            card.remove()
+            v2 = dict(link, url='magnet:?xt=urn:btmh:1220' + 'ab' * 32)
+            WIN._pan_submit_links([v2])
+            card, = WIN.pan_cards.values()
+            kit.spin()
+            self.assertFalse(card.cloud_magnet)
+            card.remove()
+            for changed in (True, False):
+                WIN._pan_submit_links([link])
+                card, = WIN.pan_cards.values()
+                kit.spin()
+                self.assertTrue(card.cloud_magnet and card.magnet_first.isChecked())
+                self.assertEqual(card.dl_btn.text(), '存云盘并下载')
+                self.assertFalse(card.can_download)
+                card.download()  # 普通下载、批量快捷入口一律不能代替用户点有明确提示的按钮。
+                save.assert_not_called()
+                card.tree.set_all(False)
+                self.assertFalse(card.dl_btn.isEnabled())
+                card.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+                chosen = card.tree.picked()
+                self.assertEqual(len(chosen), 1)
+                ENGINE.hold = 'saveMagnet'
+                card.dl_btn.click()
+                kit.spin()
+                save.assert_called_once_with(sessionId='quick-test')
+                self.assertFalse(card.magnet_btn.isEnabled() or card.dl_btn.isEnabled())
+                add.assert_not_called()
+                if changed:
+                    card.tree.set_all(True)
+                else:
+                    card.magnet_first.click()
+                ENGINE.hold = ''
+                WIN.pan._message.emit(ENGINE.held.pop())
+                kit.spin()
+                if changed:
+                    add.assert_not_called()
+                else:
+                    self.assertEqual(add.call_args.kwargs['entries'], chosen)
+                    add.assert_called_once()
+                save.reset_mock()
+                card.remove()
+            self.assertFalse(WIN.settings.extra.get('xunlei_magnet_first'))
+
     def test_pan_cards(self):
         with self.subTest('需要登录的分享与转存提醒'):
             kit.reset()
@@ -1935,12 +2236,22 @@ class CardTest(kit.Smoke):
                 card.result['downloadNote'] = note
                 WIN._do_update_res_label()
                 self.assertEqual(WIN.download_all_btn.isEnabled(), not note)
-            with mock.patch.object(WIN.notice, 'show_notice') as show:
+            with mock.patch.object(WIN.notice, 'show_notice') as show, mock.patch.object(WIN, '_pan_kept_told', set()):
                 ENGINE.event('cleanupWarning', {'provider': 'xunlei', 'retained': 1, 'pending': 2})
                 kit.spin(lambda: show.called, why='收到转存清理提醒')
                 message = show.call_args.args[0]
-                for text in ('迅雷云盘', '1 项', '保留', '2 项', '重试'):
+                for text in ('迅雷云盘有 2 份', '再试', '留在迅雷云盘', 'PanDL临时转存（可删除）', '不用管'):
                     self.assertIn(text, message)
+                show.reset_mock()
+                ENGINE.event('cleanupWarning', {'provider': 'xunlei', 'retained': 1, 'pending': 0})     # 同一批的下一个文件：不再说
+                ENGINE.event('cleanupWarning', {'provider': 'baidu', 'retained': 1, 'pending': 0})
+                kit.spin(lambda: show.called, why='别的网盘另外说一次')
+                self.assertEqual([c.args[0].count('百度网盘') for c in show.call_args_list], [1])
+                self.assertNotIn('默认', show.call_args.args[0])
+                show.reset_mock()
+                ENGINE.event('cleanupWarning', {'provider': 'pikpak', 'retained': 1, 'pending': 0})
+                kit.spin(lambda: show.called, why='PikPak 没转存完就移除的在另一个文件夹')
+                self.assertIn('默认', show.call_args.args[0])
             kit.reset()
         with self.subTest('要提取码'):
             card = kit.pan_card(locked=True)
@@ -2055,6 +2366,190 @@ class CardTest(kit.Smoke):
                 return kit.tg_card()
             with self.subTest(why):
                 self.check(f'tg-{why}', make)
+
+    def test_telegram_protected_results(self):
+        """机器人只给受保护的消息时仍有列表；混合结果只能勾选可下载项。"""
+        def open_bot(url, token=''):
+            return {'sessionId': 'tg1', 'title': '活动机器人', 'kind': 'bot', 'url': url, 'username': 'example_bot',
+                    'counts': {'video': 13, 'photo': 9, 'audio': 3}}
+
+        def scan(sessionId, kind, limit):
+            blocked = {'id': '73', 'msgId': 73, 'kind': kind, 'title': '活动说明', 'caption': '活动说明\n首场',
+                       'duration': 45, 'date': 1700000000, 'size': 123456, 'protected': True}
+            if kind == 'video':
+                rows = [dict(blocked, id=str(130-i), msgId=130-i, title=f'活动说明 {i+1}', width=1280, height=720) for i in range(13)]
+            elif kind == 'photo':
+                rows = [dict(blocked, id=str(90-i), msgId=90-i, duration=0, width=960, height=1280) for i in range(9)]
+            else:
+                rows = [dict(blocked, id='71', msgId=71, protected=False, title='音乐', name='音乐.mp3', caption=''),
+                        dict(blocked, id='70', msgId=70),
+                        dict(blocked, id='69', msgId=69, protected=False, title='采访', name='采访.mp3', caption='')]
+            return {'items': rows, 'loaded': len(rows), 'total': len(rows), 'done': True}
+
+        with mock.patch.object(ENGINE, 'do_tgOpen', open_bot), mock.patch.object(ENGINE, 'do_tgScan', scan):
+            card = kit.tg_card()
+            self.assertEqual(13, card.list.topLevelItemCount())
+            self.assertIn('13 条消息受保护', card.protection_note.text())
+            row = card.list.topLevelItem(0)
+            self.assertIn('活动说明', row.text(0))
+            self.assertFalse(row.flags() & Qt.ItemIsUserCheckable)
+            self.assertIn('受保护', row.text(2))
+            self.assertNotIn('保存为', row.toolTip(0))
+            self.assertFalse(card.all_box.isEnabled())
+            card.list._double(row, 0)
+            card._set_all(True)
+            card.only('130')
+            self.assertFalse(card.picked())
+            self.assertFalse(card.dl_btn.isEnabled())
+            self.assertFalse(WIN.download_all_btn.isEnabled())
+            kit.look(WIN, 'tg-protected')
+            card._switch('photo')
+            kit.spin(lambda: card.list.topLevelItemCount() == 9, why='受保护的图片逐条显示')
+            self.assertIn('9 条消息受保护', card.protection_note.text())
+            self.assertFalse(card.all_box.isEnabled())
+            card._switch('audio')
+            kit.spin(lambda: card.list.topLevelItemCount() == 3, why='受保护和普通文件混排')
+            card._filter('首场')
+            self.assertFalse(card.list.topLevelItem(1).isHidden())
+            self.assertFalse(card.all_box.isEnabled())
+            card._set_all(True)
+            self.assertFalse(card.picked())
+            card._filter('')
+            card.list.topLevelItem(0).setCheckState(0, Qt.Checked)
+            with mock.patch.object(tg_ui.QApplication, 'keyboardModifiers', return_value=Qt.ShiftModifier):
+                card.list.topLevelItem(2).setCheckState(0, Qt.Checked)
+            self.assertEqual({'71', '69'}, card.checked)
+            card._set_all(False)
+            card._set_all(True)
+            self.assertEqual({'71', '69'}, card.checked)
+            self.assertTrue(card.all_box.isChecked())
+            card.only('70')
+            self.assertEqual({'71', '69'}, card.checked)
+            kit.spin(lambda: WIN.download_all_btn.isEnabled(), why='有已选的普通文件')
+            kit.look(WIN, 'tg-mixed')
+            kit.tap(WIN.download_all_btn)
+            kit.spin(lambda: WIN.pan_batches, why='批量下载跳过受保护的附件')
+            self.assertEqual([['71', '69']], [p['ids'] for m, p in ENGINE.calls if m == 'tgDownload'])
+            self.assertFalse(any(m == 'tgThumbs' for m, _ in ENGINE.calls))
+
+    def test_telegram_protection_changed_between_tabs(self):
+        def scan(sessionId, kind, limit):
+            rows = [{'id': str(i), 'kind': kind, 'title': '说明', 'protected': True} for i in (3, 2)] if kind == 'video' else []
+            rows.append({'id': '1', 'kind': kind, 'title': '预告', 'name': '预告.mp4', 'protected': kind == 'file'})
+            return {'items': rows, 'loaded': len(rows), 'total': len(rows), 'done': True}
+
+        with mock.patch.object(ENGINE, 'do_tgScan', scan), mock.patch.object(tg_ui.TgList, 'CHUNK', 2):
+            card = kit.tg_card()
+            kit.spin(lambda: card.all_box.isEnabled(), why='下一批渲染的文件可勾选')
+            card._set_all(True)
+            self.assertEqual({'1'}, card.checked)
+            card._switch('file')
+            kit.spin(lambda: 'file' in card.scans, why='另一个分类里同一条消息受保护')
+            self.assertFalse(card.checked)
+            self.assertFalse(card.picked())
+            self.assertNotIn('1', card._thumbs)
+            card._switch('video')
+            kit.spin(lambda: '1' in card.list.rows, why='切回原分类重新检查权限')
+            self.assertFalse(card.list.rows['1'].flags() & Qt.ItemIsUserCheckable)
+            self.assertFalse(card.all_box.isEnabled())
+            self.assertFalse(WIN.download_all_btn.isEnabled())
+
+    def test_telegram_select_all_skips_downloaded_and_locked(self):
+        rows = [{'id': '3', 'kind': 'video', 'title': '预告', 'protected': True},
+                {'id': '2', 'kind': 'video', 'title': '已经下载', 'name': 'old.mp4'},
+                {'id': '1', 'kind': 'video', 'title': '尚未下载', 'name': 'new.mp4'}]
+        with mock.patch.object(ENGINE, 'do_tgScan', return_value={'items': rows, 'loaded': 3, 'total': 3, 'done': True}), \
+                mock.patch.object(tg_ui.TgCard, 'file_state', lambda _c, it: 'done' if it['id'] == '2' else ''):
+            card = kit.tg_card()
+            card.all_box.click()
+            self.assertEqual({'1'}, card.checked)
+            self.assertTrue(card.all_box.isChecked())
+            card.all_box.click()
+            self.assertFalse(card.checked)
+            self.assertFalse(card.all_box.isChecked())
+
+    def test_telegram_adding_during_reopen_or_removal(self):
+        for action in ('reopen', 'expired', 'remove'):
+            with self.subTest(action=action):
+                kit.reset()
+                card = kit.tg_card()
+                card.only('video1')
+                ENGINE.hold = 'tgDownload'
+                card.download()
+                kit.spin(lambda: ENGINE.held, why='等待下载回执')
+                reply = ENGINE.held.pop()
+                ENGINE.hold = ''
+                if action == 'remove':
+                    card.remove()
+                elif action == 'expired':
+                    ENGINE.hold = 'tgScan'
+                    card._switch('file')
+                    kit.spin(lambda: ENGINE.held, why='同时切到文件分类')
+                    ENGINE.hold = ''
+                    WIN.pan._message.emit({'id': ENGINE.held.pop()['id'], 'error': '已过期', 'code': 'session_expired'})
+                else:
+                    card.open()
+                kit.spin()
+                self.assertTrue(WIN.pan.waiting(reply['id']))
+                self.assertEqual(1, sum(m == 'tgOpen' for m, _ in ENGINE.calls))
+                task, = reply['result']['added']
+                task.update(batchId='receipt-' + task['id'], batchSize=1)
+                ENGINE.event('tasks', {'updated': [dict(task, downloaded=20 << 20)], 'removed': []})
+                WIN.pan._message.emit(reply)
+                kit.spin()
+                batch, = WIN.pan_batches.values()
+                self.assertEqual([task['id']], batch.task_ids)
+                self.assertEqual(20 << 20, WIN.pan.tasks[task['id']]['downloaded'])
+                self.assertFalse(batch._awaiting_reply)
+                if action == 'remove':
+                    self.assertFalse(WIN.tg_cards)
+                    self.assertNotIn(batch.id, WIN.pan_lines)
+                else:
+                    self.assertFalse(card.adding)
+                    self.assertEqual(2, sum(m == 'tgOpen' for m, _ in ENGINE.calls))
+                    self.assertEqual(1, card.lines.count())
+                    card.only('video2')
+                    self.assertTrue(card.dl_btn.isEnabled())
+
+    def test_telegram_no_longer_visible_between_tabs(self):
+        card = kit.tg_card()
+        card.only('video1')
+        with mock.patch.object(ENGINE, 'do_tgScan', return_value={
+                'items': [], 'removed': ['video1'], 'scanned': 1, 'total': 1, 'done': True}):
+            card._switch('file')
+            kit.spin(lambda: 'file' in card.scans, why='消息变为不可见')
+        self.assertNotIn('video1', card.by_id)
+        self.assertNotIn('video1', card._thumbs)
+        card.only('video1')  # 行菜单触发前扫描回执撤掉了这条消息
+        self.assertFalse(card.checked)
+        self.assertFalse(card.ready_for_batch)
+        card._switch('video')
+        self.assertNotIn('video1', card.list.rows)
+        self.assertEqual(7, card.list.topLevelItemCount())
+
+    def test_telegram_hidden_post_rows_update_tab(self):
+        url = 'https://t.me/some_channel/1'
+        opened = ENGINE.do_tgOpen(url)
+        opened['postItems'] = ENGINE.do_tgScan('tg1', 'video', 8)['items'][:2]
+        with mock.patch.object(ENGINE, 'do_tgOpen', return_value=opened):
+            kit.paste(url)
+            kit.spin(lambda: WIN.tg_cards and next(iter(WIN.tg_cards.values())).state == 'list', why='打开相册消息')
+        card, = WIN.tg_cards.values()
+        self.assertEqual('post', card.kind)
+        for kind, row in [('file', 'video1'), ('audio', 'video2')]:
+            with mock.patch.object(ENGINE, 'do_tgScan', return_value={
+                    'items': [], 'removed': [row], 'scanned': 1, 'total': 1, 'done': True}):
+                card._switch(kind)
+                card._switch('post')
+                kit.spin(lambda: kind in card.scans, why='等待相册里已不可见的行被撤下')
+            if kind == 'file':
+                self.assertEqual({'video2'}, card.checked)
+                self.assertTrue(card.tab_btns['post'].text().endswith(' 1'))
+                self.assertEqual(1, card.list.topLevelItemCount())
+        self.assertEqual('audio', card.kind)
+        self.assertTrue(card.tab_btns['post'].isHidden())
+        self.assertFalse(card.checked)
+        self.assertFalse(card.ready_for_batch)
 
     def test_telegram_private_picker_and_download(self):
         def choose(d):
@@ -2342,6 +2837,35 @@ class WindowTest(kit.Smoke):
         with kit.expect('更新解析内核失败'):
             WIN._on_core_retry('没有网络')
         WIN._core_new, WIN._core_pending, WIN._core_latest = '', False, False
+
+    def test_notice_fits(self):
+        """话再长、字再大，窗口缩到最窄，底部提示的按钮也都在窗口里面。放得下的还是一行"""
+        long = '迅雷云盘有 2 份临时文件还没清理掉，稍后会自动再试。' + '下载时用到的临时文件留在迅雷云盘的「PanDL临时转存（可删除）」文件夹里。' * 5
+        for scale in (1.0, 1.6):
+            with self.subTest(scale), mock.patch.dict(theme.FONT, scale=scale):
+                host = QWidget()
+                host.resize(WIN.minimumWidth(), 640)
+                host.show()
+                bar = ui.NoticeBar(host)
+                sizes = []
+                for text, button in (('一句话', ''), (long, ''), (long, '立即重启'), ('一句话', '')):
+                    bar.show_notice(text, button)
+                    kit.spin(least=2)
+                    self.assertGreaterEqual(bar.x(), 0)
+                    self.assertLessEqual(bar.x() + bar.width(), host.width())
+                    for w in [w for w in bar.findChildren(QWidget) if not w.isHidden()]:
+                        self.assertTrue(bar.rect().contains(w.geometry()), (text, type(w).__name__))
+                    need = bar.label.heightForWidth(bar.label.width()) if bar.label.wordWrap() else bar.label.sizeHint().height()
+                    self.assertGreaterEqual(bar.label.height(), need, '字被切掉了')
+                    sizes.append(bar.size())
+                host.resize(2600, 640)                              # 拉宽以后又放得下了
+                bar.show_notice(long)
+                bar.place()
+                kit.spin(least=2)
+                self.assertEqual(bar.height(), sizes[0].height())
+                self.assertEqual(sizes[0], sizes[3], '长的说完换成短的，要缩回来')
+                self.assertGreater(sizes[1].height(), sizes[0].height())
+                host.close()
 
     def test_bili_check(self):
         """启动后查 B站登录：有效、失效、没连上"""

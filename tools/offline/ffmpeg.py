@@ -1,6 +1,8 @@
 """直播、ffmpeg 下载和杜比视界合并。"""
+import io
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -789,6 +791,512 @@ while not quit.is_set() and not (mode == 'done' and n == 10):
 
 
 _FFMPEG = PROGRAMS['ffmpeg']
+
+
+@needs('yt_dlp')
+@needs_program('ffmpeg')
+class SectionTroubleTest(unittest.TestCase):
+    """剪一段（电脑版）碰上卡住、断开、缺片：接得上就接着下，接不上要报错。不能停在最后不动，也不能少了一截还说下好了"""
+
+    @classmethod
+    def setUpClass(cls):
+        core.yt()
+        folder = tempfile.mkdtemp(prefix='vd-cut-', dir=_TMP)
+        run = [_FFMPEG, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10', '-f', 'lavfi', '-i', 'sine', '-t', '20',
+               '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '1M', '-g', '10', '-c:a', 'aac', '-movflags', '+faststart', 'v.mp4']
+        subprocess.run(run, check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-hls_time', '1', '-hls_list_size', '0',
+                        '-hls_segment_filename', 's%02d.ts', 'list.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-vn', '-movflags', '+faststart', 'a.m4a'],
+                       check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-hls_time', '12', '-hls_list_size', '0',
+                        '-hls_segment_filename', 'l%d.ts', 'long.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-hls_time', '1', '-hls_list_size', '0', '-hls_segment_type', 'fmp4',
+                        '-hls_segment_filename', 'f%02d.m4s', 'frag.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-hls_time', '12', '-hls_list_size', '0', '-hls_segment_type', 'fmp4',
+                        '-hls_segment_filename', 'g%d.m4s', 'big.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', 'v.flv'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        for name, how in (('list.mpd', '1'), ('count.mpd', '0')):       # 后一个没有写每一片的时间，只写了一片多长：要哪一片是按编号算的
+            subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-f', 'dash', '-seg_duration', '1', '-use_timeline', how,
+                            '-init_seg_name', 'i$RepresentationID$.m4s', '-media_seg_name', 'c$RepresentationID$-$Number%02d$.m4s', name],
+                           check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        cls.files = {}
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name), 'rb') as f:
+                cls.files[name] = f.read()
+
+    def setUp(self):
+        self.said, self.asked, self.times, self.gone, self.hold, self.how = [], [], 0, (), threading.Event(), ''
+        self.srv = _Server(self.serve)
+        self.addCleanup(self.srv.close)
+        self.addCleanup(self.hold.set)
+        real = ffdl.input_args
+
+        def quick(formats, *rest):  # 等的时间都改短
+            args = real(formats, *rest)
+            return {k: [{'20000000': '2000000', '8': '1'}.get(x, x) for x in v] for k, v in args.items()}
+        for p in (mock.patch.object(ffdl, 'input_args', quick), mock.patch.object(ffdl._Job, 'SAY', 0.5),
+                  mock.patch.object(ffdl._Job, 'STALL', 3), mock.patch.object(core.DownloadManager, 'CUT_GAP', 0.2)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def serve(self, h, _n):
+        name = h.path.strip('/')
+        data = self.files.get(name, b'')
+        self.asked.append(name)
+        if name == 'list.m3u8' and self.how == 'endless':
+            data = data.replace(b'#EXT-X-ENDLIST', b'')
+        if self.how[:4] == 'torn' and name in ('s00.ts', 'g0.m4s') or self.how[:4] == 'half' and name in ('s10.ts', 'f15.m4s', 'c0-11.m4s') and self.times or \
+                self.how == 'crumb' and name == 'c0-06.m4s':
+            self.times -= 1
+            half = (300 if self.how == 'torn early' else 20_000) if name == 'g0.m4s' else {'crumb': 100, 'half bit': 100, 'half none': 0}.get(self.how, len(data) // 2)
+            if self.how in ('half late', 'half bit'):       # 前面的已经写出一些了
+                self.hold.wait(1)
+            if self.how == 'half sound':        # 声音刚开了个头
+                half = next(i for i in range(half - half % 188, len(data), 188) if data[i + 1] & 0x5f == 0x41 and data[i + 2] == 1) + 188
+            h.send_response(200)                # 说有这么多，给一半就断
+            h.send_header('Content-Length', str(len(data)))
+            h.end_headers()
+            h.wfile.write(data[:half])
+            h.close_connection = True
+            return
+        if self.how == 'both' and self.asked.count(name) == {'v.mp4': 2, 'f05.m4s': 1, 's05.ts': 1, 'c1-05.m4s': 1}.get(name):      # 两路各断一次：声音的一片先断，画面的直链紧跟着断
+            for _ in range(500):
+                if name != 'v.mp4' or {'f05.m4s', 's05.ts', 'c1-05.m4s'} & {*self.asked}:
+                    break
+                self.hold.wait(0.02)
+            self.hold.wait(0.1 * (name == 'v.mp4'))
+            a = int(re.match(r'bytes=(\d+)', h.headers.get('Range', 'bytes=0-'))[1])
+            h.send_response(206 if a else 200)
+            h.send_header('Content-Length', str(len(data) - a))
+            h.send_header('Content-Range', f'bytes {a}-{len(data) - 1}/{len(data)}')
+            h.end_headers()
+            h.wfile.write(data[a:a + (30_000 if name == 'v.mp4' else 1000)])
+            h.close_connection = True
+            return
+        busy = self.how == 'busy' and self.times and name in ('v.mp4', 's10.ts')
+        self.times -= busy
+        if self.how == 'reset' and self.times and h.headers.get('Range', 'bytes=0-') != 'bytes=0-':      # 刚连上，一句话不说又断了
+            self.times, h.close_connection = 0, True
+            return
+        if self.how == 'later':             # 从第七片起缺四片，每次重来都往后挪一片
+            at = 6 + self.asked.count('list.m3u8')
+            self.gone = {f's{n:02}.ts' for n in range(at, at + 4)}
+            if name == f's{at:02}.ts':
+                self.hold.wait(1)           # 等前面的写出来，看得到下了多少
+        if name in self.gone or busy or not data or self.how == 'liar' and self.asked.count(name) > 9:      # 最后一项：测试用，免得一直要下去
+            h.send_response(503 if busy else 404)
+            h.send_header('Content-Length', '0')
+            h.end_headers()
+            return
+        nolength = self.how in ('nolength', 'no sound', 'liar')         # 不让从中间读，也不说有多长。liar：说可以从中间读，其实每次都从头给
+        m = re.match(r'bytes=(\d+)-(\d*)', h.headers.get('Range') or '') if not nolength else None
+        a, z = (int(m[1]), min(int(m[2] or len(data)), len(data) - 1)) if m else (0, len(data) - 1)
+        h.send_response(206 if m else 200)
+        if self.how == 'liar':
+            h.send_header('Accept-Ranges', 'bytes')
+        if not nolength:
+            h.send_header('Content-Length', str(z - a + 1))
+        if m:
+            h.send_header('Content-Range', f'bytes {a}-{z}/{len(data)}')
+        h.end_headers()
+        bad = len(data) * 6 // 10           # 这一段（第 5～18 秒）的中间
+        if name == 'v.mp4' and a and self.times and self.how in ('hang', 'cut'):        # 从头要的那次只是读目录，不算
+            self.times -= 1
+            h.wfile.write(data[a:max(a, bad)])
+            if self.how == 'hang':
+                h.wfile.flush()
+                self.hold.wait(30)
+            h.close_connection = True
+            return
+        if name == 's10.ts' and self.how == 'hang' and self.times:          # 剪到中间，这一片连着却不给数据
+            self.times -= 1
+            h.wfile.write(data[:20_000])
+            h.wfile.flush()
+            self.hold.wait(30)
+            h.close_connection = True
+            return
+        if name == 'v.mp4' and self.how == 'nolength' and self.times:       # 没说有多长，传到一半就断：ffmpeg 看不出来
+            self.times -= 1
+            data = data[:bad]
+        if name == 'a.m4a' and self.how == 'no sound' and self.times:       # 声音还没到要剪的地方就断了
+            self.times -= 1
+            data = data[:len(data) * 15 // 100]
+        if self.how[:4] == 'down' and self.times and name in ('s07.ts', 's08.ts', 's09.ts'):     # 断了一下网
+            self.times -= 1
+            h.close_connection = True
+            return
+        if self.how == 'down twice' and self.asked.count('list.m3u8') == 2 or self.how == 'down for good' and self.asked.count('list.m3u8') > 1:
+            h.close_connection = True           # 从头再剪的时候网还没好：一连上就被重置
+            h.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('hh' if os.name == 'nt' else 'ii', 1, 0))
+            h.connection._real_close()
+            return
+        if name == 'a.m4a' and self.how == 'pieces':                        # 声音每条连接只给一点就断
+            z, h.close_connection = min(z, a + 15_000), True
+        if name == 's12.ts' and self.how in ('slow', 'pieces'):             # 已经写出一些了，声音再断
+            self.hold.wait(2)
+        if name == 'f17.m4s' and self.how == 'half late':                   # 前两片就坏了：发现了就停，不等后面的
+            self.hold.wait(1)
+        h.wfile.write(data[a:z + 1])
+
+    def cut(self, how='', times=0, name='v.mp4', gone=(), section=(5, 18), audio='', length=20, convert=''):
+        self.how, self.times, self.gone = how, times, gone
+        self.asked.clear()
+        base = f'http://127.0.0.1:{self.srv.port}/'
+        kind = {'m3u8': 'm3u8_native' if section else 'm3u8', '.mpd': 'http_dash_segments'}         # 写成 m3u8 的，整个下载也交给 ffmpeg
+        f = [{'format_id': 'x', 'url': base + name, 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'none' if audio else 'mp4a', 'protocol': kind.get(name[-4:], 'http')}]
+        if audio:
+            f.append({'format_id': 'y', 'url': base + audio, 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a', 'protocol': kind.get(audio[-4:], 'http'),
+                      'manifest_stream_number': int(audio.endswith(('.mpd', '.m3u8')))})
+        info = {'id': 'v1', 'title': '测试', 'webpage_url': base + name, 'extractor': 'generic', 'extractor_key': 'Generic', 'duration': length, 'formats': f}
+        opt = core.QualityOption('原画', '原画', '+'.join(x['format_id'] for x in f), 'audio' if convert else 'video', streams=[(x['format_id'], 0) for x in f], convert=convert)
+        v = core.ParsedVideo(url=base + name, info=info, title='测试', platform='网页', duration=length, uploader='', options=[opt])
+        mgr = core.DownloadManager(lambda: core_settings(), lambda t: self.said.append(t.retry), lambda lv, m: None)
+        mgr._download_extras = lambda t, lg: None
+        mgr._reparse = lambda t, i, lg: self.asked.append('重新解析') or i
+        wait, self.waits = mgr._wait, []
+        mgr._wait = lambda t, seconds: self.waits.append(round(seconds, 1)) or wait(t, seconds)
+        task = core.DownloadTask(v, opt, tempfile.mkdtemp(dir=_TMP))
+        task.section = section
+        mgr._download(task)
+        if task.status != core.DONE:
+            return task, b''
+        with open(task.filepath, 'rb') as f:
+            return task, f.read()
+
+    def test_whole_download_goes_on(self):
+        """剪过一段以后，整个下载由 ffmpeg 下的（X 的 Space 回放）：断一下、缺几片，照样下完，说一声；这种没有人会从头再来，不能报失败"""
+        ffdl.install()
+        whole = self.cut(name='list.m3u8', section=None)
+        self.assertEqual((whole[0].status, whole[0].note), (core.DONE, ''))
+        for how, piece in ('half', 's10.ts'), ('down', 's07.ts'):
+            with self.subTest(how):
+                task, data = self.cut(how, 1, name='list.m3u8', section=None)
+                self.assertEqual((task.status, task.note[:16], task.error, self.asked.count(piece)), (core.DONE, '有 1 小段视频一直下不下来，已', '', 1))
+                self.assertGreater(len(data), len(whole[1]) // 2)
+        task, _ = self.cut('half', 1, name='frag.m3u8', section=None)       # fMP4 分片断在半路，后面的全没了：不能说「缺了 1 小段」
+        self.assertEqual((task.status, task.error[:10]), (core.FAILED, '服务器给的数据不完整'))
+        task, data = self.cut(name='list.m3u8', section=None, gone={'s03.ts', 's06.ts', 's09.ts', 's12.ts'})
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 4 小段视频，已跳过', ''))
+        self.assertGreater(len(data), len(whole[1]) // 2)
+
+    def test_stuck_or_dropped_once(self):
+        whole = self.cut()[1]
+        self.assertGreater(len(whole), 500_000)
+        for how in ('hang', 'cut', 'reset'):
+            with self.subTest(how):
+                self.said.clear()
+                task, data = self.cut(how, 1)
+                self.assertEqual((task.status, task.note, self.times), (core.DONE, '', 0))
+                self.assertTrue(data == whole, len(data))           # 接着断的地方下：不多不少
+                self.assertEqual('网络没有反应，正在重新连接' in self.said, how == 'hang')
+                self.assertNotIn('这一段没有下全，正在从头再剪', self.said)
+
+    def test_stuck_or_dropped_for_good(self):
+        for how, want in (('hang', '网络连接失败'), ('cut', '服务器给的数据不完整')):
+            with self.subTest(how), mock.patch.object(ffdl._Job, 'STALL', 1.5):
+                began = time.monotonic()
+                task, _ = self.cut(how, 99)
+                self.assertEqual((task.status, task.error[:len(want)]), (core.FAILED, want))
+                self.assertLess(time.monotonic() - began, 40)       # 平时几秒，以前一直等下去
+
+    def test_server_without_length(self):
+        """服务器没说有多长，剪到结尾：正常下完 ffmpeg 也说没给完，不能当成断了"""
+        task, data = self.cut('nolength', section=(5, 20))
+        self.assertEqual((task.status, task.error), (core.DONE, ''))
+        self.assertTrue(data == self.cut(section=(5, 20))[1], len(data))
+
+    def test_server_without_ranges(self):
+        """服务器不让从中间读：FLV 会从头读到要剪的地方，剪得出来。嘴上说可以、其实每次都从头给的，ffmpeg 会没完没了地重连，马上报错"""
+        whole = self.cut(name='v.flv')[1]
+        task, data = self.cut('nolength', name='v.flv')
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertGreater(len(data), len(whole) * 0.8)              # 画面从下一个关键帧开始，会少一点
+        for section in (5, 18), (0, 18):
+            with self.subTest(section=section):
+                task, _ = self.cut('liar', section=section)
+                self.assertEqual((task.status, task.error[:9]), (core.FAILED, '这一段里什么也没有'), (task.error_raw, self.asked))
+
+    def test_cut_short_without_a_word(self):
+        """没说有多长、传到一半就断：ffmpeg 当成到头了，剪出来少一大截还算下好了。从头再剪；两次都到同一个地方，就是服务器上只有这么多"""
+        whole = self.cut(section=(5, 20))[1]
+        task, data = self.cut('nolength', 1, section=(5, 20))
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('v.mp4'), self.waits), (core.DONE, '', '', 2, [0.2]))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        task, data = self.cut('nolength', 99, section=(5, 20))
+        self.assertEqual((task.status, task.error, self.asked.count('v.mp4')), (core.DONE, '', 2))
+        self.assertRegex(task.note, '^服务器给的内容不够长，这一段只剪到前 [5-9] 秒$')
+        self.assertGreater(len(data), 300_000)
+
+    def test_video_shorter_than_it_says(self):
+        """标的比实际的长：剪得到多少给多少，说一声；选的这一段全在外面，不能给一个空文件"""
+        task, data = self.cut(section=(5, 35), length=40)
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器给的内容不够长，这一段只剪到前 15 秒', ''))
+        self.assertTrue(data == self.cut(section=(5, 20))[1], len(data))
+        for name in 'v.mp4', 'list.mpd', 'list.m3u8':                # 再来几遍也一样，不用从头再剪。HLS 找不到这个时间，会从头给
+            with self.subTest(name):
+                task, _ = self.cut(name=name, section=(35, 38), length=50)
+                self.assertEqual((task.status, task.error[:9], self.asked.count(name)), (core.FAILED, '这一段里什么也没有', 2 if name == 'v.mp4' else 1), self.asked)
+
+    def test_network_down_for_a_moment(self):
+        """剪 HLS 时断了一下网：ffmpeg 把那几片都跳过去了，不会回头补。缺得多的从头再剪一次就全了"""
+        whole = self.cut(name='list.m3u8')[1]
+        for times in (3, 1):
+            with self.subTest(times):
+                task, data = self.cut('down', times, name='list.m3u8')
+                self.assertEqual((task.status, task.note, task.error, self.times), (core.DONE, '', '', 0))
+                self.assertTrue(data == whole, (len(data), len(whole)))
+        task, data = self.cut('down twice', 3, name='list.m3u8')
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('list.m3u8')), (core.DONE, '', '', 3))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        task, _ = self.cut('down for good', 3, name='list.m3u8')
+        self.assertEqual((task.status, task.error[:6], self.asked.count('list.m3u8')), (core.FAILED, '网络连接失败', 3))
+        with mock.patch.object(ffdl._Job, 'REDO', -1):          # 已经下了好几分钟的，只缺一片就不从头再来了
+            task, data = self.cut('down', 1, name='list.m3u8', section=(0, 18))
+        self.assertEqual((task.status, task.note[:8], self.asked.count('s05.ts')), (core.DONE, '有 1 小段视频', 1))
+
+    def test_server_is_busy(self):
+        """服务器一时出错（503）：过一会儿再要一次就好了。一直这样的才算失败，缺的那片也不能说成「服务器上没有」"""
+        for name in ('v.mp4', 'list.m3u8'):
+            with self.subTest(name):
+                task, data = self.cut('busy', 1, name=name)
+                self.assertEqual((task.status, task.note, task.error, self.times), (core.DONE, '', '', 0))
+                self.assertTrue(data == self.cut(name=name)[1], len(data))
+        task, _ = self.cut('busy', 99, name='list.m3u8')
+        self.assertEqual((task.status, task.note[:14]), (core.DONE, '有 1 小段视频一直下不下来'))
+        task, _ = self.cut('busy', 99)
+        self.assertEqual((task.status, task.error[:10]), (core.FAILED, '网站的服务器出错了：'))
+
+    def test_last_piece_is_gone(self):
+        """HLS 的最后一片没了，剪到结尾：ffmpeg 自己会崩溃。和整个下载时一样，跳过它，说一声"""
+        task, data = self.cut(name='list.m3u8', section=(5, 20), gone={'s19.ts'})
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 1 小段视频，已跳过', ''))
+        self.assertGreater(len(data), 500_000)
+        task, _ = self.cut(name='long.m3u8', section=(5, 20), gone={'l1.ts'})       # 一片八秒：知道缺的是哪一片，就不说「内容不够长」
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 1 小段视频，已跳过', ''))
+
+    def test_playlist_without_an_end(self):
+        """列表里没有结束标记，剪到结尾：ffmpeg 当成直播，一直等下一片"""
+        whole = self.cut(name='list.m3u8', section=(5, 20))[1]
+        began = time.monotonic()
+        task, data = self.cut('endless', name='list.m3u8', section=(5, 20))
+        self.assertEqual((task.status, task.note), (core.DONE, ''))
+        self.assertAlmostEqual(len(data), len(whole), delta=2000)       # 声音可能差一帧
+        self.assertLess(time.monotonic() - began, 40)       # 平时几秒，以前要重读一千次列表
+        whole = self.cut(name='list.m3u8', section=(0, 8))[1]
+        task, data = self.cut('endless', name='list.m3u8', section=(0, 8))
+        self.assertEqual((task.status, task.note), (core.DONE, ''))
+        self.assertTrue(data == whole, (len(data), len(whole)))         # 从头剪：以前拿到的是最后三片
+
+    def test_long_pieces_start_where_asked(self):
+        """HLS 一片十几秒，从这一片的后半段剪起：以前剪出来的早了一整片"""
+        def first_frame(section, name):
+            _, data = self.cut(name=name, section=section)
+            p = os.path.join(tempfile.mkdtemp(dir=_TMP), 'x.mp4')
+            with open(p, 'wb') as f:
+                f.write(data)
+            return subprocess.run([_FFMPEG, '-v', 'error', '-i', p, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+                                  stdin=subprocess.DEVNULL, capture_output=True).stdout
+        want = first_frame((11, 18), 'list.m3u8')
+        self.assertEqual(len(want), 320 * 180)
+        self.assertTrue(first_frame((11, 18), 'long.m3u8') == want)
+
+    def test_missing_pieces_are_told(self):
+        task, data = self.cut(name='list.m3u8', gone={'s10.ts'})
+        self.assertEqual((task.status, task.note, self.asked.count('s05.ts')), (core.DONE, '服务器上缺了 1 小段视频，已跳过', 1))     # 服务器说没有的，再来一次也没有
+        self.assertGreater(len(data), 400_000)
+        task, _ = self.cut(name='list.m3u8', section=(10.2, 10.8), gone={'s10.ts'})
+        self.assertEqual((task.status, task.error), (core.FAILED, '资源不存在 (404)'))       # 只剪这一片里的一点：什么都没有
+        task, _ = self.cut('slow', name='list.m3u8', gone={f's{n:02}.ts' for n in (7, 8, 9, 10)})
+        self.assertEqual((task.status, task.error), (core.FAILED, '资源不存在 (404)'))       # 中间少了一大截：不算下好了
+        # 换过两次地址还是这样就停。缺的已经太多，后面的不用再下
+        self.assertEqual([self.asked.count(x) for x in ('重新解析', 's05.ts', 's14.ts')], [2, 3, 0], self.asked)
+        task, _ = self.cut('later', name='list.m3u8')               # 每次都多下一点，不算有进展：不能没完没了地重新解析
+        self.assertEqual((task.status, self.asked.count('重新解析')), (core.FAILED, 2))
+        task, _ = self.cut(name='list.m3u8', section=(5, 14), gone={'s07.ts', 's09.ts'})
+        self.assertEqual(task.status, core.FAILED)                  # 只剪 9 秒，缺两片就少了一大半
+
+    def test_missing_pieces_are_counted_afresh(self):
+        """剪完缺了一片，取音轨时又失败了，点重试：每次都从头剪，这回全了就不能还说缺"""
+        real, broke = core.DownloadManager._extract_audio, []
+
+        def extract(mgr, task, path):
+            if not broke:
+                broke.append(mgr)
+                raise RuntimeError('提取失败')
+            return real(mgr, task, path)
+        for gone, note in ((), ''), ({'s12.ts'}, '服务器上缺了 1 小段视频，已跳过'):
+            with self.subTest(gone=gone), mock.patch.object(core.DownloadManager, '_extract_audio', extract):
+                broke.clear()
+                task, _ = self.cut(name='list.m3u8', gone={'s10.ts'}, convert='m4a')
+                self.assertEqual((task.status, task.error, len(task._frag.missing)), (core.FAILED, '提取失败', 1))
+                self.gone = gone
+                broke[0]._download(task)
+                self.assertEqual((task.status, task.note, self.asked.count('list.m3u8')), (core.DONE, note, 2))
+
+    def test_missing_pieces_before_the_section(self):
+        """ffmpeg 打开时从头读几片认格式：开头的没了（广告被拦），和要剪的这一段没有关系"""
+        whole = self.cut(name='list.m3u8', section=(10, 18))[1]
+        task, data = self.cut(name='list.m3u8', section=(10, 18), gone={'s00.ts', 's01.ts', 's02.ts', 's03.ts'})
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertAlmostEqual(len(data), len(whole), delta=2000)
+        task, data = self.cut('torn', name='list.m3u8', section=(10, 18))
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, self.MAYBE, ''))     # 是全的，可 ffmpeg 没说断的是哪一片
+        self.assertAlmostEqual(len(data), len(whole), delta=2000)
+        task, _ = self.cut(name='list.m3u8', section=(0, 13), gone={'s00.ts'})
+        self.assertEqual((task.status, task.note), (core.DONE, '服务器上缺了 1 小段视频，已跳过'))        # 从头剪的照样要说
+
+    def test_sound_that_reconnects_is_whole(self):
+        """画面是 HLS，声音是另一条直链：声音断了 ffmpeg 会从断的地方接着要，不是缺片"""
+        whole = self.cut(name='list.m3u8', audio='a.m4a')[1]
+        task, data = self.cut('pieces', name='list.m3u8', audio='a.m4a')
+        self.assertGreater(self.asked.count('a.m4a'), 6)
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('s05.ts')), (core.DONE, '', '', 1))
+        self.assertAlmostEqual(len(data), len(whole), delta=2000)
+
+    def test_one_side_ends_early(self):
+        """画面、声音分开的，只有一路断了：ffmpeg 最后报的是长的那一路，要量一下短的"""
+        whole = self.cut(audio='a.m4a')[1]
+        task, data = self.cut('nolength', 1, audio='a.m4a')         # 服务器没说有多长，画面传到一半就断
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        task, data = self.cut('no sound', 1, audio='a.m4a')         # 声音在到这一段之前就断了，一点都没有：也从头再剪
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('a.m4a')), (core.DONE, '', '', 2))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        task, _ = self.cut('nolength', 99, audio='a.m4a')
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器给的内容不够长，这一段只剪到前 7 秒', ''))
+        task, _ = self.cut('torn early', name='big.m3u8', audio='a.m4a', section=(13, 19))      # 开头那片总是断：画面一点都没有
+        self.assertEqual((task.status, task.note[:16], task.error), (core.DONE, '服务器给的内容不够长，这一段只剪', ''))
+        for audio, piece in ('frag.m3u8', 'f05.m4s'), ('list.m3u8', 's05.ts'), ('list.mpd', 'c1-05.m4s'):       # 两路都断了一次：画面自己接上了，声音的不能忘
+            whole = self.cut(audio=audio)[1]
+            task, data = self.cut('both', audio=audio)
+            self.assertEqual((task.status, task.note, task.error, self.asked.count(piece)), (core.DONE, '', '', 2))
+            self.assertTrue(data == whole, (audio, len(data), len(whole)))
+
+    def test_stuck_piece_starts_over(self):
+        """HLS 有一片连着却不给数据：ffmpeg 不会自己换一条连接，从头再剪一次就好了；一直这样才报错"""
+        whole = self.cut(name='list.m3u8')[1]
+        self.said.clear()
+        task, data = self.cut('hang', 1, name='list.m3u8')
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('s05.ts')), (core.DONE, '', '', 2))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        self.assertIn('网络没有反应，正在重新连接', self.said)
+        with mock.patch.object(ffdl._Job, 'STALL', 1.5):
+            task, _ = self.cut('hang', 99, name='list.m3u8')
+        self.assertEqual((task.status, task.error[:6], self.asked.count('s05.ts')), (core.FAILED, '网络连接失败', 3))
+
+    MAYBE = '有 1 小段视频一直下不全，成品里可能少了几秒；想要完整的可以过会儿重新下载'
+
+    def test_piece_that_breaks_halfway(self):
+        """HLS 有一片给一半就断：从头再剪一次就好了。每次都断的说一声；声音断在一帧的中间，ffmpeg 自己会报错退出，一样从头再剪"""
+        whole = self.cut(name='list.m3u8')[1]
+        for how, again, status, text in (('half', 2, core.DONE, '有 1 小段视频一直下不下来'), ('half sound', 3, core.FAILED, '服务器给的数据不完整')):
+            with self.subTest(how):
+                task, data = self.cut(how, 1, name='list.m3u8')
+                self.assertEqual((task.status, task.note, task.error, self.asked.count('s10.ts')), (core.DONE, '', '', 2))
+                self.assertTrue(data == whole, (len(data), len(whole)))
+                task, _ = self.cut(how, 99, name='list.m3u8')
+                self.assertEqual((task.status, (task.note or task.error)[:len(text)], self.asked.count('s10.ts')), (status, text, again))
+        whole = self.cut(name='frag.m3u8')[1]
+        for how in 'half', 'half late':                             # fMP4 分片：ffmpeg 不说哪里坏了，断的地方往后全读错位
+            with self.subTest(how, name='frag.m3u8'):
+                task, data = self.cut(how, 1, name='frag.m3u8')
+                self.assertEqual((task.status, task.note, task.error, self.asked.count('f15.m4s')), (core.DONE, '', '', 2))
+                self.assertTrue(data == whole, (len(data), len(whole)))
+
+    def test_piece_that_always_breaks_halfway(self):
+        """有一片每次都只给一半。TS、DASH 只少这一片，说一声；fMP4 分片的 HLS 后面全读错位了，不能也说「缺了 1 小段」"""
+        for name, piece, how, section in (('list.m3u8', 's10.ts', 'half', (5, 18)), ('list.m3u8', 's10.ts', 'half late', (0, 18)),
+                                          ('list.mpd', 'c0-11.m4s', 'half', (5, 18)), ('list.mpd', 'c0-11.m4s', 'half late', (0, 18))):
+            with self.subTest(name=name, how=how):
+                task, data = self.cut(how, 99, name=name, section=section)
+                self.assertEqual((task.status, task.note[:16], task.error, self.asked.count(piece)), (core.DONE, '有 1 小段视频一直下不下来，已', '', 2))
+        for how, section in ('half', (5, 18)), ('half late', (5, 18)), ('half', (0, 18)):
+            with self.subTest(name='frag.m3u8', how=how, section=section):
+                task, _ = self.cut(how, 99, name='frag.m3u8', section=section)
+                self.assertEqual((task.status, task.error[:10], self.asked.count('f15.m4s')), (core.FAILED, '服务器给的数据不完整', 3))
+                if how == 'half late':
+                    self.assertEqual(self.asked.count('f18.m4s'), 0)
+        for name, piece, how in ('list.mpd', 'c0-11.m4s', 'half bit'), ('frag.m3u8', 'f15.m4s', 'half none'):     # 只给一点点、一点都没给：ffmpeg 只说断了，没有错位，只少这一片
+            with self.subTest(name=name, how=how):
+                task, data = self.cut(how, 99, name=name)
+                self.assertGreater(len(data), 500_000)
+                self.assertEqual((task.status, task.note[:16], task.error, self.asked.count(piece)), (core.DONE, '有 1 小段视频一直下不下来，已', '', 2))
+        whole = self.cut(name='big.m3u8', section=(13, 19))[1]      # 断的是打开时读的那一片，用不着：该有的都有
+        task, data = self.cut('torn', name='big.m3u8', section=(13, 19))
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        whole = self.cut(name='list.mpd')[1]                        # 每次只给开头一点点：ffmpeg 不说少了什么
+        task, data = self.cut('crumb', name='list.mpd')
+        self.assertLess(len(data), len(whole) - 50_000)
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('c0-06.m4s')), (core.DONE, self.MAYBE, '', 2))
+
+    def test_missing_dash_pieces_are_told(self):
+        """DASH 少一片，ffmpeg 换一句话说"""
+        whole = self.cut(name='list.mpd')
+        self.assertEqual((whole[0].status, whole[0].note), (core.DONE, ''))
+        task, _ = self.cut(name='list.mpd', gone={'c0-11.m4s'})
+        self.assertEqual((task.status, task.note), (core.DONE, '服务器上缺了 1 小段视频，已跳过'))
+        task, _ = self.cut(name='list.mpd', gone={f'c0-{n:02}.m4s' for n in range(8, 14)})
+        self.assertEqual((task.status, task.error), (core.FAILED, '资源不存在 (404)'))
+        # 开头那几片，打开时要一次、开始剪又要一次：不能算成两倍
+        task, _ = self.cut(name='list.mpd', section=(5, 20), audio='list.mpd', gone={'c0-06.m4s'})
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 1 小段视频，已跳过', ''))
+
+    def test_numbered_dash_to_the_end(self):
+        """DASH 的片按编号算，剪到结尾时 ffmpeg 会多要一片（404）：该有的都有了，不能当成缺了、更不能当成下载失败"""
+        whole = self.cut(name='list.mpd', section=(5, 20))[1]
+        for gone, note in ((), ''), ({'c0-20.m4s'}, '服务器上缺了 1 小段视频，已跳过'):
+            with self.subTest(gone=gone):
+                task, data = self.cut(name='count.mpd', section=(5, 20), gone=gone)
+                self.assertEqual((task.status, task.note, task.error), (core.DONE, note, ''), self.asked)
+                self.assertIn('c0-21.m4s' if not gone else 'c0-20.m4s', self.asked)
+                self.assertAlmostEqual(len(data), len(whole), delta=200_000 if gone else 2000)
+        task, _ = self.cut(name='list.mpd', section=(0, 20), gone={'c0-19.m4s', 'c0-20.m4s'})        # 真的缺了最后两片：两片都算上
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 2 小段视频，已跳过', ''))
+
+    def test_when_to_give_up(self):
+        """还没开始出数据时：直链自己有时限，服务器不让从中间读的，从头读到这一段要很久，不能打断；HLS 没有，等太久就不等了。
+        电脑睡了一觉，从醒来重新算"""
+        from yt_dlp.utils import DownloadError
+
+        def job(protocol, ago, seen=0.25, pos=0.0):
+            j = ffdl._Job(mock.Mock(params={'vd_should_stop': lambda: False}), 'x.part', {'protocol': protocol, 'section_start': 100, 'section_end': 110})
+            now = time.monotonic()
+            j.began = j.fresh = j.moved = now - ago
+            j.seen, j.pos = now - seen, pos
+            return j
+        job('https', 1000).check(None)
+        for protocol, ago, pos in (('m3u8_native', 16, 0), ('http_dash_segments', 16, 0), ('https', 4, 2.0), ('m3u8_native', 4, 2.0)):
+            with self.subTest(protocol, pos=pos), self.assertRaisesRegex(DownloadError, 'timed out'):
+                job(protocol, ago, pos=pos).check(None)
+        job('m3u8_native', 14).check(None)
+        slow = job('m3u8_native', 5, pos=2.0)       # 网很慢，等了 4 秒才有第一点数据：后面隔 5 秒没动静还不算停住
+        slow.first = 4.0
+        slow.check(None)
+        slept = job('https', 4000, seen=3999, pos=2.0)
+        slept.check(None)
+        slept.check(None)
+        again = job('m3u8_native', 16)              # 第一次等了 15 秒没有数据，可能是网太慢：第二次等 30 秒
+        again.cut = {'waits': 2}
+        again.check(None)
+        again.moved -= 15
+        with self.assertRaisesRegex(DownloadError, 'timed out'):
+            again.check(None)
+        self.assertEqual(again.cut, {'waits': 3})
+        crawl = job('m3u8_native', 9, pos=2.0)      # 十几秒才多一帧的：有数据，但是不算往前走
+        crawl.mark, moved = 2.0, crawl.moved
+        crawl.read(io.BytesIO(b'out_time_us=2300000\n'))
+        self.assertEqual((crawl.pos, crawl.moved, crawl.fresh > moved), (2.3, moved, True))
+        crawl.read(io.BytesIO(b'out_time_us=2600000\n'))
+        self.assertGreater(crawl.moved, moved)
+        for ago, pos, first, said in ((2, 0, 0, []), (4, 0, 0, ['还没读到要剪的地方：网络很慢，或者没有反应']), (1, 2.0, 0.1, [None]), (1, 2.0, 0.8, [])):
+            with self.subTest(ago=ago, pos=pos, first=first):       # 一片要下很久的，平常就隔那么久才有一次数据，不能说没有反应
+                quiet, told = job('m3u8_native', ago, pos=pos), []
+                quiet.first, quiet.fd.params['vd_on_stall'] = first, lambda text=None: told.append(text)
+                quiet.check(None)
+                quiet.check(None)
+                self.assertEqual(told, said)
 
 
 @needs('yt_dlp')

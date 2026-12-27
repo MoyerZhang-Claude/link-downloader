@@ -67,6 +67,211 @@ class SavedFileTest(unittest.TestCase):
         self.assert_original_kept(self.tasks, raw)
 
 
+class BiliOpusPageTest(unittest.TestCase):
+    """UP 主主页里，投稿视频和图文投稿分别翻页、保留选择。"""
+
+    VIDEO = {'key': 'up:12', 'kind': '投稿视频', 'label': '投稿视频', 'mid': '12', 'count': 2}
+    OPUS = {'key': 'opus:12', 'kind': '图文投稿', 'label': '图文投稿（含动态）', 'mid': '12'}
+    FIRST = {'list': {'vlist': [{'bvid': 'BV1', 'title': '视频'}]}, 'page': {'count': 2}}
+    OFFSET = '1234567890123456789'
+
+    @staticmethod
+    def page(*numbers, offset=''):
+        return {'items': [{'opus_id': str(i), 'content': f'图文 {i}\n第二行',
+                           'cover': {'url': f'http://i0.hdslb.com/bfs/new_dyn/{i}.jpg@600w.webp'}} for i in numbers],
+                'offset': offset, 'has_more': bool(offset)}
+
+    def home(self):
+        return dict(kind='UP 主', title='作者', sources=[dict(self.VIDEO), dict(self.OPUS)])
+
+    def test_space_and_direct_tabs(self):
+        from app import collection
+        home = 'https://space.bilibili.com/12'
+        for url, first in ((home, 'up:12'), (home + '/upload/video?from=dynamic', 'up:12'),
+                           (home + '/dynamic?from=x', 'opus:12'), (home + '/upload/opus/', 'opus:12'),
+                           ('https://m.bilibili.com/space/12/dynamic', 'opus:12')):
+            first_page = self.FIRST if first == 'up:12' else self.page(8, offset=self.OFFSET)
+            # 专栏数不是图文总数。贴图文页时不用先读要求登录的视频投稿。
+            answers = [{'card': {'name': '作者'}, 'archive_count': 2, 'article_count': 67}, {}, {}, first_page]
+            with self.subTest(url=url), patch.object(bili_lists, '_session', return_value=Mock()), \
+                    patch.object(bili_lists, '_get', side_effect=answers) as get:
+                col = bili_lists.collection(bili_lists.match(url))
+                self.assertEqual([s['key'] for s in col['sources']], ['up:12', 'opus:12'])
+                self.assertEqual(col['source'], first)
+                self.assertEqual(get.call_count, 4)
+                if first == 'opus:12':
+                    self.assertEqual(get.call_args.args[1], '/x/polymer/web-dynamic/v1/opus/feed/space')
+                    self.assertEqual(col['posts']['total'], 0)
+                    self.assertIn('图文', collection.summary(col))
+                else:
+                    self.assertEqual(get.call_args.args[1], '/x/space/wbi/arc/search')
+
+    def test_video_login_does_not_hide_other_tabs(self):
+        limit = bili_lists.Restricted(bili_lists._ERRORS[-101])
+        with patch.object(bili_lists, '_get', side_effect=[limit, self.page(8)]) as get:
+            col = self.home()
+            bili_lists._with_entries(col, col['sources'][0], object())
+            self.assertEqual(col['entries'], [])
+            self.assertIn('登录', col['posts']['note'])
+            self.assertIn('图文', col['posts']['note'])
+            self.assertEqual(col['posts']['next'], 1)
+            self.assertEqual(get.call_count, 1)
+            with patch.object(bili_lists, '_session'):
+                self.assertEqual(bili_lists.switch(col, 'opus:12')[0]['id'], '8')
+            self.assertEqual(get.call_count, 2)
+
+    def test_page_retry_duplicate_and_no_cover(self):
+        a = self.page(8, 8, 7, offset=self.OFFSET)
+        a['items'] += [{'opus_id': '6', 'cover': None, 'content': ''}, {'opus_id': '3/other'}, {}, None]
+        a['items'][0]['jump_url'] = '//invalid.example/bad'
+        b = self.page(7, 5)
+        with patch.object(bili_lists, '_get', side_effect=[a, bili_lists.ListError('超时'), b]) as get:
+            rows, state = bili_lists.post_page(self.OPUS, {}, set(), s=object())
+            self.assertEqual([e['id'] for e in rows], ['8', '7', '6'])
+            self.assertEqual(rows[0]['url'], 'https://www.bilibili.com/opus/8')
+            self.assertTrue(rows[0]['image'])
+            self.assertEqual(rows[0]['title'], '图文 8 第二行')
+            self.assertTrue(rows[-1]['title'])
+            self.assertTrue(rows[0]['thumbnail'].startswith('https://i0.hdslb.com/bfs/new_dyn/8.jpg@'))
+            self.assertEqual(rows[0]['thumbnail'].count('@'), 1)
+            self.assertEqual((state['next'], state['offset']), (2, self.OFFSET))
+            saved = dict(state)
+            seen = {e['url'] for e in rows}
+            with self.assertRaisesRegex(bili_lists.ListError, '超时'):
+                bili_lists.post_page(self.OPUS, state, seen, s=object())
+            rows, end = bili_lists.post_page(self.OPUS, state, seen, s=object())
+            self.assertEqual([e['id'] for e in rows], ['5'])
+            self.assertEqual((len(seen), state, end['next']), (3, saved, 0))
+            self.assertEqual(bili_lists.post_page(self.OPUS, end, seen, s=object()), ([], end))
+            self.assertEqual([(c.args[2]['host_mid'], c.args[2]['page'], c.args[2]['offset']) for c in get.call_args_list],
+                             [('12', 1, ''), ('12', 2, self.OFFSET), ('12', 2, self.OFFSET)])
+
+    def test_duplicate_page_can_continue_when_offset_advanced(self):
+        seen = {'https://www.bilibili.com/opus/1'}
+        with patch.object(bili_lists, '_get', side_effect=[self.page(1, offset='4'), self.page(3)]) as get:
+            rows, cursor = bili_lists.post_page(self.OPUS, {'next': 2, 'offset': '5'}, seen, s=object())
+            self.assertEqual((rows, cursor['next'], cursor['offset']), ([], 3, '4'))
+            self.assertIn('继续读', cursor['note'])
+            self.assertEqual(get.call_count, 1)
+            rows, end = bili_lists.post_page(self.OPUS, cursor, seen, s=object())
+            self.assertEqual(get.call_args.args[2]['offset'], '4')
+            self.assertEqual(([e['id'] for e in rows], end['next']), (['3'], 0))
+
+    def test_empty_duplicate_and_stuck_cursor(self):
+        seen = {'https://www.bilibili.com/opus/1'}
+        first = {'next': 2, 'offset': '5'}
+        for page in (self.page(1, offset='5'), self.page(2, offset='5'), dict(self.page(2), has_more=True)):
+            with self.subTest(page=page), patch.object(bili_lists, '_get', return_value=page):
+                rows, state = bili_lists.post_page(self.OPUS, first, seen, s=object())
+                self.assertTrue(state['note'])
+                self.assertFalse(state['next'])
+                self.assertEqual(len(rows), int(page['items'][0]['opus_id'] == '2'))
+        with patch.object(bili_lists, '_get', return_value=self.page()):
+            rows, state = bili_lists.post_page(self.OPUS, {}, set(), s=object())
+            self.assertFalse(rows)
+            self.assertFalse(state['next'])
+            self.assertIn('图文', state['note'])
+        for malformed in ({}, ['unexpected'], {'items': None}):
+            with self.subTest(data=malformed), patch.object(bili_lists, '_get', return_value=malformed):
+                with self.assertRaisesRegex(bili_lists.ListError, '图文'):
+                    bili_lists.post_page(self.OPUS, {}, set(), s=object())
+
+    def test_more_than_a_thousand_posts(self):
+        # 交互式翻页不受普通合集 1000 个视频的上限影响。
+        seen, cursor = set(), {}
+        with patch.object(bili_lists, '_get') as get:
+            for pn in range(1, 52):
+                start = (pn - 1) * 20 + 1
+                get.return_value = self.page(*range(start, start + 20), offset=str(pn) if pn < 51 else '')
+                rows, cursor = bili_lists.post_page(self.OPUS, cursor, seen, s=object())
+                seen.update(e['url'] for e in rows)
+                self.assertEqual(cursor['next'], pn + 1 if pn < 51 else 0)
+        self.assertEqual(len(seen), 1020)
+
+    def test_android_bridge_isolated_cursors(self):
+        import sys
+        with patch.object(sys, 'path', [BRIDGE, *sys.path]):
+            import bridge_parse as bridge
+            import parse_results
+        col = self.home()
+        with patch.object(bili_lists, '_get', side_effect=[self.FIRST, self.page(8, offset=self.OFFSET), self.page(7)]), \
+                patch.object(bridge.bridge, '_settings', return_value=SimpleNamespace(proxy='')), patch.object(bili_lists, '_session'):
+            sheet = bridge._list_sheet(bili_lists._with_entries(col, col['sources'][0], object()))
+            key = sheet['key']
+            self.addCleanup(parse_results.release_result, key)
+            first = json.loads(bridge.collection_switch(key, 'opus:12'))
+            self.assertEqual(first['posts']['offset'], self.OFFSET)
+            more = json.loads(bridge.collection_more(key, 'opus:12', json.dumps(first['posts']), first['entries'][0]['url']))
+            self.assertEqual([e['id'] for e in more['entries']], ['7'])
+            self.assertFalse(more['posts']['next'])
+            self.assertEqual((col['source'], col['entries'][0]['id'], col['posts']['next']), ('up:12', 'BV1', 2))
+            self.assertIn('error', json.loads(bridge.collection_more(key, 'opus:13', '{}', '')))
+
+    @needs('PySide6')
+    def test_switch_keep_both_lists_and_selection(self):
+        import os
+        import time
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        import shiboken6
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QWidget
+        from app.episode_dialog import EpisodeDialog
+        app = QApplication.instance() or QApplication([])
+
+        def wait():
+            limit = time.monotonic() + 4
+            while (dlg._loading or dlg._reading) and time.monotonic() < limit:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertFalse(dlg._loading or dlg._reading)
+
+        def read(src, state, seen):
+            return bili_lists.post_page(src, state, seen, s=object())
+
+        col = self.home()
+        parent = QWidget()
+        self.addCleanup(shiboken6.delete, parent)
+        parent.thumbs = Mock()
+        parent.thumbs.get.return_value = None
+        page = self.page(8, offset='8')
+        page['items'][0]['content'] = '示例 <b>原文</b>'
+        last = {'list': {'vlist': [{'bvid': 'BV2', 'title': '视频二'}]}, 'page': {'count': 2}}
+        with patch.object(bili_lists, '_get', side_effect=[self.FIRST, page, self.page(7), last]) as get, \
+                patch.object(bili_lists, '_session'):
+            bili_lists._with_entries(col, col['sources'][0], object())
+            dlg = EpisodeDialog(col, parent=parent, loader=bili_lists.switch, post_loader=read)
+            self.addCleanup(shiboken6.delete, dlg)
+            self.addCleanup(dlg.close)
+            dlg.show()
+            dlg._toggle(dlg.list.item(0))
+            dlg.search.setText('视频')
+            dlg.other_posts.click()
+            wait()
+            self.assertEqual([e['id'] for e in dlg.entries], ['8'])
+            self.assertFalse(dlg.list.item(0).isHidden())
+            self.assertIn('&lt;b&gt;', dlg.list.item(0).toolTip())
+            app.processEvents()
+            parent.thumbs.request.assert_called_with(dlg.entries[0]['thumbnail'], 'https://www.bilibili.com/')
+            self.assertTrue(dlg.more.isVisible())
+            dlg.more.click()
+            wait()
+            dlg._toggle(dlg.list.item(1))
+            dlg.other_posts.click()
+            wait()
+            self.assertEqual([e['id'] for e in dlg.entries], ['BV1'])
+            self.assertEqual(dlg.list.item(0).checkState(), Qt.Checked)
+            dlg.more.click()
+            wait()
+            self.assertEqual([e['id'] for e in dlg.entries], ['BV1', 'BV2'])
+            dlg.sources.setCurrentIndex(1)
+            wait()
+            self.assertEqual([e['id'] for e in dlg.entries], ['8', '7'])
+            self.assertFalse(dlg.more.isVisible())
+            self.assertEqual(dlg.list.item(1).checkState(), Qt.Checked)
+            self.assertEqual([e['id'] for e in dlg._checked()], ['BV1', '7'])
+            self.assertEqual(get.call_count, 4)
+
+
 class BiliPageTest(unittest.TestCase):
     def posts(self, total, answer):
         source = {'kind': '投稿视频', 'key': 'up:1', 'mid': 1, 'count': 9999}
@@ -287,13 +492,62 @@ class EnginePipeTest(unittest.TestCase):
         e = self.engine
         e.proc.poll = lambda: None
         q = e._outgoing
-        q.put(({'id': 1, 'method': 'pause'}, -1))
+        q.put(({'id': 1, 'method': 'pause'}, -1, False))
         live = {'id': 2, 'method': 'list', 'params': {'name': '文件'}}
-        q.put((live, float('inf')))
+        q.put((live, float('inf'), False))
         q.put(None)
         e._write_stdin(e.proc, q)
         self.assertEqual(e.proc.stdin.getvalue().count(b'\n'), 1)
         self.assertEqual(json.loads(e.proc.stdin.getvalue()), live)
+
+    def test_cancelled_magnet_waiting_for_pipe_is_never_sent(self):
+        e = self.engine
+        e._stopping = False
+        e.proc.poll = lambda: None
+        cancelled, expired = Mock(), Mock()
+        with patch('app.pan.QTimer'):
+            first = e.call('saveMagnet', {'sessionId': 'first'}, cancelled)
+            e.cancel(first)
+            second = e.call('saveMagnet', {'sessionId': 'second'}, expired)
+            e._expire(second, 'saveMagnet')
+            e.call('closeShare', {'sessionId': 'first'})
+            e._outgoing.put(None)
+            e._write_stdin(e.proc, e._outgoing)
+        lines = [json.loads(line) for line in e.proc.stdin.getvalue().splitlines()]
+        self.assertEqual([m['method'] for m in lines], ['cancel', 'cancel', 'closeShare'])
+        self.assertEqual([m['params']['request'] for m in lines[:2]], [first, second])
+        cancelled.assert_not_called()
+        expired.assert_called_once()
+        self.assertIn('核对', expired.call_args.args[1])
+
+    def test_magnet_deadline_starts_at_enqueue_and_only_limits_submission(self):
+        e = self.engine
+        e._stopping = False
+        e.proc.poll = lambda: None
+        old, live, opened = Mock(), Mock(), Mock()
+        with patch('app.pan.QTimer'), patch('app.pan.time') as clock:
+            clock.monotonic.return_value, clock.time.return_value = 0, 1000
+            stale = e.call('saveMagnet', {'sessionId': 'old'}, old)
+            ordinary = e.call('openShare', callback=opened)
+            clock.monotonic.return_value, clock.time.return_value = 4, 1004
+            current = e.call('saveMagnet', {'sessionId': 'live'}, live)
+            clock.monotonic.return_value, clock.time.return_value = 6, 1006
+            e._outgoing.put(None)
+            e._write_stdin(e.proc, e._outgoing)
+            lines = [json.loads(line) for line in e.proc.stdin.getvalue().splitlines()]
+            self.assertEqual([m['method'] for m in lines], ['openShare', 'saveMagnet'])
+            self.assertNotIn('sendBy', lines[0])
+            self.assertEqual(lines[1]['id'], current)
+            self.assertEqual(lines[1]['sendBy'], 1009000)
+            self.assertFalse(e.waiting(stale))
+            old.assert_called_once()
+            self.assertIn('未发出', old.call_args.args[1])
+            self.assertTrue(e.waiting(current))
+            clock.monotonic.return_value, clock.time.return_value = 20, 1020
+            e._dispatch({'id': ordinary, 'result': {'sessionId': 'other'}})
+            opened.assert_called_once_with({'sessionId': 'other'}, '')
+            e._dispatch({'id': current, 'result': 'PENDING'})
+            live.assert_called_once_with('PENDING', '')
 
 
 class UploadBoundaryTest(unittest.TestCase):

@@ -1,6 +1,8 @@
 """链接、各网站和合集。"""
+import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -308,7 +310,13 @@ class DouyinEmptyPageTest(unittest.TestCase):
     def test_queue(self):
         """抖音单独排队，别的网站不用等；卡片移除了就不解析；没料到的错误也要有结果"""
         ex = core.yt().extractors
-        with mock.patch.dict(ex._douyin_items, {'7': (time.time(), {'aweme_id': '7'})}, clear=True):
+        now, sharp = time.time(), {'width': 2160, 'height': 3840}
+        with mock.patch.dict(ex._douyin_items, {'7': (now, {'aweme_id': '7', 'video': {'width': 1080, 'height': 1920}}), '8': (now, {'aweme_id': '8', 'video': sharp}),
+                                                '9': (now, {'aweme_id': '9', 'video': sharp, 'images': [{}]})}, clear=True):
+            # 合集里数据已经有了的不用排；原片比 1080p 清楚的还要一个一个去看作品的网页，也得排，不然别的网站跟着等
+            for fetch, want in ((None, [False, False, False]), (lambda *a: None, [False, True, False])):
+                with mock.patch.object(ex, 'page_fetch', fetch):
+                    self.assertEqual([core.needs_queue(f'https://www.douyin.com/video/{n}') for n in (7, 8, 9)], want)
             self.assertEqual([core.needs_queue(u) for u in (
                 'https://v.douyin.com/AbCdEfGhIjK/', 'https://www.douyin.com/video/123', 'https://www.douyin.com/user/a?modal_id=123',
                 'https://www.douyin.com/video/7', 'https://www.douyin.com/collection/123', 'https://www.bilibili.com/video/BV1GJ411x7h7')],
@@ -392,7 +400,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
     def test_batch_probe_recovers_original(self):
         import io
         ex = core.yt().extractors
-        ie = ex.DouyinShareIE(mock.Mock())
+        ie = ex.DouyinShareIE(mock.Mock(params={}))
         made = []
         source = dict(width=3840, height=2160, play_addr={'uri': 'v'})
         frames = [b'<html>not media</html>', b'', b'good']
@@ -428,7 +436,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
     def test_original_reply_is_a_lower_rendition(self):
         import io
         ex = core.yt().extractors
-        ie = ex.DouyinShareIE(mock.Mock())
+        ie = ex.DouyinShareIE(mock.Mock(params={}))
         def request(req, *args, **kw):
             if 'ratio=default' not in req.url:
                 return False
@@ -490,6 +498,205 @@ class DouyinEmptyPageTest(unittest.TestCase):
             {**fmt, 'format_id': '720p', 'url': 'a', 'width': 960, 'height': 720, 'filesize': 32 << 20},
             {**fmt, 'format_id': '1080p', 'url': 'b', 'filesize': 43 << 20}, {**fmt, 'format_id': 'original', 'format_note': '原画', 'url': 'c', 'filesize': 494 << 20}]}
         self.assertEqual([o.format for o in core.build_options(info) if o.kind == 'video'], ['original', '1080p', '720p'])
+
+
+def _gear(w, h, fps, codec, rate, kind='mp4', **kw):
+    """抖音网页请求到的详情里的一档（字段照着真的写，2026-12-25）。codec：0 是 H.264，1 是 H.265，2 是 H.266"""
+    name = f'{min(w, h)}-{fps}-{codec}-{rate}-{kind}'
+    return {'gear_name': name, 'format': kind, 'FPS': fps, 'is_h265': codec, 'is_bytevc1': codec, 'bit_rate': rate, 'HDR_type': '', 'HDR_bit': '',
+            'play_addr': {'uri': 'v', 'width': w, 'height': h, 'data_size': rate * 10, 'url_list': [
+                f'https://v5.example.invalid/{name}/a?mime_type=video_mp4', f'https://v9.example.invalid/{name}/b?mime_type=video_mp4',
+                f'https://www.douyin.com/aweme/v1/play/?video_id=v&file_id={name}&sign=s']}, **kw}
+
+
+@needs('yt_dlp')
+class DouyinDetailTest(unittest.TestCase):
+    """分享页最高只给 1080p：更高的写在作品网页自己请求到的详情里"""
+    GEARS = [_gear(3840, 2160, 60, 1, 4000), _gear(3840, 2160, 60, 1, 4100, 'dash'), _gear(3840, 2160, 60, 2, 4200), _gear(2560, 1440, 60, 1, 2600),
+             _gear(1920, 1080, 30, 1, 1900), _gear(1920, 1080, 30, 1, 1800), _gear(1024, 576, 30, 0, 1700), _gear(1280, 720, 30, 1, 1300)]
+
+    def setUp(self):
+        from app import douyin_comments, douyin_detail
+        self.ex, self.dd, self.dc = core.yt().extractors, douyin_detail, douyin_comments
+        self.tabs, self.got, self.captcha, self.away = [], [], '', 0
+        test, clock = self, types.SimpleNamespace(now=1000.0)
+
+        class Tab:
+            def __init__(self, url, cookies, watch):
+                self.url, self.cookies, self.watch, self.closed, self.got = url, cookies, watch, 0, list(test.got)
+                test.tabs.append(self)
+
+            def next(self, timeout):
+                clock.now += timeout + test.away            # away：手机切出去，整个软件被停住了几秒
+                test.away = 0
+                return self.got.pop(0) if self.got else None
+
+            def readPosts(self, _key, js):
+                return test.captcha
+
+            def closePosts(self, _key):
+                self.closed += 1
+        self.clock = clock
+        pace = self.ex._Pace(6, 4)
+        pace.wait = mock.Mock()
+        for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', pace),
+                  mock.patch.object(self.ex, 'page_fetch', lambda *a: None),
+                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, time=types.SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.now))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def detail(gears, aid='812', duration=82034, **video):
+        return (f'https://www-hj.douyin.com/aweme/v1/web/aweme/detail/?aweme_id={aid}', 200,
+                json.dumps({'status_code': 0, 'aweme_detail': {'aweme_id': aid, 'video': {'duration': duration, 'bit_rate': gears, **video}}}))
+
+    def parse(self, share=((720, 'h264', 1000),), source=(3840, 2160), real=None, dead=(), want=()):
+        """分享页给 share 这几档、作者传的是 source 时，解析出来的格式。real：某一档的地址里其实是什么；dead：打不开的域名；want：重新解析，原来选的是哪几档"""
+        ex = self.ex
+        rows, asked = dict(zip(('720p', '1080p', 'default'), share)), []
+
+        def probe(_self, aid, url, name, side=0, **kw):
+            asked.append(url)
+            if 'snssdk' in url:
+                side, codec, size = rows.get(name) or (0, '', 0)
+                return (size, (side * 16 // 9, side, codec), None) if side else (None, b'', None)
+            if any(d in url for d in dead):
+                return None, b'', None
+            g = next(g for g in self.GEARS if g['gear_name'] in url)
+            a = g['play_addr']
+            return (real or {}).get(name) or (a['data_size'], (a['width'], a['height'], 'h265' if g['is_h265'] else 'h264'), 'https://cdn.example.invalid/x')
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': want}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
+                mock.patch.object(ex, 'probe_mp4_header', lambda head: head), mock.patch.object(ex, 'page_fetch', lambda *a: None):
+            self.asked = asked
+            return ex.DouyinShareIE(ydl)._extract_formats('812', {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})
+
+    def test_more_than_the_share_page(self):
+        """只补比分享页更高的。没有声音的、H.266 的不要；同样大小、帧率、编码的留码率最高的。补上了就不再说「原画未确认」"""
+        self.got = [None, self.detail([_gear(7680, 4320, 60, 1, 9000)], aid='999'), self.detail(self.GEARS)]       # 先来的是推荐的别的作品
+        out = self.parse()
+        self.assertEqual([(f['format_id'], f['filesize'], f.get('fps')) for f in out],
+                         [('720p', 1000, None), ('1080p-h265', 19000, 30), ('1440p60-h265', 26000, 60), ('2160p60-h265', 40000, 60)])
+        top = out[-1]
+        self.assertIn('/aweme/v1/play/', top['url'])                # 带签名的入口：直接的地址过几个小时就失效
+        self.assertEqual((top['vd_verified_url'], top['quality'], top['http_headers']), ('https://cdn.example.invalid/x', 2160, self.ex.DouyinShareIE._HEADERS))
+        self.assertFalse(any(f.get('vd_unconfirmed') for f in out))
+        labels = [o.label for o in core.build_options({'formats': out, 'extractor_key': 'DouyinShare', 'duration': 82}) if o.kind == 'video']
+        self.assertEqual([x.split(' · ')[:2] for x in labels], [['2160p60', 'H.265'], ['1440p60', 'H.265'], ['1080p', 'H.265'], ['720p', 'H.264']])
+        tab, = self.tabs
+        self.assertEqual((tab.url, tab.cookies, tab.closed), ('https://www.douyin.com/video/812', (), 1))       # 不带登录
+        self.parse()                                                # 重试、刷新下载地址：不用再打开网页
+        self.assertEqual(len(self.tabs), 1)
+        self.clock.now += self.dd._KEEP + 1
+        self.parse()
+        self.assertEqual(len(self.tabs), 2)
+
+    def test_only_when_needed(self):
+        """分享页给到作者传的那么清楚了、电脑上关掉了开关的：不打开网页"""
+        self.got = [self.detail(self.GEARS)]
+        self.assertEqual([f['format_id'] for f in self.parse(((720, 'h264', 1000), (1080, 'h264', 2000)), source=(1920, 1080))], ['720p', '1080p'])
+        self.assertEqual(self.tabs, [])
+        self.assertEqual([f['format_id'] for f in self.parse(((720, 'h264', 1000), (1080, 'h264', 2000)))], ['720p', '1080p', '1440p60-h265', '2160p60-h265'])
+        self.assertEqual(len(self.tabs), 1)
+
+    def test_checked_one_by_one(self):
+        """核实过才列：大小、画面和写的不一样的不要，一个地址打不开换一个"""
+        self.got = [self.detail(self.GEARS)]
+        out = self.parse(real={'2160p60-h265': (39999, (3840, 2160, 'h265'), None), '1440p60-h265': (26000, (2560, 1440, None), None)}, dead=['/aweme/v1/play/'])
+        self.assertEqual([f['format_id'] for f in out], ['720p', '1080p-h265'])
+        self.assertIn('v5.example.invalid', out[-1]['url'])
+        self.assertTrue(out[-1]['vd_unconfirmed'])
+        self.assertLessEqual(len(self.asked), 4 + 3 * 2)
+
+    def test_not_given(self):
+        """网页不给、是别的作品、加密的：照旧列分享页给的，不报错。连着两次没拿到，半小时里不再打开"""
+        def look(*got):
+            self.got = list(got)
+            return [f['format_id'] for f in self.parse()], len(self.tabs)
+        url = self.detail([])[0]
+        self.assertEqual(look((url, 200, '')), (['720p'], 1))
+        self.assertEqual(look((url, 200, '{"status_code":8}')), (['720p'], 2))
+        self.assertEqual(look(self.detail(self.GEARS)), (['720p'], 2))
+        self.clock.now += self.dd._REST + 1
+        self.assertEqual(look((url, 200, None), self.detail(self.GEARS, aid='999')), (['720p'], 3))      # 一直没有等到这个作品的
+        self.assertEqual(look(self.detail(self.GEARS))[1], 4)                                       # 中间成功过一次，前面的不算了
+        for i, row in enumerate((self.detail(self.GEARS, duration=80000), self.detail(self.GEARS, is_drm_source=True), self.detail([])), 5):
+            self.dd._seen.clear()
+            self.assertEqual(look(row), (['720p'], i))
+        self.assertTrue(all(t.closed for t in self.tabs))
+
+    def test_captcha_rests_at_once(self):
+        """碰到人机验证：马上停下，半小时里不再打开；分享页那边照常解析"""
+        self.captcha = 'yes'
+        self.assertEqual([f['format_id'] for f in self.parse()], ['720p'])
+        self.captcha, self.got = '', [self.detail(self.GEARS)]
+        self.assertEqual([f['format_id'] for f in self.parse()], ['720p'])
+        self.assertEqual((len(self.tabs), self.ex._douyin_pace.blocked), (1, 0))
+        with mock.patch.object(self.dc, 'open_tab', side_effect=OSError('没有浏览器')):
+            self.dd._again = 0
+            self.assertEqual([f['format_id'] for f in self.parse()], ['720p'])
+
+    def test_entry_asks_to_verify(self):
+        """核实更高的几档时，网页给的播放入口要人机验证：只是这个入口不能用，换直接的地址。分享页给的照样列，别的作品也不用跟着歇"""
+        ex, asked = self.ex, []
+        self.got = [self.detail(self.GEARS)]
+
+        class Reply(io.BytesIO):
+            def __init__(self, url, body, size=99):
+                super().__init__(body)
+                self.url, self.status, self.headers = url, 200, {'Content-Length': str(size)}
+
+        def net(_self, req, *a, **k):
+            url = req.url
+            asked.append(url)
+            if 'www.douyin.com' in url:
+                return Reply(url, '<title>验证码中间页</title>'.encode())
+            if 'snssdk' in url:
+                w, h, codec, size = {'720p': (1280, 720, 'h264', 1000), '1080p': (1920, 1080, 'h264', 2000)}.get(re.search(r'ratio=(\w+)', url)[1]) or (0, 0, '', 0)
+                return size and Reply(url, b'....ftyp' + json.dumps([w, h, codec]).encode(), size)
+            g = next(g['play_addr'] for g in self.GEARS if g['gear_name'] in url)
+            return Reply(url, b'....ftyp' + json.dumps([g['width'], g['height'], 'h265']).encode(), g['data_size'])
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, mock.patch.object(ex.DouyinShareIE, '_request_webpage', net), \
+                mock.patch.object(ex, 'probe_mp4_header', lambda head: json.loads(head[8:]) if head[4:8] == b'ftyp' else (0, 0, None)), \
+                mock.patch.object(ex, 'page_fetch', lambda *a: None):
+            out = ex.DouyinShareIE(ydl)._extract_formats('812', {'width': 3840, 'height': 2160, 'duration': 82034, 'play_addr': {'uri': 'v'}})
+        self.assertEqual([f['format_id'] for f in out], ['720p', '1080p', '1440p60-h265', '2160p60-h265'])
+        self.assertTrue(all('v5.example.invalid' in f['url'] for f in out[2:]))
+        self.assertEqual(ex._douyin_pace.blocked, 0)
+        entry = [u for u in asked if 'www.douyin.com' in u]
+        self.assertEqual((len(entry), 1 <= len(entry) <= 2), (len(set(entry)), True))       # 要验证了就不再问同一个
+        self.assertEqual((self.dd.higher('999', 82, 720), len(self.tabs)), ([], 1))         # 半小时里不再打开网页
+
+    def test_gear_picked_before(self):
+        """地址过期、重开软件后重新解析，分享页这次给得更清楚：原来选的那一档照样去网页拿，不然怎么重试都说没有"""
+        def ids(**kw):
+            return [f['format_id'] for f in self.parse(((720, 'h264', 1000), (1080, 'h264', 2000), (2160, 'h265', 50000)), **kw)]
+        self.got = [self.detail(self.GEARS)]
+        for want in ((), ['1080p'], ['original']):          # 分享页给的那几档：不用打开网页
+            self.assertEqual((ids(want=want), self.tabs), (['720p', '1080p', 'original'], []))
+        self.assertEqual(ids(want=['1440p60-h265']), ['720p', '1080p', 'original', '1440p60-h265'])
+        self.assertEqual((ids(want=['1080p-h265']), len(self.tabs)), (['720p', '1080p', 'original', '1080p-h265'], 1))
+
+    def test_in_the_background(self):
+        """手机上粘贴完就切回抖音，整个软件被系统停住：停住的那段不算等过的时间，回来以后照样拿到"""
+        self.got, self.away = [None, self.detail(self.GEARS)], 40
+        self.assertEqual(self.parse()[-1]['format_id'], '2160p60-h265')
+
+    def test_not_shown_on_the_web(self):
+        """网页说了这个作品不给看：马上就停，不白等，也不算网页没给（连着两次没给，别的作品要歇半小时）"""
+        url = self.detail([])[0]
+        for i in range(1, 4):
+            self.dd._seen.clear()
+            self.got, start = [(url, 200, '{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":"812","filter_reason":"x"}}')], self.clock.now
+            self.assertEqual([f['format_id'] for f in self.parse()], ['720p'])
+            self.assertEqual((len(self.tabs), self.clock.now - start < 2), (i, True))
+        self.got, start = [(url, 200, '{"status_code":0,"aweme_detail":null}')], self.clock.now          # 没说为什么的，算没拿到
+        self.dd._seen.clear()
+        self.assertEqual(([f['format_id'] for f in self.parse()], self.clock.now - start < 2, self.dd._fails), (['720p'], True, 1))
+
+    def test_nothing_from_the_share_page(self):
+        """分享页的播放入口都打不开：网页给的照样能用"""
+        self.got = [self.detail(self.GEARS)]
+        self.assertEqual([f['format_id'] for f in self.parse(share=())], ['576p-h264', '720p-h265', '1080p-h265', '1440p60-h265', '2160p60-h265'])
 
 
 @needs('yt_dlp')

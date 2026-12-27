@@ -688,6 +688,7 @@ class CodeTest(unittest.TestCase):
             'login': ('sign in', 'sign out'), 'private': ('Private video', 'Public video'),
             'member': ('members-only', 'members'), 'yuanbao': ('腾讯元宝网页', '腾讯视频'),
             'drm': ('DRM protected', 'encrypted'), 'ip': ('IP address is blocked', 'IP address'),
+            'cut': ('section cut short: lost', 'section cut short: HTTP Error 503: x'), 'empty': ('nothing in this section', 'section'),
             'partial': ('IncompleteRead', 'Read'), 'missing': ('Video unavailable', 'Video available'),
             'ambiguous': ('may be deleted or geo-restricted', 'geo-restricted'),
             'geo': ('not available in your country', 'not available'),

@@ -5,6 +5,7 @@
 import unittest
 
 from offline import comments, tasks, fast, stall, login, errors, media, render, sites, ui, phone, fragments, ffmpeg, packing, updates, boundaries
+from offline import pixiv_android, pixiv_history, pixiv_lists, pixiv_novel, pixiv_works
 
 # 保留原命令的按类名、方法名和 -k 筛选。只登记每个文件自己定义的测试。
 
@@ -17,7 +18,8 @@ def _register(module):
             globals()[name] = cls
 
 
-for module in (comments, tasks, fast, stall, login, errors, media, render, sites, ui, phone, fragments, ffmpeg, packing, updates, boundaries):
+for module in (comments, tasks, fast, stall, login, errors, media, render, sites, ui, phone, fragments, ffmpeg, packing,
+               updates, boundaries, pixiv_android, pixiv_history, pixiv_lists, pixiv_novel, pixiv_works):
     _register(module)
 
 if __name__ == '__main__':

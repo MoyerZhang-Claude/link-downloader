@@ -385,8 +385,9 @@ class OwnershipTest(Case):
             part.write_bytes(b'orig....')
             old = fastdl.FastDownloader(['https://example.invalid/1'], {}, str(part), None, state_path=state,
                                         resource=('site', 'video', '137'))
-            old.total, old.etag, old._segs = 8, '"1"', [fastdl._Seg(0, 8, 4)]
+            old.total, old.done, old.etag, old._segs = 8, 4, '"1"', [fastdl._Seg(0, 8, 4)]
             old._save_state(True)
+            self.assertTrue(os.path.isfile(state))
             # 旧前缀和资源标记都一样时，也不能跨作品或跨音轨接着写。
             def same_prefix(*_):
                 r = io.BytesIO(b'orig')
@@ -430,7 +431,7 @@ class OwnershipTest(Case):
                     state.write_text(json.dumps({'total': 4000, 'segments': [[0, 4000, 2000]]}))
                 elif old == 'current':
                     first = downloader('secret')
-                    first.total, first.etag, first._segs = 4000, old_tag, [fastdl._Seg(0, 4000, 2000)]
+                    first.total, first.done, first.etag, first._segs = 4000, 2000, old_tag, [fastdl._Seg(0, 4000, 2000)]
                     first._save_state(True)
                     self.assertNotIn('secret', state.read_text())
                     self.assertIn('version', json.loads(state.read_text()))
@@ -1609,11 +1610,8 @@ class PanClientTest(Case):
         gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份'})
         self.assertEqual({}, win._pan_receipts)
         win.notice.show_notice.assert_called_once_with('已备份')
-        gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份', 'cleanup': {'retained': 3, 'pending': 2}})
-        warning = win.notice.show_notice.call_args.args[0]
-        self.assertIn('已备份', warning)
-        self.assertIn('保留 3', warning)
-        self.assertIn('待清理 2', warning)
+        gui.MainWindow._pan_on_ready(win, {'loginWarning': ''})
+        win.notice.show_notice.assert_called_once()     # 没有要说的就不弹。网盘里留着的临时文件，每次打开软件都提醒过
 
     def test_bad_line_then_exit(self):
         from app import pan

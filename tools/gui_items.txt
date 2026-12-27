@@ -140,7 +140,7 @@ MainWindow	输入	搜索标题、作者或平台
 CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 取消 ¦ 开始抓取
 CommentDialog	文字	乙
 CommentDialog	文字	抓取抖音评论
-CommentDialog	文字	按抖音网页的顺序抓，热门的在前。楼中楼抖音的网页不给看，只会记下每条有几条回复。
+CommentDialog	文字	按抖音网页的顺序抓，热门的在前。楼中楼要在网页里一层一层点开，比较慢。
 CommentDialog	文字	甲
 CommentDialog	文字	还没有登录抖音：抖音只给没登录的人看最前面的十来条评论。
 
@@ -167,7 +167,7 @@ MainWindow	按钮	点一下选择要下载哪几张（默认全部）
 MainWindow	按钮	粘贴、从文件导入链接、识别二维码…
 MainWindow	按钮	解析（Enter） [灰]
 MainWindow	按钮	评论 N.N万
-MainWindow	文字	N / N 个视频
+MainWindow	文字	N / N 个作品
 MainWindow	文字	N MB / N.N MB
 MainWindow	文字	N%
 MainWindow	文字	Np + 字幕
@@ -211,6 +211,7 @@ MainWindow	按钮	看详细步骤
 MainWindow	按钮	移除
 MainWindow	按钮	重新登录
 MainWindow	按钮	重试
+MainWindow	文字	N / N 个视频
 MainWindow	文字	https://example.com/video
 MainWindow	文字	为什么、怎么办
 MainWindow	文字	没有解析成功
@@ -266,6 +267,28 @@ SettingsPanel	输入	Netscape 格式的 cookies.txt
 SettingsPanel	输入	留空 = 跟随系统代理，例如 http://N.N.N.N:N
 SettingsPanel	输入	网址，例如 https://www.example.com
 
+[CardTest.test_magnet_routes]
+MainWindow	按钮	下载到本机
+MainWindow	按钮	以后优先用迅雷云盘解析磁链
+MainWindow	按钮	全选
+MainWindow	按钮	全部下载 [灰]
+MainWindow	按钮	其他应用打开
+MainWindow	按钮	存云盘并下载
+MainWindow	按钮	存到迅雷云盘
+MainWindow	按钮	本机 BT 解析
+MainWindow	按钮	迅雷云盘解析
+MainWindow	文字	N 个文件（N MB）
+MainWindow	文字	N 个种子
+MainWindow	文字	N 个种子 · 正在解析 N 个
+MainWindow	文字	magnet:?xt=urn:btih:abababababababababababababababababababab…
+MainWindow	文字	只发送磁链特征码，不自动保存
+MainWindow	文字	已交给迅雷云盘，云端保留整份种子。可以勾选文件下载到本机。
+MainWindow	文字	已选 N 个文件（N MB）
+MainWindow	文字	正在找种子信息，最多等 N 分钟…
+MainWindow	文字	示例种子
+MainWindow	文字	迅雷云盘会将整个种子保存在「PanDL磁力下载」。勾选只决定下载到本机的文件。
+QMenu	菜单	用默认应用打开 ¦ 选择磁链工具… ¦ 复制磁力链接
+
 [CardTest.test_pan_batches]
 Dialog	按钮	取消 ¦ 连同已下载的文件一起删除 ¦ 只删除任务，保留文件
 Dialog	文字	删除「分享的名字」的 N 个下载任务？
@@ -316,9 +339,7 @@ QRLoginDialog	文字	等待扫码…
 
 [CardTest.test_pan_cards]
 Dialog	文字	删除「分享的名字 等 N 项」的 N 个下载任务？
-MainWindow	按钮	全选
 MainWindow	按钮	全选搜到的
-MainWindow	按钮	全部下载 [灰]
 MainWindow	按钮	只选这些
 MainWindow	按钮	确定
 MainWindow	文字	N 个文件
@@ -396,6 +417,7 @@ MainWindow	按钮	录制
 MainWindow	按钮	找网页里的其它视频
 MainWindow	按钮	评论 N
 MainWindow	按钮	选择视频…
+MainWindow	文字	N / N 篇图文
 MainWindow	文字	主页
 MainWindow	文字	作者 · N:N
 MainWindow	文字	作者 · 投稿 N 个 · 共 N 个列表
@@ -511,6 +533,7 @@ TaskView	文字	等待中
 
 [CardTest.test_telegram_cards]
 MainWindow	按钮	下载 [灰]
+MainWindow	按钮	全选 [灰]
 MainWindow	按钮	文件 N
 MainWindow	按钮	登录 Telegram
 MainWindow	按钮	继续扫描 N 个
@@ -549,8 +572,17 @@ TgPickerDialog	按钮	频道与群组 ¦ 私聊 ¦ 取消 ¦ 打开 [灰]
 TgPickerDialog	文字	共 N 个
 TgPickerDialog	文字	我的 Telegram 对话
 TgPickerDialog	文字	这里还包括用过的机器人和收藏夹（Saved Messages）。切换到「私聊」才会列出个人对话。
-TgPickerDialog	文字	选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天或受保护的内容。
+TgPickerDialog	文字	选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天，受保护的附件不能保存。
 TgPickerDialog	输入	搜索名称或 @用户名
+
+[CardTest.test_telegram_protected_results]
+MainWindow	按钮	下载 N 个
+MainWindow	按钮	活动机器人
+MainWindow	文字	已选 N 个（N KB）
+MainWindow	文字	有 N 条消息受保护，Telegram 不允许保存附件。
+MainWindow	文字	机器人 · @example_bot
+MainWindow	文字	活动机器人
+MainWindow	文字	视频 N · 图片 N · 音频 N
 
 [DialogTest.test_open_avatar]
 AvatarEditor	按钮	缩小 ¦ 放大 ¦ 向右旋转 N° ¦ 换一张图片… ¦ 取消 ¦ 保存
@@ -835,7 +867,7 @@ UpdateDialog	文字	•
 UpdateDialog	文字	一条 &nbsp;代码&nbsp; 粗体
 UpdateDialog	文字	从GitHub下载没成功（测试：下不动）。可以点「重试」，或者用镜像下载。
 UpdateDialog	文字	又一条
-UpdateDialog	文字	当前 N.N.N · 发布于 N 年 N 月 N 日 · 安装包 N MB
+UpdateDialog	文字	当前 {APP_VERSION} · 发布于 N 年 N 月 N 日 · 安装包 N MB
 UpdateDialog	文字	新功能
 UpdateDialog	文字	正在下载 N% · N MB / N MB
 UpdateDialog	文字	链接解析下载器 N.N.N
@@ -854,7 +886,7 @@ QMenu	菜单	B站 · 小明 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的 B站 �
 QMenu	菜单	未登录 B站 [灰] ¦ 设置头像… ¦ 设置 ¦ B站长效登录（电视端扫码，约 N 天） ¦ B站网页扫码登录（约 N 天） ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
 QMenu	菜单	长效登录（电视端扫码，约 N 天，推荐） ¦ 网页扫码登录（约 N 天）
 SettingsPanel	下拉	稳定版 ¦ 预览版
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 图文帖：只下其中几张图片 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件存在哪 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 抖音提示「要求人机验证」/ 一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件存在哪 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 抖音提示「要求人机验证」/ 一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 查看或收起 ¦ 复制群号 ¦ 打开 ¦ 检查更新 ¦ 打开 ¦ 导入旧版数据… ¦ GitHub 项目主页 ¦ 打开程序文件夹
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 检查并更新 ¦ 下载 Deno
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
@@ -876,6 +908,7 @@ SettingsPanel	文字	启动时检查软件新版本
 SettingsPanel	文字	和其他用户、作者一起交流；遇到问题也可以在群里问
 SettingsPanel	文字	已登录：小明 · 年度大会员
 SettingsPanel	文字	当前版本 N.N.N
+SettingsPanel	文字	当前版本 {APP_VERSION}
 SettingsPanel	文字	数据
 SettingsPanel	文字	数据文件夹
 SettingsPanel	文字	新手帮助
@@ -884,7 +917,7 @@ SettingsPanel	文字	更新通道
 SettingsPanel	文字	最常遇到的问题
 SettingsPanel	文字	有新版本时在侧边栏左下角提示，可以选择跳过某个版本
 SettingsPanel	文字	每个功能怎么用、常见问题
-SettingsPanel	文字	版本 N.N.N · 解析内核 yt-dlp N.N.N
+SettingsPanel	文字	版本 {APP_VERSION} · 解析内核 yt-dlp N.N.N
 SettingsPanel	文字	用法
 SettingsPanel	文字	电脑上已经装了 JS 运行时，不需要另外下载
 SettingsPanel	文字	界面框架（LGPL）
@@ -929,13 +962,13 @@ SettingsPanel	文字	同一清晰度有多种编码时优先选哪种（YouTube�
 SettingsPanel	文字	同时下载的任务数
 SettingsPanel	文字	同时下载的文件数
 SettingsPanel	文字	同时保存封面
-SettingsPanel	文字	图文帖里会动的图（实况），下载时每张另存一段同名的短视频。抖音只在网页版给这一部分，所以解析抖音图文时会在后台用 Edg…
 SettingsPanel	文字	多个视频同时下载；网速一般时 N～N 个最合适
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
 SettingsPanel	文字	失败后自动重试
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
 SettingsPanel	文字	把封面写进视频文件
-SettingsPanel	文字	抖音实况图
+SettingsPanel	文字	抖音的分享页最高只给 Np。作者传的更清楚时，会在后台用 Edge / Chrome 打开一下作品的网页（没有窗口，不用…
+SettingsPanel	文字	抖音高清和实况图
 SettingsPanel	文字	文件名格式
 SettingsPanel	文字	显示 HDR / 杜比视界版本
 SettingsPanel	文字	格式与封面
@@ -1238,7 +1271,7 @@ MainWindow	文字	剪贴板里有新链接：https://example.com/video
 [WindowTest.test_look]
 MainWindow	按钮	展开侧边栏
 MainWindow	按钮	还原
-MainWindow	文字	N / N 个视频 · N 个网盘分享 · N 个 Telegram 对话
+MainWindow	文字	N / N 个作品 · N 个网盘分享 · N 个 Telegram 对话
 MainWindow	文字	下载中 N · 处理中 N · 等待 N · 完成 N · 暂停 N · 失败 N · N.N MB/s 保存到 <路径…
 MainWindow	文字	下载中 N 个 · 处理中 N 个 · N.N MB/s
 MainWindow	文字	网盘分享 · N 个文件夹 · N 个文件 · N MB · 刚刚

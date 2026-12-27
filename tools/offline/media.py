@@ -1217,9 +1217,10 @@ class SameNameTest(unittest.TestCase):
         task, = self.restart(task)
         self.assertTrue(task.refresh_source)
         self.assertNotIn('url', task.video.info.get('formats', [{}])[0])
-        with patch.object(core, 'extract', return_value=info):
+        with patch.object(core, 'extract', return_value=info) as again:
             self.manager._reparse(task, task.video.info, core._Logger())
         self.assertEqual(task.video.info['formats'][0]['height'], 2160)
+        self.assertEqual(again.call_args.args[0]['vd_want'], ['v'])         # 抖音只在作品网页里给的那几档，说了要它才会再去拿
 
     def test_original_restart_from_older_version(self):
         """2.9.0 存下的失败抖音任务只有身份字段，没有画质记录。升级后重试不能永远报「没拿到原来的画质」。"""
