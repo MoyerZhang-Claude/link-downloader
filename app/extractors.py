@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking import HEADRequest, Request
@@ -187,7 +188,7 @@ def fix_mp4_ctts(path):
 
 
 # 用真的浏览器打开网页拿源码的函数 fetch(网址, 源码里要有的几段文字) → 源码或 None。电脑版是 webpage.fetch，
-# 手机版是隐藏的网页组件（PageFetcher.kt）。没有（None）时不找实况图
+# 手机版是隐藏的网页组件（PageFetcher.kt）。没有（None）时不找实况图，也不找比分享页更高的清晰度（douyin_detail.py）
 page_fetch = None
 _page_fails = 0         # 连着几次没拿到
 _page_again = 0.0       # 连着两次没拿到：半小时里（到这个时刻为止）不再试，每个图文帖都白等十几秒更烦人
@@ -208,13 +209,22 @@ def _known_douyin_item(aweme_id):
 
 
 def needs_queue(url):
-    """要去请求抖音分享页的链接：单独排队慢慢解析（见 _Pace），别的网站不用陪着等。合集里已经有数据的不用排。"""
+    """要去请求抖音分享页的链接：单独排队慢慢解析（见 _Pace），别的网站不用陪着等。
+    合集里已经有数据的不用排，除非原片比分享页给的（最高 1080p）清楚：还要一个一个去看作品的网页（见 _page_formats）。"""
     if DouyinUserIE.suitable(url):
         return True
     if not DouyinShareIE.suitable(url):
         return False
     aid = DouyinShareIE.work_id(url)
-    return not (aid and _known_douyin_item(aid))
+    item = aid and _known_douyin_item(aid)
+    if not item:
+        return True
+    video = item.get('video') or {}
+    return bool(page_fetch) and not item.get('images') and min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')) > 1080
+
+
+class _Verify(Exception):
+    """作品网页给的地址要人机验证"""
 
 
 class _Pace:
@@ -545,8 +555,9 @@ class DouyinShareIE(InfoExtractor):
         raise ExtractorError(f'抖音未返回作品数据{"：" + reason if reason else "（可能已删除或设为私密）"}',
                              expected=True)
 
-    def _probe(self, aweme_id, play_url, ratio, source_side=0):
-        """只读有限的头尾数据。大文件的 moov 常在末尾，不能把验证页或空响应当作视频。"""
+    def _probe(self, aweme_id, play_url, ratio, source_side=0, page=False):
+        """只读有限的头尾数据。大文件的 moov 常在末尾，不能把验证页或空响应当作视频。
+        page：作品网页给的地址。它要人机验证时抛 _Verify，不影响分享页"""
         lower = None
         for _ in range(3 if ratio == 'default' else 2):
             h = self._request_webpage(
@@ -562,6 +573,8 @@ class DouyinShareIE(InfoExtractor):
                 size = int(span[2]) if span else int_or_none(h.headers.get('Content-Length'))
                 head = h.read(65536)
                 if '验证码中间页'.encode() in head[:3000]:
+                    if page:
+                        raise _Verify
                     _douyin_pace.captcha(found=True)
                 if head[4:8] != b'ftyp' or (span and len(head) != min(65536, int(span[1]) + 1)):
                     continue
@@ -605,6 +618,30 @@ class DouyinShareIE(InfoExtractor):
             return result
         return lower[1] if lower else (None, b'', None)
 
+    def _page_formats(self, aweme_id, seconds, above, want):
+        """分享页给的没有原片清楚（above 是给到了多少）：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要"""
+        if not page_fetch:
+            return []
+        from . import douyin_detail
+        self.to_screen(f'{aweme_id}: 看看有没有更高的清晰度')
+        shut = []                               # 播放入口也要人机验证了：不再问它，用直接的地址
+
+        def check(g):
+            for url in g['urls'][:2]:
+                if shut and '/aweme/v1/play/' in url:
+                    continue
+                try:
+                    size, head, verified = self._probe(aweme_id, url, g['format_id'], page=True)
+                except _Verify:
+                    shut.append(url)
+                    douyin_detail.rest()
+                    continue
+                if head and (size, *probe_mp4_header(head)) == tuple(g[k] for k in ('filesize', 'width', 'height', 'vcodec')):
+                    return {**{k: v for k, v in g.items() if k not in ('urls', 'rate')}, 'url': url, 'vd_verified_url': verified,
+                            'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
+        with ThreadPoolExecutor(3) as pool:
+            return [f for f in pool.map(check, douyin_detail.higher(aweme_id, seconds, above, want)) if f]
+
     def _extract_formats(self, aweme_id, video):
         uri = traverse_obj(video, ('play_addr', 'uri'))
         src_w, src_h = int_or_none(video.get('width')), int_or_none(video.get('height'))
@@ -645,6 +682,11 @@ class DouyinShareIE(InfoExtractor):
             formats.append(fmt)
             if size:
                 seen_sizes[identity] = fmt
+        have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
+        # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
+        want = {i for i in self.get_param('vd_want') or () if re.search(r'-h26[45](-hdr)?$', i)}
+        if source_side > have or want:
+            formats += self._page_formats(aweme_id, (int_or_none(video.get('duration')) or 0) / 1000, have, want)
         if not formats:
             raise ExtractorError('无法获取视频地址', expected=True)
         for f in formats:
@@ -1153,16 +1195,19 @@ class BilibiliOpusIE(InfoExtractor):
         post_id = post_id or self._search_regex(r'/opus/(\d+)', urlh.url, 'opus id', default=None) or f'cv{cv}'
         detail = traverse_obj(self._search_json(r'window\.__INITIAL_STATE__\s*=', webpage, 'initial state', post_id, default={}),
                               ('detail', {dict})) or {}
+        if post_id.isdigit() and detail.get('id_str') and str(detail['id_str']) != post_id:
+            raise ExtractorError('B站返回的图文编号与所选投稿不符，请重新解析', expected=True)
         images = self._images(detail)
         if not images:
             return self._not_images(post_id, cv)
         modules = traverse_obj(detail, ('modules', ..., {dict}))
         author = traverse_obj(modules, (..., 'module_author', {dict}), get_all=False) or {}
-        text = '\n'.join(filter(None, (
-            ''.join(traverse_obj(para, ('text', 'nodes', ..., ('word', 'rich'), ('words', 'text'), {str})))
-            for para in traverse_obj(modules, (..., 'module_content', 'paragraphs', ..., {dict})))))
-        title = traverse_obj(modules, (..., 'module_title', 'text', {str}), get_all=False) or \
-            re.sub(r'\s*-\s*哔哩哔哩\s*$', '', traverse_obj(detail, ('basic', 'title', {str})) or '') or text
+        text = self._text(modules)
+        title = traverse_obj(modules, (..., 'module_title', 'text', {str}), get_all=False)
+        if not title:
+            title = re.sub(r'\s*-\s*哔哩哔哩\s*$', '', traverse_obj(detail, ('basic', 'title', {str})) or '')
+            if not title or title == f'{author.get("name")}的动态':
+                title = text
         return gallery_info({
             'id': post_id, 'title': ' '.join(title.split())[:100] or f'B站图文_{post_id}', 'description': text or None,
             'uploader': author.get('name'), 'uploader_id': str(author['mid']) if author.get('mid') else None,
@@ -1171,6 +1216,23 @@ class BilibiliOpusIE(InfoExtractor):
             'comment_count': int_or_none(traverse_obj(modules, (..., 'module_stat', 'comment', 'count'), get_all=False)),
             'webpage_url': f'https://www.bilibili.com/opus/{post_id}' if post_id.isdigit() else page,
         }, images)
+
+    @staticmethod
+    def _text(modules):
+        """保留正文的段落、空行和列表。富文本原文里有作者贴的地址，显示文字可能只是「网页链接」。"""
+        lines = []
+        for para in traverse_obj(modules, (..., 'module_content', 'paragraphs', ..., {dict})):
+            blocks = traverse_obj(para, (('text', 'heading'), {dict})) + traverse_obj(para, ('list', 'items', ..., {dict}))
+            for block in blocks:
+                words = []
+                for node in traverse_obj(block, ('nodes', ..., {dict})):
+                    words.append(traverse_obj(node, ('word', 'words', {str}), ('rich', 'orig_text', {str}, filter),
+                                              ('rich', 'text', {str}), ('formula', 'latex_content', {str})) or '')
+                lines.append(''.join(words))
+            code = traverse_obj(para, ('code', 'content', {str}))
+            if code:
+                lines.append(code)
+        return '\n'.join(lines).strip()
 
     def _images(self, detail):
         out, seen = [], set()

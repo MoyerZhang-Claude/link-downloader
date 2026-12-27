@@ -1,4 +1,4 @@
-"""B站 的视频列表：UP 主主页（投稿 / 合集 / 系列 / 公开收藏夹）、收藏夹、稍后再看，以及「我的收藏夹」。
+"""B站 的作品列表：UP 主主页（视频 / 图文投稿 / 合集 / 系列 / 公开收藏夹）、收藏夹、稍后再看，以及「我的收藏夹」。
 
 和界面无关（电脑版、安卓版共用）。用 bilibili 模块里保存的登录信息请求 B站 接口：登录了就能看到自己的私密收藏夹。
 
@@ -9,6 +9,7 @@
 接口（2026-12 实测）：
 - UP 主名字 / 投稿数   /x/web-interface/card?mid=
 - 投稿视频            /x/space/wbi/arc/search（WBI 签名，每页最多 50；仅首屏普通兼容错误试一次备用来源，遇限制即停）
+- 图文投稿            /x/polymer/web-dynamic/v1/opus/feed/space（图文动态和专栏，按返回的 offset 继续）
 - 合集和系列          /x/polymer/web-space/seasons_series_list → seasons_archives_list / /x/series/archives
 - 收藏夹列表          /x/v3/fav/folder/created/list-all?up_mid=（别人的只返回公开的；attr 最低位 = 私密）
 - 收藏夹内容          /x/v3/fav/resource/list（每页最多 20；type 2 = 视频；失效视频 attr != 0）
@@ -25,6 +26,7 @@ from . import bilibili, fastdl
 
 API = 'https://api.bilibili.com'
 MAX_ENTRIES = 1000          # 一个列表最多取多少个（和其它选集一样）
+POST_KINDS = ('投稿视频', '图文投稿')
 
 _MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14,
               39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6,
@@ -170,7 +172,11 @@ def match(url):
             if (q.get('ftype') or [''])[0] == 'collect' and (q.get('ctype') or ['21'])[0] == '21':
                 return {'type': 'season', 'mid': m.group(1), 'sid': fid}
             return {'type': 'fav', 'fid': fid, 'mid': m.group(1)}
-        return {'type': 'space', 'mid': m.group(1)}
+        space = {'type': 'space', 'mid': m.group(1)}
+        if re.fullmatch(r'/(?:space/)?\d+/(?:dynamic|(?:upload/)?(?:opus|article|album))/?',
+                        urllib.parse.urlparse(u).path, re.I):
+            space['opus'] = True
+        return space
     return None
 
 
@@ -204,12 +210,14 @@ def _fav_source(f, owner=''):
 
 
 def space_sources(mid, s=None):
-    """UP 主主页：投稿视频 + 合集 + 系列 + 公开的收藏夹。返回 (UP 主名字, [来源])"""
+    """UP 主主页：投稿视频 + 图文投稿 + 合集 + 系列 + 公开的收藏夹。返回 (UP 主名字, [来源])"""
     s = s or _session()
     card = _get(s, '/x/web-interface/card', {'mid': mid})
     name = (card.get('card') or {}).get('name') or f'UID {mid}'
     sources = [{'key': f'up:{mid}', 'kind': '投稿视频', 'mid': str(mid), 'title': name,
-                'count': card.get('archive_count') or 0, 'label': '投稿视频'}]
+                'count': card.get('archive_count') or 0, 'label': '投稿视频'},
+               {'key': f'opus:{mid}', 'kind': '图文投稿', 'mid': str(mid), 'title': name,
+                'count': 0, 'label': '图文投稿（含动态）'}]  # article_count 只数专栏
     try:
         lists = _get(s, '/x/polymer/web-space/seasons_series_list', {'mid': mid, 'page_num': 1, 'page_size': 20})
         items = lists.get('items_lists') or {}
@@ -274,14 +282,58 @@ def my_sources(s=None):
     return name, sources
 
 
+def _opus_page(s, mid, pn, offset, seen):
+    """列表只有预览。勾选后用原帖地址解析正文和全部原图，不直接下载列表封面。"""
+    data = _get(s, '/x/polymer/web-dynamic/v1/opus/feed/space',
+                {'host_mid': mid, 'page': pn, 'offset': offset, 'type': 'all'}, tries=1, posts=True)
+    raw = data.get('items') if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        raise ListError('B站没有返回图文投稿列表，请稍后再试')
+    rows, added = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        oid = str(item.get('opus_id') or '')
+        if not re.fullmatch(r'[1-9][0-9]*', oid):
+            continue
+        url = f'https://www.bilibili.com/opus/{oid}'
+        if url in seen or url in added:
+            continue
+        added.add(url)
+        title = ' '.join(str(item.get('content') or '').split())[:120] or f'B站图文_{oid}'
+        row = {'id': oid, 'url': url, 'title': title, 'image': True, 'date': str(item.get('pub_time') or '')}
+        cover = item.get('cover')
+        if isinstance(cover, dict):
+            pic = re.match(r'^(?:https?:)?//(i\d+\.hdslb\.com/[^@?#\s]+)', str(cover.get('url') or ''))
+            if pic:
+                row['thumbnail'] = f'https://{pic[1]}@160w.webp'
+        rows.append(row)
+    # offset 常是 19 位编号。在两端始终按字符串原样传回，不能拿勾选数或已读数代替。
+    following = str(data.get('offset') or '')
+    more = bool(data.get('has_more'))
+    note = ''
+    if more and (not following or following == offset):
+        more, note = False, 'B站没有返回新的翻页位置，已停止读取'
+    elif more and not rows:
+        # 置顶或删帖可能造成整页重复。保留新游标，由用户决定要不要继续，避免空页循环。
+        note = '这一页没有新图文，可点「继续读」查看下一页'
+    elif not rows and raw:
+        note = '这一页没有新图文，已停止读取'
+    elif not rows and not seen:
+        note = '没有找到公开的图文投稿'
+    return rows, {'next': pn + 1 if more else 0, 'offset': following, 'total': 0, 'note': note}
+
+
 def post_page(source, cursor, seen, s=None, proxy=None):
     """读取一页投稿，不修改调用方的进度。两端只在本次请求仍然有效时接收结果。"""
-    if s is None:
-        with _session(proxy) as client:
-            return post_page(source, cursor, seen, s=client)
     pn = cursor.get('next', 1)
     if not pn:
         return [], cursor
+    if s is None:
+        with _session(proxy) as client:
+            return post_page(source, cursor, seen, s=client)
+    if source.get('kind') == '图文投稿':
+        return _opus_page(s, source['mid'], pn, cursor.get('offset', ''), seen)
     mid, alt = source['mid'], cursor.get('alt', False)
     if not alt:
         try:
@@ -319,7 +371,7 @@ def post_page(source, cursor, seen, s=None, proxy=None):
 
 
 def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
-    """读出一个来源里的视频。返回 [{'url', 'id', 'title', 'duration', 'invalid'?}]"""
+    """读出一个来源里的作品。返回 [{'url', 'id', 'title', 'duration'?, 'invalid'?}]"""
     s = s or _session()
     kind = source.get('kind')
     out = []
@@ -327,7 +379,7 @@ def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
     def stop():
         return bool(should_stop and should_stop())
 
-    if kind == '投稿视频':
+    if kind in POST_KINDS:
         posts, seen = {}, set()
         while len(out) < limit and not stop():
             try:
@@ -435,8 +487,9 @@ def collection(m, proxy=None, should_stop=None):
     pkey = {'space': f'bililist:space:{m.get("mid")}', 'fav': f'bililist:fav:{m.get("fid")}',
             'watchlater': 'bililist:watchlater'}.get(t) or f'bililist:{t}:{m.get("sid")}'
     uploader = title if t == 'space' else sources[0].get('owner') or ''
+    first = next(src for src in sources if src['kind'] == '图文投稿') if m.get('opus') else sources[0]
     return _with_entries({'kind': kind, 'title': title, 'current': -1, 'sources': sources, 'platform': 'B站',
-                          'pkey': pkey, 'uploader': uploader}, sources[0], s, should_stop)
+                          'pkey': pkey, 'uploader': uploader}, first, s, should_stop)
 
 
 def my_collection(proxy=None, should_stop=None):
@@ -451,28 +504,37 @@ def my_collection(proxy=None, should_stop=None):
 
 def _with_entries(col, source, s, should_stop=None):
     col['source'] = source['key']
-    if source.get('kind') == '投稿视频':
+    if source.get('kind') in POST_KINDS:
         if should_stop and should_stop():
             col['entries'], col['posts'] = [], {'total': 0, 'next': 0, 'note': ''}
+            return col
+        elif source.get('posts'):
+            col['entries'], col['posts'] = source['post_entries'], source['posts']
         else:
-            col['entries'], col['posts'] = post_page(source, {}, set(), s=s)
-        col['post_entries'] = col['entries']
-        source['count'] = col['posts']['total']
+            try:
+                col['entries'], col['posts'] = post_page(source, {}, set(), s=s)
+            except ListError as e:
+                if len(col['sources']) <= 1:
+                    raise
+                # 一个来源需要登录或暂时不可读，也应能手动切到另一个来源。不要自动改用其他接口。
+                note = str(e)
+                if source['kind'] == '投稿视频' and note == _ERRORS[-101]:
+                    note = f'查看视频{note}，图文可单独打开'
+                col['entries'], col['posts'] = [], {'total': source.get('count') or 0, 'next': 1, 'note': note}
+        source.update(post_entries=col['entries'], posts=col['posts'], count=col['posts']['total'])
     else:
+        col.pop('posts', None)
         col['entries'] = load(source, s, should_stop)
     source['loaded'] = len(col['entries'])
     return col
 
 
 def switch(col, key, proxy=None, should_stop=None):
-    """选集窗口里换了来源：读出那个来源的视频，换掉 col['entries']。返回新的 entries"""
+    """选集窗口里换了来源。投稿视频和图文投稿分别保留已读页和翻页位置。"""
     src = next((x for x in col.get('sources') or [] if x['key'] == key), None)
     if src is None:
         raise ListError('没有这个列表')
-    if src.get('kind') == '投稿视频' and 'posts' in col:
-        entries = col['post_entries']
-    else:
-        entries = load(src, _session(proxy), should_stop)
-    col['source'], col['entries'] = key, entries
-    src['loaded'] = len(entries)
-    return entries
+    if src.get('posts'):
+        return _with_entries(col, src, None, should_stop)['entries']
+    with _session(proxy) as s:
+        return _with_entries(col, src, s, should_stop)['entries']

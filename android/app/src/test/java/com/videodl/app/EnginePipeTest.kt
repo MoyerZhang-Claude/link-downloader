@@ -31,6 +31,9 @@ class EnginePipeTest {
         assertEquals(5000L, engineWriteTimeout(engineTimeout("tgScan")))
         assertEquals(5000L, engineWriteTimeout(engineTimeout("addShareTasks")))
         assertEquals(900_000L, engineTimeout("addShareTasks"))
+        assertTrue(engineTimeout("openShare", "torrent") > 180_000L)
+        assertEquals(180_000L, engineTimeout("openShare", "quark"))
+        assertEquals(180_000L, engineTimeout("tgOpen"))
     }
 
     @Test fun timeouts() {

@@ -12,10 +12,105 @@ class XunleiTest {
     private fun list() = request("list").put("shareId", "Ab_cd-123")
     private fun link() = list().put("op", "link").put("owner", "123").put("profile", profile).put("fileId", "f1")
     private val digest = "Ab09".repeat(10)
+    private fun magnet(op: String) = request(op).put("profile", profile).put("owner", "123")
+        .put("infoHash", digest.lowercase()).apply {
+            if (op == "magnetSave") put("name", "demo")
+            if (op == "magnetFile") put("taskId", "task1").put("path", "demo/file.mp4")
+                .put("bytes", "31").put("digest", digest)
+        }
+
+    @Test fun magnetOperationsHaveSeparatePayloads() {
+        for (op in listOf("magnetList", "magnetSave", "magnetFile")) {
+            val req = XunleiRequest.parse(magnet(op))!!
+            assertTrue(req.matches("$origin/"))
+            assertFalse(req.matches("https://i.xunlei.com/"))
+            assertFalse(req.payload.contains(profile))
+            for (field in listOf("url", "shareId", "pass", "script", "folder", "backup"))
+                assertNull(XunleiRequest.parse(magnet(op).put(field, "foreign")))
+            for (field in listOf("infoHash", "profile", "owner"))
+                assertNull(XunleiRequest.parse(magnet(op).apply { remove(field) }))
+            assertNull(XunleiRequest.parse(magnet(op).put("infoHash", "a".repeat(40) + "&tr=test")))
+        }
+        for (path in listOf("../file", "folder/./file", "/home", "a//b", "a\\b", "a\nb"))
+            assertNull(XunleiRequest.parse(magnet("magnetFile").put("path", path)))
+        assertNull(XunleiRequest.parse(magnet("magnetFile").put("taskId", "0")))
+        assertNull(XunleiRequest.parse(magnet("magnetList").put("name", "example")))
+        assertNull(XunleiRequest.parse(magnet("magnetSave").put("name", "..")))
+    }
+
+    @Test fun magnetProjectionAndPendingReceipt() {
+        val list = XunleiRequest.parse(magnet("magnetList"))!!
+        val files = """[{"path":"demo/file.mp4","size":"31","digest":"$digest","token":"secret"}]"""
+        val reply = list.result("""{"status":"OK","title":"demo","files":$files,"cookie":"secret"}""")
+        assertEquals("31", reply.getJSONArray("files").getJSONObject(0).getString("size"))
+        assertFalse(reply.toString().contains("secret"))
+        val save = XunleiRequest.parse(magnet("magnetSave"))!!
+        assertEquals("magnetHistory", save.result("""{"error":"magnetHistory"}""").getString("error"))
+        for (status in listOf("OK", "PENDING")) {
+            val saved = save.result("""{"status":"$status","taskId":"task1","token":"secret"}""")
+            assertEquals("task1", saved.getString("taskId"))
+            assertFalse(saved.has("token"))
+            assertTrue(save.result("""{"status":"$status"}""").has("error"))
+        }
+        val file = XunleiRequest.parse(magnet("magnetFile"))!!
+        assertEquals("PENDING", file.result("""{"status":"PENDING"}""").getString("status"))
+        assertEquals(digest, file.result("""{"status":"OK","url":"https://dl.xunlei.com/test","digest":"$digest"}""").getString("digest"))
+        assertTrue(file.result("""{"status":"OK","url":"https://fake.invalid/test","digest":"$digest"}""").has("error"))
+    }
+
+    @Test fun oversizedMagnetPreviewIsReportedAsAnIncompleteList() {
+        val oversized = " ".repeat(2_000_001)
+        val list = XunleiRequest.parse(magnet("magnetList"))!!
+        val save = XunleiRequest.parse(magnet("magnetSave"))!!
+        assertEquals("magnet", list.result(oversized).getString("error"))
+        assertEquals("network", save.result(oversized).getString("error"))
+    }
+
     private fun transfer(op: String) = link().put("op", op).put("digest", digest)
         .put("name", "文档.pdf").put("bytes", "42").apply {
             if (op != "stage") put("dir", "folder1").put("backup", "saved1")
         }
+
+    @Test fun navigationAfterSendingDoesNotReplayCloudWrites() {
+        for ((raw, error) in listOf(magnet("magnetSave") to "magnetPending", transfer("stage") to "restore",
+            transfer("trash") to "retained")) {
+            val req = XunleiRequest.parse(raw)!!
+            val exchange = XunleiExchange(req)
+            val first = Any()
+            var sent = 0
+            fun ready(frame: Any) = exchange.receive(frame, true, origin, req.url, "ready") { sent++ }
+            // 在官网完成重定向、第一次握手之前，尚未送出写操作。
+            assertNull(exchange.pageStarted(req.url))
+            assertNull(exchange.pageStarted(req.url))
+            assertNull(ready(first))
+            assertEquals(1, sent)
+            val interrupted = exchange.pageStarted(req.url)
+            assertNull(ready(Any()))
+            assertNull(exchange.receive(first, true, origin, req.url, """{"status":"OK"}""") { fail() })
+            assertEquals(req.op, 1, sent)
+            assertEquals(req.op, error, interrupted?.optString("error"))
+        }
+    }
+
+    @Test fun readCanReconnectAfterNavigationButOnlyTheNewDocumentCanReply() {
+        val req = XunleiRequest.parse(magnet("magnetFile"))!!
+        val exchange = XunleiExchange(req)
+        val first = Any()
+        val next = Any()
+        var sent = 0
+        fun receive(frame: Any, data: String) = exchange.receive(frame, true, origin, req.url, data) { sent++ }
+        assertNull(exchange.pageStarted(req.url))
+        assertNull(receive(first, "ready"))
+        assertNull(exchange.pageStarted(req.url))
+        assertNull(receive(next, "ready"))
+        assertEquals(2, sent)
+        val reply = """{"status":"PENDING"}"""
+        assertNull(receive(first, reply))
+        assertEquals("PENDING", receive(next, reply)?.optString("status"))
+        assertNull(exchange.pageStarted(req.url))
+        assertNull(receive(Any(), "ready"))
+        assertEquals(2, sent)
+    }
 
     @Test fun transferUsesOnlyThisProfileAndTheIntendedPage() {
         for (op in listOf("stage", "saved", "trash")) {
@@ -215,7 +310,11 @@ class XunleiTest {
         fun ready(url: String) = exchange.receive(frame, true, origin, url, "ready") { fail("不应发送参数") }
         assertNull(ready(req.url + "other"))
         exchange.close()
+        assertNull(exchange.pageStarted(req.url))
         assertNull(ready(req.url))
+        val wrong = XunleiExchange(req)
+        assertEquals("origin", wrong.pageStarted(req.url + "other")?.optString("error"))
+        assertNull(wrong.receive(frame, true, origin, req.url, "ready") { fail("导航失败后不能再发送") })
     }
 
     @Test fun projectRepliesWithoutCredentialsOrForeignDownloads() {

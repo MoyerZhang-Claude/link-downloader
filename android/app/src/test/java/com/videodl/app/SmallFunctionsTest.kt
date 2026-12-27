@@ -265,6 +265,9 @@ class AppUpdateTest {
     /** a 比 b 新吗 */
     @Test
     fun newer() = table(
+        ("2.9.8-preview.1" to "2.9.7") to true, ("2.9.7" to "2.9.8-preview.1") to false,
+        ("2.9.8" to "2.9.8-preview.1") to true, ("2.9.8-preview.1" to "2.9.8") to false,
+        ("2.9.8-preview.10" to "2.9.8-preview.2") to true, ("2.9.8-preview.1" to "2.9.8-preview.1") to false,
         ("2.9.0" to "2.8.1") to true, ("2.8.1" to "2.9.0") to false, ("2.9.0" to "2.9.0") to false,
         ("2.10.0" to "2.9.0") to true, ("2.9.0" to "2.10.0") to false,            // 按数字比，不是按字母比
         ("2.8.1" to "2.8") to true, ("2.8" to "2.8.1") to false, ("2.8.0" to "2.8") to false,

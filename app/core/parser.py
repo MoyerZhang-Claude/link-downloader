@@ -46,6 +46,9 @@ class Parser:
             on_status(url, '排队中（抖音不能解析得太快）')
 
         def fail(url, msg, raw):
+            if isinstance(msg, explain.Why):
+                on_error(url, msg, raw)
+                return
             msg = core.parse_message(msg, raw)
             try:
                 why = explain.explain(url, msg, raw, self.get_settings(), core.login_saved, self.log)
@@ -70,6 +73,8 @@ class Parser:
         logger = core._Logger(self.log)
         extra = extra or {}
         if not extra and self._bili_list(url, settings, on_expand, on_error, on_status):
+            return
+        if not extra and 'pixiv.net' in url.lower() and self._pixiv(url, settings, on_result, on_expand, on_error, on_status, wanted):
             return
         core.ensure_js_runtime(url, settings, (lambda text: on_status(url, text)) if on_status else None, self.log)
         core.site_cookies_fresh(url, self.log)       # 用内置浏览器登录过这个网站：Cookie 有一阵没读了就先刷新
@@ -150,6 +155,37 @@ class Parser:
         if probe:      # 从选集里加入的视频不用再查一遍所属合集
             video.collection = collection.probe(info, url, lambda u: self._flat(u, settings))
         on_result(url, video)
+
+    def _pixiv(self, url, settings, on_result, on_expand, on_error, on_status, wanted):
+        """Pixiv 使用已登录的账号读取。权限不足时保留站点的提示，不转入网页视频嗅探。"""
+        from .. import pixiv, pixiv_lists
+        home = pixiv_lists.match(url)
+        item = None if home else pixiv.match(url)
+        if not (home or item):
+            return False
+        core.site_cookies_fresh(url, self.log)
+        if on_status:
+            on_status(url, '正在读取 Pixiv 主页…' if home else '正在读取 Pixiv 作品…')
+        try:
+            if home:
+                if on_expand is None:
+                    raise pixiv.PixivError('请在解析页打开 Pixiv 主页，勾选需要的作品')
+                col = pixiv_lists.collection(home, settings)
+                if not wanted or wanted():
+                    on_expand(url, col)
+            else:
+                with pixiv.PixivClient(settings, should_stop=(lambda: not wanted()) if wanted else None) as client:
+                    info = pixiv.resolve(client, item)
+                if not wanted or wanted():
+                    on_result(url, self._make(url, info, settings))
+        except pixiv.PixivError as e:
+            why = explain.Why(str(e))
+            if isinstance(e, pixiv.PixivLoginRequired):
+                act = explain.AGAIN if core.login_saved('pixiv.net') else explain.LOGIN
+                why = explain.Why(str(e), '请在软件里登录 Pixiv，登录好会自动重新解析。', act, 'pixiv.net')
+            if not wanted or wanted():
+                on_error(url, why, str(e))
+        return True
 
     def _bili_list(self, url, settings, on_expand, on_error, on_status=None):
         """B站 UP 主主页 / 收藏夹 / 合集 / 系列 / 稍后再看：自己读列表、弹选集窗口（yt-dlp 的这几个提取器慢、

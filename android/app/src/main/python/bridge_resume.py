@@ -20,12 +20,14 @@ def _signature(info, opt):
 def video_resume_token(key, choice):
     from app.history import video_key
     info, opts, idx = results.selection(key, choice)
-    if not info or info.get('is_live') or opts[idx].kind == 'gallery':
+    if not info or info.get('is_live') or opts[idx].kind in ('gallery', 'text'):
         return ''
     row = bridge._history.video_source(key=video_key(info))
     if not row or not row[2]:
         return ''
-    return json.dumps([1, row[0], _hash(row[1:]), _signature(info, opts[idx])])
+    # 抖音还要写上选的是哪几档：只在作品网页里给的，重新解析时说了要它才去拿
+    want = [[fid for fid, _ in opts[idx].streams]] if info.get('extractor_key') == 'DouyinShare' else []
+    return json.dumps([1, row[0], _hash(row[1:]), _signature(info, opts[idx]), *want])
 
 
 def resource(info, fid):
@@ -135,7 +137,7 @@ def video_resume(token, out_dir, callback):
     if callback.is_cancelled():
         return cancelled
     try:
-        version, row_id, source, signature = json.loads(token)
+        version, row_id, source, signature, *want = json.loads(token)
         if version != 1 or type(row_id) is not int:
             return gone
         row = bridge._history.video_source(row_id=row_id)
@@ -144,13 +146,18 @@ def video_resume(token, out_dir, callback):
     except (ValueError, TypeError, OverflowError):
         return gone
     try:
-        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist')
+        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_want=want[0] if want else [])
         raw = fastdl.cancellable(lambda: core.extract(opts, row[2], again=lambda _: not callback.is_cancelled()), callback.is_cancelled)
         info = core.yt().YoutubeDL.sanitize_info(raw, True)
         if info.get('_type') == 'playlist' or info.get('is_live') or video_key(info) != row[1]:
             return gone
         info, options = bridge._phone_options(info)
         opt = next((o for o in options if _signature(info, o) == signature), None)
+        if not opt and want:        # 同样分辨率的这次多了更合适的编码，列表里就没有列它：只拿原来那一档再列一次
+            left = [f for f in info.get('formats') or [] if f.get('format_id') in want[0]]
+            more = bridge._phone_options(dict(info, formats=left))[1] if left else []
+            opt = next((o for o in more if _signature(info, o) == signature), None)
+            options = [*options, opt]
         if callback.is_cancelled():
             return cancelled
         if not opt:

@@ -42,15 +42,18 @@ def collect(info, option=None):
            'author_url': info.get('uploader_url') or info.get('channel_url') or '',
            'id': str(info.get('id') or ''), 'dur': round(_num(info.get('duration')), 1),
            'views': int(_num(info.get('view_count'))), 'likes': int(_num(info.get('like_count'))), 'comments': int(_num(info.get('comment_count'))),
-           'thumb': info.get('thumbnail') or '', 'desc': (info.get('description') or '').strip()[:MAX_DESC],
+           'thumb': info.get('thumbnail') or '', 'desc': (info.get('description') or '').strip(),
            'tags': [str(t) for t in info.get('tags') or [] if t][:MAX_TAGS]}
     ts = _num(info.get('release_timestamp')) or _num(info.get('timestamp'))
     if ts:
         out['pub'] = int(ts)
     elif len(str(info.get('upload_date') or '')) == 8:
         out['date'] = str(info['upload_date'])
-    if out['desc'] in ((info.get('title') or '').strip(), '-', '—'):        # 抖音、快手的简介就是标题；B站 没写简介时是「-」
-        out['desc'] = ''
+    # B站 图文正文和标题相同也保留，下载后仍能复制全文。
+    if info.get('extractor_key') != 'BilibiliOpus' or not info.get('vd_gallery'):
+        out['desc'] = out['desc'][:MAX_DESC]
+        if out['desc'] in ((info.get('title') or '').strip(), '-', '—'):        # 抖音、快手的简介就是标题；B站 没写简介时是「-」
+            out['desc'] = ''
     if out['thumb'].endswith('/transparent.png'):           # B站 很老的视频没有封面，给的是一张透明图
         out['thumb'] = ''
     by_id = {f.get('format_id'): f for f in info.get('formats') or []}
@@ -72,16 +75,21 @@ def parsed(info, platform, url=''):
             {**collect(info), 'desc': info.get('description') or ''})
 
 
-def texts(title, desc):
+def record_texts(rec, meta):
+    """解析卡片和下载历史都带平台和图片张数，旧版记录也能认出 B站 图文。"""
+    return texts(rec.get('title'), (meta or {}).get('desc'), opus=rec.get('platform') == 'B站' and bool(rec.get('count')))
+
+
+def texts(title, desc, *, opus=False):
     """能单独复制的几段：[(叫什么, 内容)]。抖音、快手没有单独的标题，拿文案当标题（换行合成了空格，小红书的还只取前 100 个字）：
     两个是一回事，只留带换行的那份，叫「文案」"""
     title, desc = (title or '').strip(), (desc or '').strip()
-    if desc in ('-', '—'):              # B站没写简介时是「-」
+    if not opus and desc in ('-', '—'):              # B站视频没写简介时是「-」
         desc = ''
     a, b = ' '.join(title.split()), ' '.join(desc.split())
     if b and (a == b or len(a) >= 100 and b.startswith(a)):
-        return [('文案', desc)]
-    return [(name, text) for name, text in (('标题', title), ('简介', desc)) if text]
+        return [('文字内容' if opus else '文案', desc)]
+    return [(name, text) for name, text in (('标题', title), ('文字内容' if opus else '简介', desc)) if text]
 
 
 def length(sec):
@@ -147,8 +155,8 @@ def rows(rec, meta=None, media=None, where=''):
     add('文件位置', where or rec.get('filepath'), 'path')
     add('原链接', rec.get('url'), 'url')
     add('标签', '、'.join(meta.get('tags') or []))
-    for name, text in texts(rec.get('title'), meta.get('desc')):
-        if text != (rec.get('title') or '').strip():        # 标题在最上面，和它一样的不再写一遍
+    for name, text in record_texts(rec, meta):
+        if name == '文字内容' or text != (rec.get('title') or '').strip():
             add(name, text, 'long')
     return out
 

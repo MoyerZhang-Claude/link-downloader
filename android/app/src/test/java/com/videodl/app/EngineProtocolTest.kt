@@ -49,9 +49,8 @@ class EngineProtocolTest {
                 "progress" -> e.getJSONObject("data").getJSONArray("items")
                 "ready" -> e.getJSONObject("data").getJSONObject("settings")
                 "cleanupWarning" -> {
-                    val message = cleanupWarning(e.getJSONObject("data"))
-                    assertTrue(message.contains("迅雷云盘") && message.contains("1 项") && message.contains("2 项"))
-                    assertTrue(message.contains("重试") && message.contains("保留"))
+                    val message = cleanupWarning(e.getJSONObject("data"), mutableSetOf())
+                    assertTrue(message, message.contains("迅雷云盘有 1 份") && message.contains("再试") && message.contains("留在迅雷云盘"))
                 }
                 "xunleiWeb" -> {
                     val data = e.getJSONObject("data")

@@ -154,12 +154,16 @@ def summary(col):
     """列表卡片 / 解析记录里的一行说明：「投稿视频 305 个 · 共 19 个列表」「51 个视频」"""
     entries = col.get('entries') or []
     srcs = col.get('sources') or []
-    if col.get('posts') and col.get('source', '').startswith('douyin:'):
+    if col.get('source', '').startswith('pixiv:'):
+        title = next((x['label'] for x in srcs if x['key'] == col['source']), '作品')
+        if col.get('private'):
+            return title
+        total = (col.get('posts') or {}).get('total')
+        return f'{title}已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
+    if col.get('posts') and col.get('source', '').startswith(('douyin:', 'up:', 'opus:')):
         total = col['posts']['total']
-        return f'作品已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
-    if col.get('posts') and col.get('source', '').startswith('up:'):
-        total = col['posts']['total']
-        return f'投稿已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
+        what = {'douyin': '作品', 'up': '投稿视频', 'opus': '图文投稿'}[col['source'].partition(':')[0]]
+        return f'{what}已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
     if len(srcs) > 1:
         cur = next((x for x in srcs if x.get('key') == col.get('source')), srcs[0])
         n = cur.get('count') or len(entries)
@@ -171,6 +175,9 @@ def summary(col):
 
 def post_page(source, cursor, seen, proxy=None):
     """选集只接收当前这一页，调用方确认没有停止后再追加。"""
+    if source['key'].startswith('pixiv:'):
+        from . import pixiv_lists
+        return pixiv_lists.post_page(source, cursor, seen, proxy=proxy)
     if source['key'].startswith('douyin:'):
         from . import douyin_posts
         return douyin_posts.more(source['uid'], cursor, seen)

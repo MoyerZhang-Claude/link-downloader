@@ -30,6 +30,102 @@ class TgLinkKeyTest {
         assertNotEquals(waiting("t.me/+Code_abC"), waiting("t.me/+CODE_ABC"))
     }
 
+    @Test fun protectedRowsAreVisibleButNotPicked() {
+        val s = TgShare(1, JSONObject().put("url", "https://t.me/example_bot"), 1)
+        s.state = "list"
+        val locked = s.mergeItem(JSONObject().put("id", "7").put("kind", "video").put("protected", true)
+            .put("name", "ignore.mp4").put("thumb", "data:image/jpeg;base64,ZmFrZQ==")
+            .put("title", "演出预告").put("caption", "星期六").put("duration", 80).put("size", 78041))
+        val video = s.mergeItem(JSONObject().put("id", "6").put("kind", "video").put("name", "演出.mp4"))
+        s.items["video"] = androidx.compose.runtime.mutableStateListOf(locked, video)
+        s.selectKind("video")
+        s.filter = "星期六"
+        assertEquals(listOf(locked), s.visible())
+        assertEquals("", locked.name)
+        assertEquals(null, locked.thumb)
+        assertEquals(80, locked.duration)
+        s.setAll(true)
+        assertEquals(false, locked.checked)
+        assertEquals(false, s.readyForBatch)
+        s.filter = ""
+        s.setAll(true)
+        assertEquals(true, video.checked)
+        assertEquals(false, locked.checked)
+        assertEquals(true, s.readyForBatch)
+        s.only(locked)
+        assertEquals(true, video.checked)
+        // 即便旧界面残留了勾选状态，下载入口也必须过滤。
+        locked.checked = true
+        assertEquals(listOf(video), s.picked())
+        s.batchIds.add(1)
+        assertEquals(false, s.readyForBatch)
+        s.batchIds.clear()
+        s.setAll(false)
+        assertEquals(false, s.readyForBatch)
+    }
+
+    @Test fun newlyProtectedMessageIsReplacedAcrossTabs() {
+        val s = TgShare(2, JSONObject(), 1)
+        s.state = "list"
+        val raw = JSONObject().put("id", "25").put("kind", "photo").put("name", "sample.jpg")
+        val first = s.mergeItem(raw)
+        first.checked = true
+        s.items["photo"] = androidx.compose.runtime.mutableStateListOf(first)
+        s.items["file"] = androidx.compose.runtime.mutableStateListOf(s.mergeItem(raw))
+        assertEquals(listOf(first), s.picked())
+        val locked = s.mergeItem(raw.put("protected", true))
+        assertEquals(true, locked.isProtected)
+        assertEquals(false, first.checked)
+        assertEquals(listOf(locked), s.list("photo"))
+        assertEquals(listOf(locked), s.list("file"))
+        s.only(first)
+        assertEquals(false, s.readyForBatch)
+        assertEquals(emptyList<TgItem>(), s.picked())
+    }
+
+    @Test fun removedMessageLeavesNoSelectionWhenReplyArrives() {
+        val s = TgShare(2, JSONObject(), 1)
+        s.state = "list"
+        val item = s.mergeItem(JSONObject().put("id", "8").put("name", "sample.mp4"))
+        val other = s.mergeItem(JSONObject().put("id", "7"))
+        s.items["post"] = androidx.compose.runtime.mutableStateListOf(item)
+        s.items["video"] = androidx.compose.runtime.mutableStateListOf(item, other)
+        s.selectKind("post")
+        s.only(item)
+        s.adding = true
+        s.removeItems(setOf("8"), "video")
+        assertEquals("video", s.kind)
+        assertEquals(listOf(other), s.list())
+        assertEquals(emptyList<TgItem>(), s.list("post"))
+        assertEquals(null, s.byId["8"])
+        assertEquals(false, item.checked)
+        assertEquals(false, s.finishAdding(3L, listOf(item)))
+        assertEquals("", item.state)
+        assertEquals(listOf(3L), s.batchIds.toList())
+    }
+
+    @Test fun refreshWaitsForReceiptAndKeepsEarlierProgress() {
+        val s = TgShare(3, JSONObject(), 1)
+        s.state = "list"
+        val item = s.mergeItem(JSONObject().put("id", "8").put("name", "sample.mp4"))
+        s.items["video"] = androidx.compose.runtime.mutableStateListOf(item)
+        s.only(item)
+        s.adding = true
+        assertEquals(true, s.deferOpen())
+        assertEquals(true, s.deferOpen())
+        assertEquals(false, s.readyForBatch)
+        item.state = TaskStatus.DONE
+        assertEquals(true, s.finishAdding(4L, listOf(item)))
+        assertEquals(false, s.adding)
+        assertEquals(false, s.deferOpen())
+        assertEquals(TaskStatus.DONE, item.state)
+        assertEquals(false, item.checked)
+        assertEquals(listOf(4L), s.batchIds.toList())
+        s.adding = true
+        assertEquals(false, s.finishAdding(null, emptyList()))
+        assertEquals(false, s.adding)
+    }
+
     @Test fun privateChatsRequireExplicitSelectionAndNeverBecomeLinks() {
         val chat = JSONObject().put("kind", "private").put("token", "first").put("title", "示例")
         val rows = JSONArray().put(chat).put(JSONObject().put("kind", "private").put("token", "second"))

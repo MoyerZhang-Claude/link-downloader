@@ -7,7 +7,7 @@ class QualityOption:
     label: str             # 下拉框显示
     tag: str               # 写入文件名，如 1080p60
     format: str            # yt-dlp 格式选择器
-    kind: str              # video / audio / image
+    kind: str              # video / audio / image / text
     res: int = 0           # 短边像素，用于排序和「全部设为」
     size: int = 0          # 预估字节数
     streams: list = field(default_factory=list)   # [(format_id, 预估大小)]
@@ -203,6 +203,41 @@ def is_gallery(info):
     return bool((info or {}).get('vd_gallery'))
 
 
+def is_novel(info):
+    return (info or {}).get('extractor_key') == 'PixivNovel' and bool(info.get('vd_novel'))
+
+
+def _locked_chapters(novel):
+    """系列里当前账号看不了的有几章（作者没有公开的，下载时跳过）"""
+    return novel.get('total', novel['count']) - novel['count']
+
+
+def novel_tag(novel):
+    """「TXT · 4 章」。有看不了的写明一共几章：放出新的一章、又收起一章旧的，能看的还是这么多，不能当成下载过"""
+    if novel['kind'] != 'series':
+        return 'TXT'
+    total = f'（共 {novel["total"]} 章）' if _locked_chapters(novel) else ''
+    return f'TXT · {novel["count"]} 章{total}'
+
+
+def novel_saved(info, skipped):
+    """下载时是按那一刻能看的下的，和解析时看到的可能差几章。skipped：实际跳过了哪几章。
+    返回章数改对了的信息，没有变化就原样返回"""
+    book = info['vd_novel']
+    total = book.get('total', book['count'])
+    count = total - len(skipped)
+    return info if count == book['count'] else {**info, 'vd_novel': {**book, 'count': count, 'total': total}}
+
+
+def novel_summary(info):
+    novel = info['vd_novel']
+    if novel['kind'] == 'series':
+        state = '已完结' if novel.get('is_concluded') else '连载中'
+        part = f'能看 {novel["count"]} 章，共 {novel["total"]} 章' if _locked_chapters(novel) else f'{novel["count"]} 章'
+        return f'小说系列 · {part} · {state}'
+    return '小说 · 单章' if novel.get('series_id') else '小说 · 单篇'
+
+
 def gallery_summary(info):
     """卡片 / 解析记录上的一句话：「17 张图片」「4 张图片 · 2 段实况」"""
     imgs = (info or {}).get('vd_gallery') or []
@@ -212,6 +247,8 @@ def gallery_summary(info):
 
 def short_summary(info, options, length=''):
     """卡片 / 解析记录上的一句话：「12:34 · 最高 1080P」「17 张图片」「GIF 动图」。length：时长文字"""
+    if is_novel(info):
+        return novel_summary(info)
     if is_gallery(info):
         return gallery_summary(info)
     if (info or {}).get('vd_gif'):
@@ -223,7 +260,10 @@ def short_summary(info, options, length=''):
 
 
 def preview_note(info):
-    """要会员的歌，网页只给一段试听：下载前就说清楚。别的是空的"""
+    """要会员的歌，网页只给一段试听；小说系列里有几章看不了：下载前就说清楚。别的是空的"""
+    if is_novel(info):
+        n = _locked_chapters(info['vd_novel'])
+        return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
     text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
     part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')
     return f'这首歌要会员才能听整首，下载下来只有一段试听：{part}（整首 {full}）' if full else ''
@@ -244,9 +284,10 @@ def gallery_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     if lives:
         opts.append(QualityOption(label=' · '.join(x for x in (f'{pics} + {lives} 段实况视频', ext) if x),
                                   tag=GALLERY_TAG, format='gallery+live', kind='gallery', streams=[('gallery', 0)]))
+    tag = f'原图 · {n} 张' if info.get('extractor_key') == 'Pixiv' else GALLERY_TAG
     opts.append(QualityOption(label=' · '.join(x for x in (pics + ('（不要实况视频）' if lives else ''), ext,
                                                           (f'最大 {dim}' if n > 1 else dim) if dim else '') if x),
-                              tag=GALLERY_TAG, format='gallery', kind='gallery', streams=[('gallery', 0)]))
+                              tag=tag, format='gallery', kind='gallery', streams=[('gallery', 0)]))
     rest = [f for f in info.get('formats') or [] if f.get('format_id') != 'gallery']
     if rest:
         more = build_options({**info, 'formats': rest, 'vd_gallery': None}, codec_pref, merge_audio, hdr)
@@ -275,6 +316,12 @@ def gif_options(info):
 def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     """merge_audio：限制哪些音轨可以和视频合并（手机版：MP4 只能配 AAC）；所有音轨仍会列在「仅音频」里。
     hdr=False：不列 HDR / 杜比视界版本（设置里关掉「解析 HDR 版本」）。"""
+    if is_novel(info):
+        book = info['vd_novel']
+        scope = '单章' if book.get('series_id') else '单篇'
+        if book['kind'] == 'series':
+            scope = f'能看的 {book["count"]} 章' if _locked_chapters(book) else '整本'
+        return [QualityOption(label=scope + ' TXT', tag=novel_tag(book), format='txt', kind='text')]
     if info.get('vd_gallery'):
         return gallery_options(info, codec_pref, merge_audio, hdr)
     if info.get('vd_gif'):

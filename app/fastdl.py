@@ -53,6 +53,10 @@ class Broken(DownloadFailed):
     """连上了，可是数据没给完就断了，一直这样。等一会儿再试可能就好了"""
 
 
+class Starved(Broken):
+    """每次都连得上，就是一直不给剩下的数据（见 GIVE_UP）"""
+
+
 class RangeUnsupported(DownloadFailed):
     """探测时说支持分段，真下载时却不按分段给（返回 200 和整个文件）：调用方可以改用单连接下载"""
 
@@ -168,10 +172,10 @@ class Pace:
             known = sorted(self._speeds)
         return known[len(known) * 3 // 4] if len(known) >= 3 else 0
 
-    def crawling(self, speed, left, age):
+    def crawling(self, speed, left, age, usual=0):
         """这条连接是不是慢得离谱：照现在的速度，剩下的要等很久，另开一条早就下完了。
-        网络本来就慢、大家都慢的不算；还没有可比的，慢到一秒几 KB、又等了十秒才算"""
-        usual = self.usual()
+        网络本来就慢、大家都慢的不算；还没有可比的，慢到一秒几 KB、又等了十秒才算。usual：和这个速度比，不给就和平常的比"""
+        usual = usual or self.usual()
         if not usual:
             return age >= CRAWL_WAIT and speed < CRAWL
         return speed < usual / 4 and left > speed * max(4.0, 4 * (left / usual + 1))
@@ -621,6 +625,11 @@ STALL = 4.0                 # 下着下着没有数据了：等这么久就换�
 STALL_FIRST = 8.0           # 刚连上、还没收到过数据的多等一会儿（走代理时几秒才有回应很正常）；换了还没有，每次再多等一倍
 STALL_MAX = 20.0
 SPARE_WAIT = 2.5            # 一条连接连着慢这么多秒才另开一条；换过还慢，下次多看一倍的时间
+GIVE_UP = 60.0              # 服务器每次都有回应、就是不给新数据（前三条连接要等 8、16、20 秒，得比它们加起来久）：当成断开，由外面按次数重试，最后报错，不一直换下去
+CROWD = 16 * KB             # 平均每条连接一秒不到这么多，又有一直等不到数据的：网太慢，开多了互相抢，谁都收不到。先少开几条，快起来再加回去
+MORE_WAIT = 30.0            # 少开了以后一直不快，隔这么久加一条试试
+DEAF = 60.0                 # 有好几个地址时，没有回应的那个隔这么久才再试：每试一次要白等好几秒
+TRY_GAP = 10.0              # 所有连接都慢得离谱时，隔这么久换一遍看看是不是每条都被卡住了；没用的话下次隔一倍，最多 6 倍
 SPARE_MAX = 3               # 分片视频：一片最多另开几回
 SPARE_RACE = 4.0            # 新的一条开始有数据以后，这么多秒还追不上旧的就不要它
 SPARES = 4                  # 一个任务同时最多多开几条
@@ -631,10 +640,10 @@ FRONT_CHUNK = 8 * MB        # 不能用稀疏文件的磁盘（U 盘、移动硬
 
 class _Seg:
     """文件里 [start, end) 这一段，前 done 个字节已经写进文件。writing：正在写的数据的结束位置（拆分要从它之后劈）。
-    want：正在等服务器给多少字节；patience：还没收到过数据时最多等几秒；by：负责它的连接；
-    mark、seen：从什么时候、收到多少起算现在的速度；hold：看多少秒才下结论"""
-    __slots__ = ('start', 'end', 'done', 'writing', 'busy', 'fetch_start', 'recv', 'last_recv', 'want', 'patience', 'by',
-                 'mark', 'seen', 'hold')
+    want：正在等服务器给多少字节；first：什么时候开始有数据的；patience：还没收到过数据时最多等几秒；by：负责它的连接；
+    mark、seen：从什么时候、收到多少起算现在的速度；hold：看多少秒才下结论；trial：试着多开的那条在下（见 _try_more）"""
+    __slots__ = ('start', 'end', 'done', 'writing', 'busy', 'fetch_start', 'recv', 'last_recv', 'want', 'first', 'patience', 'by',
+                 'mark', 'seen', 'hold', 'trial')
 
     def __init__(self, start, end, done=0):
         self.start, self.end, self.done = start, end, done
@@ -644,9 +653,11 @@ class _Seg:
         self.recv = 0
         self.last_recv = 0.0
         self.want = 0
+        self.first = 0.0
         self.patience = STALL_FIRST
         self.by = None
         self.mark, self.seen, self.hold = 0.0, 0, SPARE_WAIT
+        self.trial = False
 
     def pos(self):
         return self.start + self.done
@@ -657,13 +668,15 @@ class _Seg:
     def splittable(self):
         return self.end - max(self.pos(), self.writing)
 
-    def stuck(self, now):
-        """连着，但是等得太久了。一块数据要收完才算收到，网速很慢时一块本来就要好几秒：等到平常的 4 倍才算"""
+    def stuck(self, now, reply=0.0):
+        """连着，但是等得太久了。网速很慢时几条连接轮流才有数据，隔十几秒很平常：等到平常收 16 KB 的 4 倍才算。
+        reply：平常几秒才有回应。延迟很大的网络，数据也是隔这么久才来一阵"""
         if not self.busy or not self.fetch_start or self.writing:
             return False
         limit = self.patience
         if self.recv:
-            limit = max(STALL, 4 * self.want * max(self.last_recv - self.fetch_start, 0.001) / self.recv)
+            size = max(self.want, min(self.recv, 16 * KB))
+            limit = max(STALL, min(reply, STALL_MAX), 4 * size * max(self.last_recv - self.fetch_start, 0.001) / self.recv)
         return now - self.last_recv >= limit
 
 
@@ -765,18 +778,24 @@ class FastDownloader:
         self.stalls = 0                 # 卡死了、换掉的连接数（日志用）
         self._lock = threading.Lock()
         self._pace = Pace()
+        self._best = self._try_at = 0.0         # 平常最快的时候一条一秒多少；都慢下来以后，下次什么时候换一遍试试
+        self._gap, self._tried, self._try_done = TRY_GAP, 0.0, 0        # 隔多久；上次是什么时候换的、那时一共下了多少
         self._samples = collections.deque()   # (时间, 累计字节) 用来算速度
         self._last_report = 0.0
         self._last_save = 0.0
         self._error = None
         self._segs = []
         self._fatal = None
-        self._alive = 0
+        self._alive = 0                 # 最多开几条。服务器不喜欢太多连接时会减少
         self._live = 0                  # 正在干活的连接（不算卡死了、不等它的）
         self._zombies = 0               # 不等它了、但是还没醒过来的连接
         self._idle = threading.Event()  # 干活的连接都结束了
         self._written = threading.Event()  # 最后一块已写完，叫醒等着领活的连接
-        self._last_data = 0.0
+        self._last_data = self._answered = 0.0          # _answered：上次有服务器回应（给数据、拒绝都算）的时间，断网时不会变
+        self._refused = None                            # 上次有新数据以后，最近一次被拒绝时说的什么
+        self._reply = 0.0               # 平常从开始请求到有数据要几秒
+        self._deaf = []                 # 每个地址：到什么时候为止先不用；已经过去的，是上次没给数据的时间
+        self._fed = set()               # 现在好好的地址（第几个）：给过数据，后来也没有变坏（见 _lost）
         self._run_start = 0.0
         self._run_done = 0
 
@@ -992,6 +1011,8 @@ class FastDownloader:
         with self._lock:
             if not force and now - self._last_save < 1.0:
                 return
+            if self.total - sum(s.remaining() for s in self._segs) != self.done:
+                return                  # 对不上：有一段漏了。不能存，不然接着下的时候以为那段早就有了。留着上次对得上的
             self._last_save = now
             segs = [[s.start, s.end, s.done] for s in self._segs if s.remaining() > 0]
             total = self.total
@@ -1082,6 +1103,7 @@ class FastDownloader:
                 n, part = total // FRONT_CHUNK, FRONT_CHUNK
             segs = [_Seg(i * part, total if i == n - 1 else (i + 1) * part) for i in range(n)]
         self._segs = segs
+        self._deaf, self._fed = [0.0] * len(self.urls), set()
         self.done = total - sum(s.remaining() for s in segs)
         self._run_start, self._run_done = time.monotonic(), self.done
         self._fatal = None
@@ -1096,7 +1118,7 @@ class FastDownloader:
         self._save_state(force=True)
         if self._fatal:
             raise self._fatal
-        if any(s.remaining() > 0 for s in self._segs):
+        if self.done < total or any(s.remaining() > 0 for s in self._segs):
             if self.is_cancelled():
                 raise Cancelled()
             raise DownloadFailed(f'下载不完整（{self.done}/{total}）')
@@ -1110,37 +1132,122 @@ class FastDownloader:
 
     def _watch(self):
         """等所有连接干完活。哪条卡死了、慢得离谱就另开一条接着下它剩的；停下时还在等数据的最多再给 1 秒，不等它们超时。"""
-        stop_at = told = 0.0
+        stop_at = told = tried = 0.0
+        mark, moved = self.done, time.monotonic()
+        flow, changed, goal = collections.deque([(moved, mark)]), moved, 0.0    # 最近几秒一共收到多少；上次加减连接的时间；快到多少说明上次没白加
+        try_at, gap = moved + CRAWL_WAIT, TRY_GAP       # 一直都很慢时：什么时候多开一条试试，没用的话再隔多久
         while not self._idle.wait(0.2):
             now = time.monotonic()
+            flow.append((now, self.done))
+            while now - flow[1][0] > STALL_FIRST:
+                flow.popleft()
+            speed = (self.done - flow[0][1]) / (now - flow[0][0])
+            if self.done - mark >= GOT_SOME or now - self._answered > GIVE_UP / 2:      # 后一种：断网了、电脑睡了一觉，等它有回应了再从头数
+                mark, moved, self._refused = self.done, now, None
+            elif now - moved > GIVE_UP and not self._stopping():
+                self._fatal = self._refused or Starved('一直收不到剩下的数据（网太慢，或者服务器不给）：过一会儿点重试会接着下，一直这样就换一个清晰度')
             stopping = self._stopping()
             if stopping:
                 stop_at = stop_at or now + 1.0
+            elif self.done >= self.total:       # 都下完了：还在等回应的，活已经被别的连接干了，不等它们
+                stopping, stop_at = True, now
+            if stopping:
+                self._written.set()             # 断了、隔几秒再连的马上醒过来结束
             fresh = []
             with self._lock:
                 for s in list(self._segs):
                     if stopping:
                         if now >= stop_at and s.busy and s.fetch_start and not s.writing:
                             self._drop(s)
-                    elif ((stuck := s.stuck(now)) or self._crawls(s, now)) and self._zombies < 3 * self.connections:
-                        self._live += 1
-                        url_i = s.by.url_i + 1
+                    elif s.trial and not s.recv and self._live > 1 and s.stuck(now, self._reply):
+                        self._give_back(self._drop(s))
+                    elif ((stuck := s.stuck(now, self._reply)) or self._crawls(s, now)) and self._zombies < max(24, 3 * self.connections):
+                        i = s.by.url_i % len(self.urls)
+                        if stuck and not s.recv:
+                            nobody = self._last_data <= s.fetch_start       # 大家都没有数据：不能怪它（多半是断网了），只记下来，下次先问别的
+                            if nobody and s.patience > STALL_FIRST:
+                                self._lost(i, now)
+                            self._deaf[i] = now + (0 if nobody and (i in self._fed or not self._fed) else DEAF)
+                        url_i = self._next(i, not stuck)
+                        # 另开一条，还是少开一条。有好的地址就换过去；谁都没数据时先当成断网，平常一两秒就有回应的先当成就这条没连好，照样另开；
+                        # 等得更久还没有才算网太慢
+                        again = (not stuck or bool(s.recv) or self._deaf[url_i] <= now < self._deaf[i] or self._live <= 1 or speed >= CROWD * self._live
+                                 or s.patience <= STALL_FIRST and (not speed or self._reply < STALL_FIRST / 4))
+                        if not again and s.patience < min(2 * self._reply, STALL_MAX):
+                            s.patience = min(2 * self._reply, STALL_MAX)        # 平常就要等这么久的：接着等，先不少开
+                            continue
+                        self._live += again
                         rest = self._drop(s)
-                        rest.busy = True
+                        rest.busy = again
                         if stuck:
                             if not s.recv:
                                 rest.patience = min(2 * s.patience, STALL_MAX)
                             self.stalls += 1
                         else:
-                            rest.hold = 2 * s.hold
+                            rest.hold = min(2 * s.hold, STALL_MAX)
                             self.switches += 1
-                        fresh.append((url_i, rest))
+                        if again:
+                            fresh.append((url_i, rest))
+                        else:
+                            changed, goal = now, float('inf') if speed else 0.0
                 quiet = not stopping and now - self._last_data >= STALL and not any(s.writing for s in self._segs)
+                if not speed:
+                    changed, try_at = now, max(try_at, now + CRAWL_WAIT)        # 有数据了再从头看
+                    if not stopping and 0 < self._live < min(3, self._alive) and now - tried > STALL_FIRST:
+                        # 断网了：错开着多试一两条，网一好总有一条正好赶上，不用等仅剩的那条到点
+                        fresh.append((self._live, None))
+                        self._live += 1
+                        tried = now
+                elif not stopping and 0 < self._live < self._alive:
+                    if not goal and speed >= min(CROWD, self._pace.usual() / 2 or CROWD) * self._live:      # 断网时少开的，网好了一起加回去
+                        more = self._alive
+                    elif speed >= CROWD * (self._live + 1) or now - changed > MORE_WAIT:
+                        more = 1
+                    else:       # 有的服务器每条连接只给一点点，开得多才快：加一倍试试，真的快了接着加；没快的隔半分钟再加一条
+                        more = self._live if now - changed > STALL_FIRST and speed >= goal else 0
+                    more = min(more, self._alive - self._live)
+                    if more:
+                        changed, goal = now, speed * (1 + more / self._live / 2)
+                        fresh += [(self._live + i, None) for i in range(more)]
+                        self._live += more
+                elif speed >= 4 * CRAWL * self._live:       # 快过一下：再慢下来多半是又被卡住了，马上再试
+                    try_at, gap = now, TRY_GAP
+                elif (not stopping and now >= try_at and self._best < 2 * CRAWL and speed < CRAWL * self._live
+                      and self._reply < STALL_FIRST / 2 and self.total - self.done > 30 * speed):       # 平常好几秒才有回应的是真慢，不去试
+                    fresh += self._try_more()
+                    try_at, gap = now + gap, min(2 * gap, 6 * TRY_GAP)
             for url_i, seg in fresh:
                 self._start(url_i, seg)
             if quiet and self.on_stall and told != self._last_data:     # 卡死了在换，或者服务器忙、断了在重试
                 told = self._last_data
                 self.on_stall()
+
+    def _try_more(self):
+        """从一开始每条就都只有一秒几 KB（调用时拿着锁）：也许是网慢，也许是开头那几条被卡住了（换了代理的节点，老的连接还走老的）。
+        多开一条试试，分一半给它，原来的不动：换掉的话，网慢时白白重连一次。真的快了，它下完会去接别人剩下的。
+        已经多开着一条的，换掉最后开的那条。返回要开的（第几个地址、哪一段）"""
+        busy = [s for s in self._segs if s.busy and s.recv and not s.writing]
+        if not busy:
+            return []
+        if self._live > self._alive:
+            s = max(busy, key=lambda s: s.fetch_start)
+            rest = self._drop(s)
+        else:
+            s = max(busy, key=lambda s: s.splittable())
+            rest = _Seg(s.end - s.splittable() // 2, s.end)
+            s.end = rest.start
+            self._segs.append(rest)
+        rest.busy = rest.trial = True
+        self._live += 1
+        return [(self._next(s.by.url_i, True), rest)]
+
+    def _give_back(self, seg):
+        """试着多开的那条没有连上（调用时拿着锁）：它那一段还给前面那条，那条的请求本来就要到结尾，接着收就行。
+        前面那条已经收完了的，留着谁有空谁下"""
+        before = next((s for s in self._segs if s.busy and s.end == seg.start and s.splittable() > 0), None)
+        if before:
+            before.end = seg.end
+            self._segs.remove(seg)
 
     def _crawls(self, s, now):
         """还有数据，但是比平常慢得离谱（调用时拿着锁）。大家本来就慢的不算，见 Pace.crawling"""
@@ -1148,11 +1255,25 @@ class FastDownloader:
             return False
         if not s.recv:
             s.mark = now            # 收到第一块才开始算：连得慢不等于下得慢，一直没有数据的归 stuck 管
-        if now - s.mark < s.hold:
+        usual = self._pace.usual()
+        # 平常一条就一秒不到 16 KB 的：数据一阵一阵地来，看几秒分不出谁慢，换了只是又多连一次。看够平常收 64 KB 的时间，最多 20 秒
+        if now - s.mark < max(s.hold, min(self._reply, STALL_MAX), min(4 * CROWD / usual, 20.0) if 0 < usual < CROWD else 0):
             return False
-        size, speed = s.recv - s.seen, (s.recv - s.seen) / (now - s.mark)
-        slow = speed < self.slow_bps and self._pace.crawling(speed, s.remaining(), now - s.fetch_start)
-        self._pace.add(size, now - s.mark, 4 if s.hold > SPARE_WAIT else 1)     # 换过的还这么慢：现在就是这个速度，记重一点，别的不用再试
+        size, speed, left, age = s.recv - s.seen, (s.recv - s.seen) / (now - s.mark), s.remaining(), now - s.first
+        warming = self._warming(s, now)
+        slow = not warming and speed < self.slow_bps and self._pace.crawling(speed, left, age)
+        if usual >= self._best / 2:
+            self._best, self._gap = max(usual, self._best), TRY_GAP
+        elif not slow and not warming and speed < self.slow_bps and self._pace.crawling(speed, left, age, self._best):
+            # 大家都比以前慢得多：也许是网慢了，也许是每条都被卡住了。隔一阵子每条都换一次试试；换完一下子多了很多，说明新开的能快，接着换
+            if self.done - self._try_done >= max(self._best / 2, 4 * speed * self._live * (now - self._tried)):
+                self._try_at, self._gap = now, TRY_GAP
+            if now >= self._try_at:
+                self._tried, self._try_done, self._try_at, self._gap = now, self.done, now + self._gap, min(2 * self._gap, 6 * TRY_GAP)
+            slow = s.fetch_start < self._tried
+        self._pace.add(size, now - s.mark, 4 if s.hold > SPARE_WAIT and not s.seen else 1)      # 刚换过来的还这么慢：现在就是这个速度，记重一点，别的不用再试
+        if not slow:
+            s.hold = SPARE_WAIT         # 换好了，以后照常看。不还原的话越换越迟钝，要看一分多钟才下结论
         s.mark, s.seen = now, s.recv
         return slow
 
@@ -1161,13 +1282,43 @@ class FastDownloader:
         cur = s.end - s.splittable()
         rest = _Seg(cur, s.end)
         s.end = cur
-        s.by.dropped = True
-        s.by.file.close()           # 不然文件一直被它占着，下完了改不了名
         self._segs.remove(s)
         self._segs.append(rest)
+        self._leave(s.by)
+        return rest
+
+    def _leave(self, conn):
+        """这条连接不算数了（调用时拿着锁），它的线程什么时候结束都行"""
+        conn.dropped = True
+        conn.file.close()           # 不然文件一直被它占着，下完了改不了名
         self._zombies += 1
         self._gone()
-        return rest
+
+    def _lost(self, i, now):
+        """第 i 个地址现在不行了（马上就拒绝，或者大家都没有数据、又接连两次没等到回应）：以前给过数据，也不能再当它是好的。
+        一个好的都没有了，先不用的那些也得再问"""
+        self._fed.discard(i)
+        if not self._fed:
+            self._deaf = [min(at, now) for at in self._deaf]
+
+    def _next(self, i, slow=False):
+        """第 i 个地址不行，换哪个：没有别的可用才接着用它。slow：它还能用，只是嫌慢"""
+        k, now = self._pick(i + 1, i % len(self.urls), slow), time.monotonic()
+        if slow and now - DEAF < self._deaf[k] <= now:
+            self._deaf[k] = now + STALL_FIRST       # 刚刚还没有回应的：先让这一条去试，有数据了别的再跟过去，不要大家一起白等
+        return k
+
+    def _pick(self, first, using=None, slow=False):
+        """从第 first 个起按顺序挑一个地址。刚刚没有回应过的排后面，先不用的（_deaf）更后面，其中从来没给过数据的最后。
+        只按顺序挑不行：剩最后一点时总是去问第一个，它要是一直不回应，就永远停在 99%。
+        嫌慢要换的（slow），刚刚没有回应过的也试：也许只是断了一阵网，不试的话网好了还一直用慢的"""
+        n, now = len(self.urls), time.monotonic()
+
+        def rank(k):
+            k %= n
+            at = now if k == using and self._deaf[k] <= now else self._deaf[k]
+            return at > now and k not in self._fed, at if at > (now if slow else now - DEAF) else 0
+        return min(range(first, first + n), key=rank) % n
 
     def _gone(self):
         """少了一条干活的连接（调用时拿着锁）"""
@@ -1206,28 +1357,44 @@ class FastDownloader:
                 cur = s.end - s.splittable()
                 ns = _Seg(cur, s.end)
                 ns.busy = True
+                if not s.recv:
+                    ns.patience = min(2 * s.patience, STALL_MAX)
                 s.end = cur                 # 慢连接写完手头这一块就停
                 self._segs.append(ns)
                 self.steals += 1
                 return ns
             return _WAIT
 
+    def _warming(self, s, now):
+        """刚开始有数据：速度是一个来回一个来回涨起来的，延迟越大涨得越久。这时候慢很正常，换一条又要从头涨，越换越慢"""
+        return 0 < s.recv < MB and now - s.first <= 5 * self._reply
+
     def _straggler(self):
+        """拖后腿的那条连接的那一段。接手的也要从头等服务器回应：算下来不会更快的不接。
+        还在等回应的，接手等于再要一份：原来那条接着等，谁先等到归谁（见 _fetch），接了几次的隔久一点再接"""
         now = time.monotonic()
         elapsed = now - self._run_start
         if elapsed <= 0:
             return None
-        avg = (self.done - self._run_done) / elapsed / max(1, self._alive)
+        avg = (self.done - self._run_done) / elapsed / max(1, self._live)
         worst, worst_speed = None, 0.0
         for s in self._segs:
-            if not s.busy or not s.fetch_start or s.splittable() < STEAL_MIN_BYTES:
+            if not s.busy or not s.fetch_start or s.splittable() < (STEAL_MIN_BYTES if s.recv else 1):
                 continue
-            age = now - s.fetch_start
-            if age < STEAL_MIN_AGE:
-                continue
-            speed = s.recv / age
-            idle = now - (s.last_recv or s.fetch_start) > STEAL_IDLE
-            if (idle or speed < avg / 4) and (worst is None or speed < worst_speed):
+            if not s.recv:
+                # 平常很快就有回应的，隔 3 秒就再要一份；本来就慢的，越隔越久
+                if now - s.fetch_start < min(STEAL_MIN_AGE * s.patience / STALL_FIRST, max(STEAL_MIN_AGE, 4 * self._reply)):
+                    continue
+                speed = 0.0
+            else:
+                age = now - s.first
+                if age < STEAL_MIN_AGE or self._warming(s, now):
+                    continue
+                speed = s.recv / age
+                worth = self._reply if speed < avg / 4 else max(2 * self._reply, 5)     # 只慢一点的，要能早好几秒才接：估得不准，接手的也不一定更快
+                if now - s.last_recv <= max(STEAL_IDLE, self._reply) and (speed >= avg or s.splittable() * (1 / speed - 1 / avg) <= worth):
+                    continue
+            if worst is None or speed < worst_speed:
                 worst, worst_speed = s, speed
         return worst
 
@@ -1239,11 +1406,14 @@ class FastDownloader:
             seg.fetch_start = 0.0
             if seg.remaining() <= 0 and seg in self._segs:
                 self._segs.remove(seg)
+            elif seg.trial and not seg.recv and seg in self._segs:
+                self._give_back(seg)
+            seg.trial = False
 
     def _worker(self, n, seg=None):
         """一条连接。seg：接着下卡死的那条剩下的这一段（用第 n 个地址）"""
         if seg is None:                     # 各连接从不同的候选地址开始
-            n %= min(self.spread, len(self.urls)) if self.spread else len(self.urls)
+            n = self._pick(n % (min(self.spread, len(self.urls)) if self.spread else len(self.urls)))
         me = _Conn(n)
         try:
             with open(self.path, 'r+b', buffering=0) as me.file:    # 不缓冲：写进去的就在系统里了，保存的进度不会比文件超前
@@ -1269,13 +1439,15 @@ class FastDownloader:
                 return
             if seg is _WAIT:
                 self._written.wait(0.25)
+                if me.url_i % len(self.urls) not in self._fed:      # 等着的时候也许已经知道它不行了
+                    me.url_i = self._pick(me.url_i)
                 continue
-            err = None
+            err, began = None, time.monotonic()
             try:
                 self._fetch(seg, me, self.urls[me.url_i % len(self.urls)], window)
             except Exception as e:  # noqa: BLE001
                 err = e
-            progressed = seg.recv >= GOT_SOME           # 放回去之前看：放回去以后别的连接会接着用这一段
+            progressed, patience, trial = seg.recv >= GOT_SOME, seg.patience, seg.trial and not seg.recv     # 放回去之前看：放回去以后别的连接会接着用这一段
             self._release(seg)
             if me.dropped:
                 return                          # 卡死过，剩下的已经有别的连接在下了
@@ -1289,6 +1461,11 @@ class FastDownloader:
                 with self._lock:
                     self._fatal = self._fatal or err
                 return
+            if trial:                           # 试着多开的没有连上：不试了。不怪地址，也不少开别的。只剩它了的，照平常的办
+                with self._lock:
+                    if self._live > 1:
+                        self._leave(me)
+                        return
             if isinstance(err, RangeUnsupported):
                 # 这个地址不按分段给：换下一个地址；所有地址都这样就停下，交给调用方改用单连接
                 no_range += 1
@@ -1299,20 +1476,29 @@ class FastDownloader:
                     return
                 continue
             if isinstance(err, _Slow):
-                me.url_i += 1
+                me.url_i = self._next(me.url_i, True)
                 self.switches += 1
                 window = min(window * 2, 60.0)      # 换了还慢：放宽判定，避免在慢网下反复重连
                 continue
+            i, now, useless = me.url_i % len(self.urls), time.monotonic(), False
             if progressed:
                 failures = 0                    # 断之前下到了东西（有的网络每条连接只让下几 MB）：接着下，不算连续失败
-            failures += 1
-            me.url_i += 1
+            else:
+                if now - began < STALL or patience > STALL_FIRST and self._last_data <= began:
+                    self._lost(i, now)
+                useless = bool(self._fed) and i not in self._fed        # 别的好好的，就它不行：先用别的，白等得越久躲得越久
+                self._deaf[i] = max(self._deaf[i], now + (max(TRY_GAP / 2, 6 * (now - began)) if useless else 0))
+            failures += not useless             # 有别的能用时，不算这条连接失败，不然连接会越来越少
+            me.url_i = self._next(i)
             code = _http_code(err)
+            if code:                            # 地址过期了、别的又都不回应：不是断网，过一分钟还这样就报出去，由外面重新解析（见 _watch）
+                self._answered, self._refused = now, err
             with self._lock:
-                others = self._alive - 1
+                others = self._live - 1
                 if (code in (403, 429, 503) and failures >= 2) or failures >= 8:
                     if others > 0:          # 服务器不喜欢太多连接：减少连接数，交给其余连接
-                        self._alive -= 1
+                        self._alive = max(1, self._alive - 1)
+                        self._leave(me)     # 现在就算走了：等线程退出再算，几条同时被拒绝时都以为还有别人，会一起走光
                         return
                     if failures >= (3 if code in (403, 404, 410) else 8):
                         self._fatal = err or DownloadFailed('连接反复中断')
@@ -1327,6 +1513,7 @@ class FastDownloader:
             start, end = seg.pos(), seg.end
             seg.fetch_start, seg.recv, seg.last_recv, seg.by = now, 0, now, me
             seg.mark, seg.seen = now, 0
+            seg.patience = max(seg.patience, min(1.5 * self._reply, STALL_MAX))     # 延迟很大的网络，平常就要等这么久
         if start >= end:
             return
         if self.max_request:
@@ -1348,10 +1535,11 @@ class FastDownloader:
                 if not span or int(span[1]) != start or span[3] == '*' or int(span[3]) != self.expected_size:
                     raise ChangedStream('分段与所选画质不符')
             _check_range(resp, start, self.total)
+            self._answered = time.monotonic()
             if self.etag and _strong_tag(resp) and not _same_tag(_strong_tag(resp), self.etag):
                 raise DownloadFailed('服务器上的文件和刚才的不一样')
             w_t, w_bytes = time.monotonic(), 0
-            bs = 16 * KB                # 一块收完才算收到：从小块开始，网很慢时也看得出来有数据
+            bs = KB                     # 一块收完才算收到：从小的收起，网很慢时也看得出来有数据，不会当成卡死、断开重来
             while True:
                 if self._stopping():
                     if self.is_cancelled():
@@ -1365,11 +1553,17 @@ class FastDownloader:
                 dt = time.monotonic() - t_read
                 # 读取块大小自适应：慢时用小块（能及时发现），快时用大块（省 CPU）。最大 256KB：突然变慢时，一块也不会等太久
                 if dt > 0.4:
-                    bs = 16 * KB
+                    bs = KB
                 elif dt < 0.05 and bs < 256 * KB:
                     bs *= 2
                 with self._lock:
                     wpos = seg.pos()
+                    if not seg.recv and seg.end <= wpos and not me.dropped:
+                        # 等回应的时候，活被空闲的连接接走了，它也还没等到：还给先等到的。不然几条接来接去，每次都从头等，回应慢的服务器就一直停在 99%。
+                        # 已经不要的连接（dropped）不能再拿：它的文件关了，这一段也不在 _segs 里，拿了就没人下了
+                        other = next((s for s in self._segs if s.start == wpos < s.end and not (s.recv or s.done or s.writing)), None)
+                        if other:
+                            seg.end, other.end = other.end, wpos
                     n = min(len(block), seg.end - wpos, end - wpos)
                     if n > 0:
                         seg.writing = wpos + n
@@ -1393,6 +1587,13 @@ class FastDownloader:
                 with self._lock:
                     seg.done += n
                     seg.writing = 0
+                    if not seg.recv:
+                        seg.first, took = now, now - seg.fetch_start
+                        # 断了一阵网，那几条等的时间不能算数：偶尔一次特别久的记轻一点，快起来马上跟上
+                        self._reply += (took - self._reply) / (1 if not self._reply else 2 if took < self._reply else 4)
+                        seg.patience = STALL_FIRST
+                        self._deaf[me.url_i % len(self.urls)] = 0.0
+                        self._fed.add(me.url_i % len(self.urls))
                     seg.recv += n
                     seg.last_recv = self._last_data = now
                     self.done += n
@@ -1406,7 +1607,7 @@ class FastDownloader:
                 # 看门狗：这条连接连续 window 秒都低于 slow_bps，而且还有别的线路可换 → 断开换线
                 el = now - w_t
                 if el >= window:
-                    if w_bytes / el < self.slow_bps and len(self.urls) > 1 and seg.remaining() > 0:
+                    if w_bytes / el < self.slow_bps and self._next(me.url_i) != me.url_i % len(self.urls) and seg.remaining() > 0:
                         raise _Slow()
                     w_t, w_bytes = now, 0
         finally:

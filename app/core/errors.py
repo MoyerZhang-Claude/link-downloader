@@ -86,6 +86,9 @@ RULES = (
     Rule('drm', r'DRM', '这个视频加了密（DRM 版权保护），下不了'),
     Rule('ip', r'IP address is blocked|blocked from accessing',
          '网站不让当前的网络看这个视频：换一个代理 / VPN 节点再试（TikTok 用美国、日本、新加坡的，香港的不行）', '网站不让当前的网络看这个视频', '多半是代理 / VPN 节点的地区不对：换一个节点再点「重试」（TikTok 用美国、日本、新加坡的，香港的不行）。'),
+    # 剪一段是从头剪的，没有断点可接（ffdl.py）
+    Rule('cut', r'section cut short(?!.*HTTP Error 5)', '服务器给的数据不完整（传到一半就断开），接着要了几次还是这样：过一会儿再点重试，一直这样就换一个清晰度'),
+    Rule('empty', r'nothing in this section', '这一段里什么也没有：开头可能超过了视频的结尾，或者服务器不让从中间读。看一下视频有多长，或者先下载整个视频'),
     Rule('partial', r'bytes read, \d+ more expected|IncompleteRead', '服务器给的数据不完整（传到一半就断开），重试了多次还是这样：点重试会从断点接着下，一直这样就换一个清晰度'),
     Rule('403', r'HTTP Error 403|Forbidden',
          '服务器拒绝访问 (403)：可以稍后重试，或在 设置 → 网络与登录 里登录这个网站', '网站不让访问（403）', '过一会儿再点「重试」{node}。', tags=('maybe',)),

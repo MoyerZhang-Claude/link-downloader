@@ -38,7 +38,7 @@ def needs_queue(url):
 
 
 @results.publishing
-def parse(url, probe=True, note=None, playlet=''):
+def parse(url, probe=True, note=None, playlet='', private_pick=''):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
 
     单个视频：{key, title, platform, uploader, duration, thumbnail, options, subs, history, collection?}
@@ -48,6 +48,10 @@ def parse(url, probe=True, note=None, playlet=''):
     """
     from app import explain
     core = bridge._core
+    if private_pick or 'pixiv.net' in url.lower():
+        value = _pixiv_result(url, private_pick)
+        if value is not None:
+            return json.dumps(value, ensure_ascii=False)
     bili = _bili_list_result(url)
     if bili is not None:
         return json.dumps(bili, ensure_ascii=False)
@@ -111,6 +115,46 @@ def _failed(why, raw, logger):
             'latest_error': core.OUTDATED_LATEST_TEXT if why.head == core.OUTDATED_TEXT else ''}
 
 
+def _pixiv_result(url, private_pick=''):
+    """已识别的 Pixiv 链接只走登录会话。列表、作品、小说沿用各自的解析结果生命周期。"""
+    from app import pixiv, pixiv_lists, pixiv_novel
+    from bridge_login import pixiv_revision, pixiv_result, private_ticket
+    revision = pixiv_revision()
+    settings = bridge._settings()
+    try:
+        author = not private_pick and pixiv_lists.match(url)
+        if author:
+            col = pixiv_lists.collection(author, settings)
+            with pixiv_result(revision):
+                if not col.get('private'):
+                    _list_record(col, url)
+                return {'playlist': _list_sheet(col)}
+        match = pixiv.match(url)
+        if not match:
+            if private_pick:
+                return {'error': '私密收藏的作品链接无效，请重新打开收藏'}
+            return None
+        with pixiv.PixivClient(settings) as client:
+            if private_pick and private_ticket(client.uid) != private_pick:
+                raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
+            info = pixiv.resolve(client, match)
+        with pixiv_result(revision):
+            if private_pick and private_ticket(info.get('vd_pixiv_uid')) != private_pick:
+                raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
+            result = _video_result(info, url, settings, bridge._core._Logger(), probe=False, private=bool(private_pick))
+        if series := pixiv_novel.series_url(info):
+            result['series_url'] = series
+        return result
+    except pixiv.PixivLoginRequired:
+        if private_pick:
+            return {'error': 'Pixiv 登录账号已变化，请重新打开自己的收藏', 'login_changed': True}
+        return {'error': '请先登录 Pixiv 后再解析', 'act': 'login', 'site': 'pixiv.net'}
+    except pixiv.PixivError as exc:
+        return {'error': str(exc)}
+    except Exception:  # noqa: BLE001 - 不在 Android 日志中留下请求、登录或收藏信息
+        return {'error': '无法读取 Pixiv，请检查网络后重试'}
+
+
 def _bili_error(e):
     """bili_lists 的报错是按电脑版写的（「左下角头像菜单里扫码登录」）：换成手机版的入口"""
     return str(e).replace('左下角头像菜单里', '在「设置」页顶部')
@@ -154,10 +198,11 @@ def _list_record(col, url):
 
 def _list_sheet(col):
     """B站 列表 → 选集面板的内容；列表本身留在 _cols 里（切换来源时用）"""
-    key = results.remember(col=col)
+    # 关闭面板后不保留私密收藏。切回该来源时重新验证当前使用者，再读取新的一页。
+    key = results.remember(col=dict(col, entries=[], posts=None) if col.get('private') else col)
     from app import collection
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
-            'posts': col.get('posts'),
+            'posts': _phone_posts(col),
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
             'label': collection.kind_label(col), 'summary': collection.summary(col),
             'entries': col.get('entries') or [], 'source': col.get('source') or '',
@@ -165,25 +210,75 @@ def _list_sheet(col):
                         for x in col.get('sources') or []]}
 
 
+def _phone_posts(col):
+    state = col.get('posts')
+    return dict(state, note=_bili_error(state['note'])) if state and state.get('note') else state
+
+
+def _pixiv_list_error(exc):
+    from app import pixiv
+    return json.dumps({'error': str(exc) if isinstance(exc, pixiv.PixivError) else '读取 Pixiv 列表失败，请重试',
+                       'login_changed': isinstance(exc, pixiv.PixivLoginRequired)}, ensure_ascii=False)
+
+
+def pixiv_verify_private(key, source):
+    """选集可以开很久。提交时按原始来源重新验明本人，不能依赖上次翻页时的登录状态。"""
+    from app import pixiv_lists
+    from bridge_login import pixiv_revision, pixiv_result, private_ticket
+    col = results.collection(key) or {}
+    src = next((s for s in col.get('sources', []) if s['key'] == source), None) if col.get('platform') == 'Pixiv' else None
+    try:
+        revision = pixiv_revision()
+        uid = pixiv_lists.verify_private(src, bridge._settings())
+        with pixiv_result(revision):
+            return json.dumps({'ticket': private_ticket(uid, verified=True)})
+    except Exception as exc:  # noqa: BLE001
+        return _pixiv_list_error(exc)
+
+
 def collection_switch(key, source):
-    """选集面板里换了来源（投稿 / 某个收藏夹 / 合集…）：返回 {entries, source} 或 {error}"""
+    """换来源。图文和视频投稿都只读首页，各自返回继续读取的位置。"""
     col = results.collection(key)
     if not col:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     from app import bili_lists
     try:
-        entries = bili_lists.switch(dict(col, sources=[dict(src) for src in col['sources']]), source,
-                                     bridge._settings().proxy)
+        snapshot = dict(col, sources=[dict(src) for src in col['sources']])
+        if col.get('platform') == 'Pixiv':
+            from app import pixiv_lists
+            from bridge_login import pixiv_revision, pixiv_result
+            if not any(src['key'] == source for src in snapshot['sources']):
+                return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
+            revision = pixiv_revision()
+            entries = pixiv_lists.switch(snapshot, source, bridge._settings())
+            with pixiv_result(revision):
+                return json.dumps({'entries': entries, 'source': source, 'posts': _phone_posts(snapshot)}, ensure_ascii=False)
+        entries = bili_lists.switch(snapshot, source, bridge._settings().proxy)
     except Exception as e:  # noqa: BLE001
+        if col.get('platform') == 'Pixiv':
+            return _pixiv_list_error(e)
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
-    return json.dumps({'entries': entries, 'source': source}, ensure_ascii=False)
+    return json.dumps({'entries': entries, 'source': source, 'posts': _phone_posts(snapshot)}, ensure_ascii=False)
 
 
 def collection_more(key, source, cursor, urls):
     """只返回增量。切换或停止前的请求即使晚到，也不能改写选集或推进页码。"""
-    from app import collection
+    from app import bili_lists, collection
     col = results.collection(key) or {}
-    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in ('投稿视频', '作者作品')), None)
+    if col.get('platform') == 'Pixiv':
+        from app import pixiv_lists
+        from bridge_login import pixiv_revision, pixiv_result
+        src = next((x for x in col.get('sources', []) if x['key'] == source), None)
+        if not src:
+            return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
+        try:
+            revision = pixiv_revision()
+            entries, state = pixiv_lists.post_page(src, json.loads(cursor), set(urls.splitlines()), bridge._settings())
+            with pixiv_result(revision):
+                return json.dumps({'entries': entries, 'posts': state}, ensure_ascii=False)
+        except Exception as exc:  # noqa: BLE001
+            return _pixiv_list_error(exc)
+    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in (*bili_lists.POST_KINDS, '作者作品')), None)
     if not src:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     try:
@@ -239,7 +334,7 @@ def _playlist_result(raw_info, url, s, logger):
     return out or first_error or {'error': '播放列表是空的'}
 
 
-def _video_result(info, url, s, logger, probe=True):
+def _video_result(info, url, s, logger, probe=True, private=False):
     """一个视频（已经 sanitize 过的 info）→ 交给界面的解析结果（dict），并记一条解析记录"""
     core = bridge._core
     if info.get('is_live'):         # 手机上的 FFmpeg 不联网、只会换封装：直播录不了
@@ -256,7 +351,7 @@ def _video_result(info, url, s, logger, probe=True):
         from app import collection
         col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
     key = results.remember((info, options), col)
-    human, autos = core.pick_subtitles(info, 'zh_orig')
+    human, autos = ([], []) if core.is_novel(info) else core.pick_subtitles(info, 'zh_orig')
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
     hist = []
     try:
@@ -268,9 +363,10 @@ def _video_result(info, url, s, logger, probe=True):
         dur = int(round(info.get('duration') or 0))
         length = (f'{dur // 3600}:{dur // 60 % 60:02d}:{dur % 60:02d}' if dur >= 3600 else f'{dur // 60:02d}:{dur % 60:02d}') \
             if dur else ''
-        bridge._history.add_parse('video', video_key(info), info.get('title') or url, core.platform_name(info),
-                           _author_name(info), info.get('webpage_url') or url,
-                           core.short_summary(info, options, length))
+        if not private:
+            bridge._history.add_parse('video', video_key(info), info.get('title') or url, core.platform_name(info),
+                                   _author_name(info), info.get('webpage_url') or url,
+                                   core.short_summary(info, options, length))
     except Exception:  # noqa: BLE001 - 记不上历史不影响解析
         pass
     return {
@@ -280,7 +376,7 @@ def _video_result(info, url, s, logger, probe=True):
         'platform': core.platform_name(info),
         'uploader': _author_name(info), 'account': _account_name(info),
         'duration': info.get('duration') or 0,
-        'thumbnail': _cover_url(info),
+        'thumbnail': '' if private else _cover_url(info),
         'locked': logger.locked_formats,
         'notice': core.preview_note(info),
         'subs': subs,
@@ -289,6 +385,7 @@ def _video_result(info, url, s, logger, probe=True):
         'history': hist,
         'collection': _col_summary(col),
         'gallery': core.gallery_summary(info) if core.is_gallery(info) else '',      # 图文帖：「17 张图片」
+        'novel': core.novel_summary(info) if core.is_novel(info) else '',
         # 图文帖的每张图：[第几张, 小图地址, 有没有实况, 原图地址]（卡片上的小缩略图、选图片的网格）
         'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
         if core.is_gallery(info) else [],

@@ -62,6 +62,10 @@ LOCKED = '视频加了密，网站给的密钥解不开：重新解析后再试�
 aes_cbc = None              # 手机版换成系统自带的解密：(data, key, iv) → 明文。第一次用 yt-dlp 之前填（android_bridge.init）
 
 
+def span_text(sec):
+    return f'{max(1, round(sec))} 秒' if sec < 90 else f'{sec / 60:.0f} 分钟'
+
+
 class FragState:
     """一个任务里各分片的情况，通过 yt-dlp 的参数 vd_frag 传进来（没有这个参数时完全按 yt-dlp 原样）。
     分片用 (哪一路的文件名, 第几片) 表示：视频、音频分开下时两路的编号是重的"""
@@ -82,6 +86,7 @@ class FragState:
         self._good = {}         # 哪一路 → 最近真的从网上下成的那一片：(网址, 请求头)
         self._sizes = {}        # 长度不是 16 的倍数的加密分片 → 收到过多少
         self._loose = set()     # 加密的分片本来就没补齐的（哪一路）
+        self.cut = {}           # 电脑版剪一段（ffdl.py）：前几次剪成什么样。short：剪出来的比要的短，只到第几秒；torn：有一片总是没给完，不知道是不是要剪的
         self.pace = fastdl.Pace()
 
     def next_round(self):
@@ -120,14 +125,16 @@ class FragState:
         """下完后告诉用户缺了多少；没有缺返回空"""
         with self._lock:
             missing, total = dict(self.missing), dict(self.total)
+        if self.cut.get('short'):
+            return f'服务器给的内容不够长，这一段只剪到前 {span_text(self.cut["short"])}'
         if not missing:
-            return ''
+            return '有 1 小段视频一直下不全，成品里可能少了几秒；想要完整的可以过会儿重新下载' if self.cut.get('torn') else ''
         per = {}
         for s, _n in missing:
             per[s] = per.get(s, 0) + 1
         count = max(per.values())           # 视频、音频各缺几段时，按多的那一路说
         sec = max((duration or 0) * k / total[s] if total.get(s) else 0 for s, k in per.items())
-        span = f'（约 {max(1, round(sec))} 秒）' if 0 < sec < 90 else f'（约 {sec / 60:.0f} 分钟）' if sec else ''
+        span = f'（约 {span_text(sec)}）' if sec else ''
         if all(v == 'gone' for v in missing.values()):
             return f'服务器上缺了 {count} 小段视频{span}，已跳过'
         return f'有 {count} 小段视频{span}一直下不下来，已跳过；想要完整的可以过会儿重新下载'

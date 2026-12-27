@@ -1,9 +1,9 @@
 """抖音作品的评论。
 
 在后台打开作品网页（电脑上是浏览器，手机上是系统的网页组件），网页自己一页一页加载评论，这里只看它加载到了什么、像人一样往下滚。
+楼中楼也是：在网页里一层一层点「展开 N 条回复」「展开更多」，要真的点（鼠标、手指），用脚本点的抖音不理。没登录的点了也不给。
 不拼请求、不算签名。
-碰到要登录、人机验证、访问太频繁就停下，已经拿到的照样给。
-楼中楼抖音不给：在这样的网页里点「展开回复」返回空白，所以只知道每条有几条回复。"""
+碰到要登录、人机验证、访问太频繁就停下，已经拿到的照样给。"""
 import json
 import os
 import random
@@ -17,13 +17,16 @@ from urllib.parse import parse_qs, urlparse
 from . import comments, douyin_posts
 from .login_check import SITES
 
-_LIST, _EMOJI = '/aweme/v1/web/comment/list/', '/aweme/v1/web/emoji/list'
+_LIST, _REPLY, _EMOJI = '/aweme/v1/web/comment/list/', '/aweme/v1/web/comment/list/reply/', '/aweme/v1/web/emoji/list'
+_WATCH = _LIST, _REPLY, _EMOJI
+_REST = 2, 4            # 点开一层以后停几秒再点下一层：回复查得比主评论严，点得太快很快就会被要求验证
 _WHY = {
     'login': '抖音要登录才给看{}，在{}里登录抖音再抓一次',
     'verify': '抖音要求人机验证，已经停下。过一个小时左右再试',
     'limit': '抖音说访问太频繁，已经停下。过一会儿再试',
     'blank': '抖音返回了空白，可能是访问太多被限制了，已经停下。过一会儿再试',
     'timeout': '抖音的网页没有继续给评论，过一会儿再试',
+    'replies': '抖音的网页没有继续给楼中楼的回复，过一会儿再试',
     'stale': '抖音没有继续给评论，多半是登录过期了：在{1}里重新登录一次再抓',
     'failed': '抖音这次没有给出评论，过一会儿再试',
 }
@@ -37,9 +40,9 @@ class Blocked(Exception):
 class _PhoneTab:
     """手机上的作品网页（PageFetcher.kt），用起来和电脑上的 webpage.PostsTab 一样。
     网页请求到了什么，手机的网页组件不往外说，由 OBSERVE 在网页里记着，这里一份一份取"""
-    def __init__(self, url, cookies):
+    def __init__(self, url, cookies, watch):
         self.phone, self.id, self.got = douyin_posts.phone, uuid.uuid4().hex, ''
-        if not self.phone.openPosts(self.id, url, OBSERVE, douyin_posts.login_lines(cookies)):
+        if not self.phone.openPosts(self.id, url, OBSERVE.replace('__WATCH__', json.dumps(watch)), douyin_posts.login_lines(cookies)):
             raise RuntimeError('抓抖音的评论要用手机系统的网页组件（Android System WebView），请更新它再试')
 
     def next(self, timeout):
@@ -54,15 +57,20 @@ class _PhoneTab:
     def readPosts(self, _key, script):
         return self.phone.readPosts(self.id, script)
 
+    def press(self, x, y, width, height):
+        """手指点一下。网页组件里的一格和屏幕上的一格不一样大，告诉它在整个窗口的什么位置"""
+        self.phone.pressPosts(self.id, x / width, y / height)
+
     def closePosts(self, _key):
         self.phone.closePosts(self.id)
 
 
-def _open(url, cookies):
+def open_tab(url, cookies, watch=_WATCH):
+    """在后台打开抖音的一个网页。watch：想看它请求到的哪几种内容（网址里的路径）"""
     if douyin_posts.phone is not None:
-        return _PhoneTab(url, cookies)
+        return _PhoneTab(url, cookies, watch)
     from . import webpage
-    return webpage.PostsTab(url, cookies, watch=(_LIST, _EMOJI))
+    return webpage.PostsTab(url, cookies, watch=watch)
 
 
 def _judge(status, body):
@@ -113,7 +121,7 @@ def pages(tab, aid, sleep, emoji):
             args = parse_qs(url.query)
             if url.path.endswith(_EMOJI):
                 emoji.update(_emoji(body))
-            elif args.get('aweme_id', [aid]) == [aid]:
+            elif url.path.endswith(_LIST) and args.get('aweme_id', [aid]) == [aid]:
                 yield args.get('cursor', ['0'])[0], {'has_more': 1} if body is None else _judge(status, body)
                 due, tries = now + random.uniform(1.5, 2.5), 0      # 像人在看：停一下再往下滚
         elif tab.readPosts('', CAPTCHA):
@@ -126,6 +134,70 @@ def pages(tab, aid, sleep, emoji):
             tab.readPosts('', SCROLL % (glide, 400 if tries or glide == 'instant' else 0))
             tries += 1
             due = now + 6
+
+
+def _unfold(tab, cid, sleep):
+    """在网页里点一下这条主评论下面的「展开 N 条回复」「展开更多」。
+    没有要点的（都展开了、网页里没有这条）返回 None，一直点不了（被弹窗挡着）返回 False"""
+    rested = False
+    for _ in range(6):
+        at = tab.readPosts('', UNFOLD % json.dumps(cid))        # 看不见的，这一下先滚过去
+        if at == 'null':
+            return None
+        if at:                                                  # 空的：手机的网页一时没有回话，再问
+            *spot, ready = json.loads(at)
+            if rested and ready:
+                tab.press(*spot)
+                return True
+        sleep(.4 if rested or not at else random.uniform(*_REST))
+        rested = rested or bool(at)
+    return False
+
+
+def _answer(tab, cid, sleep, emoji):
+    """点了以后网页要到的那一批回复。十秒没有动静返回 None"""
+    left = 10
+    while left > 0:
+        start = time.monotonic()
+        sleep(0)
+        got = tab.next(0.5)
+        if got:
+            url, status, body = got
+            url = urlparse(url)
+            if url.path.endswith(_EMOJI):
+                emoji.update(_emoji(body))
+            elif url.path.endswith(_REPLY) and parse_qs(url.query).get('comment_id') == [cid]:
+                return {'has_more': 1} if body is None else _judge(status, body)        # 没留住的：只少这几条
+        elif tab.readPosts('', CAPTCHA):
+            raise Blocked('verify')
+        left -= min(time.monotonic() - start, 4)        # 手机切到后台，网页和这里会一起停住：停住的那段不算
+    return None
+
+
+def threads(tab, tops, want_of, sleep, emoji):
+    """把每条主评论下面的回复一层一层点开，网页要到一批就给一批：(主评论的编号, 回复)。不给了抛 Blocked"""
+    silent = pressed = 0
+    for c in tops:
+        cid, want, seen, empty = str(c['cid']), want_of(c), set(), 0
+        while len(seen) < want and empty < 3:
+            open_ = _unfold(tab, cid, sleep)
+            if open_ is None:
+                break
+            pressed += open_
+            data = _answer(tab, cid, sleep, emoji) if open_ else None
+            if data is None:
+                silent += 1
+                if silent == 3:                 # 一层点不开也许是那一条的事，连着几层都没有动静就是不给了
+                    raise Blocked('replies')
+                break
+            silent, page = 0, [r for r in data.get('comments') or [] if r.get('cid')]
+            seen.update(str(r['cid']) for r in page)
+            empty = 0 if page else empty + 1    # 夹着空的一批、没留住的一批：网页说还有就接着点
+            yield cid, page
+            if not data.get('has_more'):
+                break
+    if not pressed and len(tops) > 2:           # 一个「展开」都没有找到：网页改了。就一两条的，多半是那几条回复被删了
+        raise Blocked('replies')
 
 
 class _Book:
@@ -144,6 +216,10 @@ class _Book:
         # 抖音一页常常只给一两条，连着几页一条都没有也正常。一直说还有，却走了很远都没有新的，才算给不出来了
         self.idle = self.idle + 1 if len(rows) == before else 0
         self.end = self.begun and not data.get('has_more') or self.idle == 20
+
+    def top(self, want):
+        """前 want 条，0 = 全部。没翻到底的话，先放一边的那些也算上"""
+        return list((self.rows | self.early).values())[:want or None]
 
 
 def _picture(img):
@@ -190,6 +266,19 @@ def _comment(c, emoji):
         emotes={k: emoji[k] for k in re.findall(r'\[[^\[\]\n]{1,24}\]', text) if k in emoji}, pics=pics,
         like=c.get('digg_count') or 0, time=c.get('create_time') or 0, ip=c.get('ip_label') or '',
         up_like=bool(c.get('is_author_digged')), rcount=c.get('reply_comment_total') or 0)
+
+
+def _replies(top, raw, emoji, most):
+    """一条主评论下面的回复：从早到晚排，写明回复的是谁。来回的几条串成一段对话（网页里能「查看对话」）"""
+    rows = {}
+    for r in sorted(raw[:most], key=lambda r: (r.get('create_time') or 0, len(str(r['cid'])), str(r['cid']))):
+        c, to = _comment(r, emoji), str(r.get('reply_to_reply_id') or 0)
+        c.update(root=top['id'], parent=top['id'])
+        if to != '0':                           # 回复的是这一层里的另一条
+            c.update(parent=to, reply_to=r.get('reply_to_username') or '')
+        c['dialog'] = rows[to]['dialog'] if to in rows else c['id']
+        rows[c['id']] = c
+    return list(rows.values())
 
 
 def _work(url, settings):
@@ -242,20 +331,43 @@ def _fetch(f, url):
     meta['reply_total'] = meta['reply_total'] or 0
     f.s.headers['Referer'], f.to_jpg = 'https://www.douyin.com/', _to_jpg        # 下载图片、头像时用
     want, emoji, rows = f.opts.max_main, {}, []
+    most = {'all': None, 'limit': max(1, f.opts.sub_limit), 'none': 0}[f.opts.sub_mode]
+    login = any(c.name in SITES['douyin.com'][2] and c.value for c in cookies)
     result = comments.Result(meta=meta, comments=rows, options=f.opts, fetched_at=time.time())
     f._report(stage='main', main_target=want, main_total=meta['reply_total'])
-    tab, book, why = None, _Book(), ''
+    tab, book, subs, why = None, _Book(), {}, ''
+
+    def count(c):
+        n = c.get('reply_comment_total') or 0
+        return n if most is None else min(n, most)
+
+    def lacking(tops):
+        """网页说还有、却不给了：没登录的、登录过期的，抖音只给看一两页。都拿到了的不算"""
+        have = len(tops) + sum(c.get('reply_comment_total') or 0 for c in tops)
+        return (not tops or have < meta['reply_total']) and (not login or len(tops) < 30)
     try:
         _douyin_pace.wait()
         f._sleep(0)                             # 排队的时候点了停止：不用再打开网页
-        tab = _open(meta['url'], cookies)
-        for start, data in pages(tab, meta['video_id'], f._sleep, emoji):
-            meta['reply_total'] = data.get('total') or meta['reply_total']
-            book.add(start, data)
-            n = len(book.rows)
-            f._report(main=min(n, want or n), main_total=meta['reply_total'])
-            if book.end or want and n >= want:
-                break
+        tab = open_tab(meta['url'], cookies)
+        try:
+            for start, data in pages(tab, meta['video_id'], f._sleep, emoji):
+                meta['reply_total'] = data.get('total') or meta['reply_total']
+                book.add(start, data)
+                n = len(book.rows)
+                f._report(main=min(n, want or n), main_total=meta['reply_total'])
+                if book.end or want and n >= want:
+                    break
+        except Blocked as e:
+            why = e.args[0]
+            if why != 'timeout' or not login:       # 一直说还有、却不给了：是有折叠的，还是登录过期，点开回复才知道
+                raise
+        # 主评论到头了，再从上往下一层一层看回复
+        tops = [c for c in book.top(want) if count(c)] if login else []
+        if tops:
+            f._report(stage='sub', sub_target=sum(map(count, tops)))
+            for cid, page in threads(tab, tops, count, f._sleep, emoji):
+                subs.setdefault(cid, {}).update((str(r['cid']), r) for r in page)
+                f._report(sub=sum(min(len(subs[str(c['cid'])]), count(c)) for c in tops if str(c['cid']) in subs))
     except comments.Canceled:
         result.stopped = '已停止'
     except Blocked as e:
@@ -269,13 +381,15 @@ def _fetch(f, url):
     finally:
         if tab:
             tab.closePosts('')
-    raw = list((book.rows | book.early).values())           # 没翻到底的话，先放一边的那些也算上
-    rows += [_comment(c, emoji) for c in raw[:want or None]]
-    login = any(c.name in SITES['douyin.com'][2] and c.value for c in cookies)
-    total, replies = meta['reply_total'], sum(c['rcount'] for c in rows)
+    tops = book.top(want)
+    rows += [_comment(c, emoji) for c in tops]
+    for c in rows:
+        c['replies'] = _replies(c, list(subs.get(c['id'], {}).values()), emoji, most)
+        c['up_reply'] = any(r['up'] for r in c['replies'])
+    total, replies, due, got = meta['reply_total'], sum(c['rcount'] for c in rows), sum(map(count, tops)), result.n_sub
     if why == 'timeout' and rows and len(rows) + replies >= total:      # 都拿到了，只是网页还说有
         why = ''
-    elif why == 'login' or why == 'timeout' and (not login or len(rows) < 30):       # 没登录的、登录过期的，抖音只给看一两页
+    elif why == 'login' or why in ('timeout', 'replies') and lacking(tops) and not got:
         why = 'stale' if login else 'login'
     result.need_login = why in ('login', 'stale')
     if why:
@@ -285,8 +399,9 @@ def _fetch(f, url):
         if result.stopped:
             raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped, need_login=result.need_login)
         raise comments.CommentError(f'抖音显示有 {total:,} 条评论，但网页没有给出来' if total else '这个作品没有能看的评论')
-    if replies:
-        result.notes.append(f'这些评论下面一共有 {replies:,} 条回复：抖音的网页不给看内容，只有条数')
+    if got < due and not result.stopped:
+        result.need_login = not login
+        result.notes.append(f'这些评论下面标着 {replies:,} 条回复，抖音' + (f'的网页给了 {got:,} 条：少的那些多半是被删掉、折叠的' if login else '要登录才给看'))
     if not result.stopped and (not want or len(rows) < want) and len(rows) + replies < total:
         result.notes.append(f'抖音显示有 {total:,} 条评论，网页给到这里就没有了：少的那些多半是被抖音折叠、隐藏的。每次给的不一样多，过一会儿再抓可能会多一些')
     return result
@@ -313,7 +428,18 @@ SCROLL = r"""(back => {
   setTimeout(() => at.scrollTo({top: at.scrollHeight, behavior: '%s'}), 60);
 })(%d)"""
 
-# 手机上用，网页打开前先放进去：网页自己请求到的评论、表情表抄一份放在 __ldSeen 里，等外面来取。不改请求，也不自己发请求
+# 楼中楼：这条主评论下面的「展开 N 条回复」「展开更多」在窗口的什么位置，[左, 上, 窗口宽, 窗口高, 能不能点了]。看不见的先滚过去。没有要点的是 null。
+# %s：主评论的编号。网页给每条评论的「…」都标着它的编号，楼里的回复也是一条评论，自己有自己的编号
+UNFOLD = r"""(id => {
+  const mark = document.getElementById('tooltip_' + id), item = mark && mark.closest('[data-e2e="comment-item"]');
+  const b = item && [...item.querySelectorAll('button')].find(n => /^\s*展开\s*(更多|\d.*回复)/.test(n.textContent) && n.getClientRects().length);
+  if (!b) return 'null';
+  const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, ready = b.contains(document.elementFromPoint(x, y));
+  if (!ready) b.scrollIntoView({block: 'center', behavior: 'instant'});
+  return JSON.stringify([x, y, innerWidth, innerHeight, ready]);
+})(%s)"""
+
+# 手机上用，网页打开前先放进去：想看的那几种（__WATCH__），网页自己请求到了就抄一份放在 __ldSeen 里，等外面来取。不改请求，也不自己发请求
 OBSERVE = r"""(() => {
   if (top !== self || window.__ldSeen) return;
   const seen = window.__ldSeen = [];
@@ -337,7 +463,7 @@ OBSERVE = r"""(() => {
     answer.then(r => { if (wanted(r.url)) r.clone().text().then(t => keep(r.url, r.status, t), () => keep(r.url, r.status, null)); }, () => {});
     return answer;
   };
-})()""".replace('__WATCH__', json.dumps([_LIST, _EMOJI]))
+})()"""
 
 # 手机上用：取最早的一份。%s：上一次取到的是哪一份，外面收好了，可以扔了
 TAKE = """(got => {

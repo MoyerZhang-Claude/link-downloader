@@ -93,6 +93,8 @@ def app_download(rel, folder, callback, mirror=True):
         return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
     except app_update.BadPackage as e:
         return json.dumps({'error': str(e), 'bad': True}, ensure_ascii=False)
+    except fastdl.Starved:              # 原来那句是给视频用的，叫人换清晰度
+        return json.dumps({'error': '一直收不到剩下的数据（网太慢，或者服务器不给）。过一会儿点「重试」会接着下，或者用浏览器下载'}, ensure_ascii=False)
     except fastdl.DownloadFailed as e:
         page = str(e) == fastdl.PAGE_TEXT
         return json.dumps({'error': '收到的是一个网页，不是安装包。公共 Wi-Fi 要先在浏览器里登录，登录好再点「重试」' if page else str(e)}, ensure_ascii=False)

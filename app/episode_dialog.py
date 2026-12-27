@@ -1,7 +1,7 @@
-"""选集窗口：从合集 / 分P / 播放列表里勾选要下载的视频。
+"""选集窗口：从合集 / 分P / 播放列表里勾选要下载的作品。
 
 B站 UP 主主页、「我的收藏夹」这类有好几个列表的（col['sources']），顶部多一个下拉框切换列表：
-切换时在后台读取（loader(col, key) → entries），在不同列表里勾选的视频会累积起来一起加入解析。
+切换时在后台读取（loader(col, key) → entries），在不同列表里勾选的作品会累积起来一起加入解析。
 B站 合集里有分P的那几集（entries 带 'group'）：先放一行组名（第几集 + 标题），下面是这一集的各个分P；点组名整集勾选 / 取消。
 """
 import threading
@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo, Modal
+from .pixiv import PixivLoginRequired
+from .ui import Combo, Modal, plain_tip
 
 
 def _dur(sec):
@@ -29,12 +30,18 @@ GROUP = Qt.UserRole + 1         # 分P属于第几集（组名那一行也有）
 
 
 class EpisodeDialog(Modal):
-    _loaded = Signal(object, object, str)
-    _page = Signal(object, object, str)
+    _loaded = Signal(object, object, str, bool)
+    _page = Signal(object, object, str, bool)
+    _verified = Signal(object, str, str)
 
-    def __init__(self, col, existing_urls=(), parent=None, loader=None, post_loader=None):
+    def __init__(self, col, existing_urls=(), parent=None, loader=None, post_loader=None, pixiv_settings=None):
         super().__init__(parent)
         self.col = col
+        self._pixiv = col.get('platform') == 'Pixiv'
+        self._pixiv_settings = pixiv_settings
+        self._last_public = col.get('source') if self._pixiv and not col.get('private') else None
+        self._verified.connect(self._on_verified)
+        self._public_auto = True
         self.loader = loader
         self._post_loader = post_loader
         self._reading = None
@@ -48,7 +55,7 @@ class EpisodeDialog(Modal):
         self._loading = None
         self._loaded.connect(self._on_loaded)
         cur = col.get('current', -1)
-        self.setWindowTitle('选集')
+        self.setWindowTitle('选择作品' if self._pixiv else '选集')
         self.resize(680, 640)
         v = QVBoxLayout(self)
         v.setContentsMargins(16, 14, 16, 12)
@@ -58,6 +65,7 @@ class EpisodeDialog(Modal):
         self.head.setTextFormat(Qt.PlainText)
         v.addWidget(self.head)
         self.sources = None
+        self.other_posts = None
         if len(col.get('sources') or []) > 1:
             self.sources = Combo()
             for src in col['sources']:
@@ -65,11 +73,19 @@ class EpisodeDialog(Modal):
                 self.sources.addItem(f'{src["label"]}' + (f'（{n}）' if n else ''), src['key'])
             idx = self.sources.findData(col.get('source'))
             self.sources.setCurrentIndex(max(0, idx))
-            self.sources.setToolTip('换一个列表：在不同列表里勾选的视频会一起加入解析')
+            self.sources.setToolTip('公开列表可一起勾选。切入或离开私密收藏时会清空勾选，以免混在一起下载'
+                                    if self._pixiv else '换一个列表：在不同列表里勾选的作品会一起加入解析')
             self.sources.currentIndexChanged.connect(self._switch)
-            v.addWidget(self.sources)
+            bar = QHBoxLayout()
+            bar.addWidget(self.sources, 1)
+            if any(s['key'].startswith('opus:') for s in col['sources']):
+                self.other_posts = QPushButton()
+                self.other_posts.setObjectName('small')
+                self.other_posts.clicked.connect(self._switch_posts)
+                bar.addWidget(self.other_posts)
+            v.addLayout(bar)
         self.posts = None
-        if col.get('posts'):
+        if col.get('posts') or self.other_posts:
             bar = QHBoxLayout()
             self.posts = QLabel()
             self.posts.setWordWrap(True)
@@ -111,7 +127,7 @@ class EpisodeDialog(Modal):
         v.addLayout(bar)
 
         self.list = QListWidget()
-        self._thumbs = getattr(parent, 'thumbs', None) if col['kind'] == '抖音主页' else None
+        self._thumbs = getattr(parent, 'thumbs', None) if self._pixiv or col['kind'] == '抖音主页' or self.other_posts else None
         if self._thumbs:
             self.list.setIconSize(QSize(42, 46))
             self.list.verticalScrollBar().valueChanged.connect(self._covers)
@@ -125,10 +141,10 @@ class EpisodeDialog(Modal):
         foot = QHBoxLayout()
         self.auto = QCheckBox('解析完自动下载（按输入框下方「清晰度」的设置）')
         if self.posts is not None:
-            self.auto.setToolTip(self.auto.text())
+            self.auto.setToolTip('勾选后自动下载整部作品。想单独选图时，请先取消勾选' if self._pixiv else self.auto.text())
             self.auto.setText('解析完自动下载')
             self.after_btn.hide()  # 主页没有当前正在看的那一集
-        self.auto.setChecked(True)
+        self.auto.setChecked(not (self._pixiv and col.get('private')))
         foot.addWidget(self.auto)
         foot.addStretch(1)
         cancel = QPushButton('取消')
@@ -147,9 +163,22 @@ class EpisodeDialog(Modal):
         key = self.col.get('source')
         return next((s for s in self.col.get('sources') or [] if s['key'] == key), None)
 
+    def _is_opus(self):
+        return self.col.get('source', '').startswith('opus:')
+
+    def _switch_posts(self):
+        target = 'up:' if self._is_opus() else 'opus:'
+        idx = next((i for i, s in enumerate(self.col['sources']) if s['key'].startswith(target)), None)
+        if idx is not None:
+            self.sources.setCurrentIndex(idx)
+
     def _set_head(self, loading=False):
         col = self.col
         src = self._source()
+        if self.other_posts:
+            self.other_posts.setEnabled(not loading)
+            self.other_posts.setText('投稿视频' if self._is_opus() else '图文投稿')
+            self.search.setPlaceholderText('搜索图文标题或摘要…' if self._is_opus() else '搜索标题…')
         if src is not None and self.sources is not None:
             text = f'{col["kind"]}：{col.get("title") or "未命名"}　·　{src["label"]}'
         else:
@@ -197,13 +226,13 @@ class EpisodeDialog(Modal):
                 num = ''  # 有可靠集号时标题已包含，缺集号时不能拿列表位置代替
             text = f'{num}{e["title"]}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
                 + ('　·　已失效' if bad else '') + mark
-            if self.col['kind'] == '抖音主页':
-                meta = ['图文' if e.get('image') else '视频', e.get('date'), _dur(e.get('duration'))]
+            if self._pixiv or self.col['kind'] == '抖音主页' or e.get('image'):
+                meta = [e.get('date')] if self._pixiv else ['图文' if e.get('image') else '视频', e.get('date'), _dur(e.get('duration'))]
                 text = f'{num}{e["title"]}\n' + '  ·  '.join(s for s in meta if s)
             item = QListWidgetItem(text)
-            if self._thumbs:
+            if self._thumbs and (self._pixiv or self.col['kind'] == '抖音主页' or e.get('image')):
                 item.setSizeHint(QSize(0, 56))
-                item.setToolTip(e['title'])
+                item.setToolTip(plain_tip(e['title']))
             item.setData(GROUP, e.get('no') if group else None)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if e['url'] in self.picked else Qt.Unchecked)
@@ -227,8 +256,13 @@ class EpisodeDialog(Modal):
         self._update_count()
 
     def _covers(self, *_):
-        if not self._thumbs or not self.isVisible():
+        if not self._thumbs or self._loading or self.list.signalsBlocked() or not self.isVisible():
             return
+        if self._pixiv and self.col.get('private'):
+            return
+        if not (self._pixiv or self._is_opus() or self.col['kind'] == '抖音主页'):
+            return
+        referer = 'https://www.pixiv.net/' if self._pixiv else 'https://www.bilibili.com/' if self._is_opus() else 'https://www.douyin.com/'
         first = self.list.indexAt(self.list.viewport().rect().topLeft()).row()
         for i in range(max(0, first), self.list.count()):
             item = self.list.item(i)
@@ -242,29 +276,76 @@ class EpisodeDialog(Modal):
                 if pixmap:
                     item.setIcon(QIcon(pixmap))
                 else:
-                    self._thumbs.request(url, 'https://www.douyin.com/')
+                    self._thumbs.request(url, referer)
 
     def _is_posts(self):
-        return self.posts is not None and not self._loading and self.col.get('source', '').startswith(('up:', 'douyin:'))
+        return self.posts is not None and not self._loading and self.col.get('source', '').startswith(('up:', 'opus:', 'douyin:', 'pixiv:'))
 
     def _post_status(self, message=''):
-        cursor = self.col['posts']
+        cursor = self.col.get('posts') or {}
         on = self._is_posts()
         self.posts.setVisible(on)
         busy = self._reading is not None
-        for button in (self.more, self.all_posts):
-            button.setVisible(on and not busy and bool(cursor['next']))
+        more = on and not busy and bool(cursor.get('next'))
+        self.more.setVisible(more)
+        self.all_posts.setVisible(more and cursor['next'] > 1)
         self.stop.setVisible(on and busy)
+        if not on:
+            return
+        self.more.setText('重试' if cursor['next'] == 1 else '继续读')
         total = cursor['total']
         note = message or ('正在读取…' if busy else cursor['note'])
+        if not note and self._pixiv and self.col.get('private'):
+            note = '私密收藏单独勾选，离开时清空选择'
         self.posts.setText(f'已读 {len(self.entries)}' + (f' / {total}' if total else '') + (f' · {note}' if note else ''))
 
     def _stop(self):
         self._reading = None
         self._post_status('已停止')
 
+    def _clear_pixiv_items(self):
+        # 对话框要到下轮事件循环才销毁。先清空控件和旧请求可能引用的私密条目。
+        self.list.clear()
+        self.search.setText('')  # clear() 允许 Ctrl+Z 恢复私密收藏中的搜索词
+        self.picked.clear()
+        self._update_count()
+        self.head.clear()
+        if self.posts is not None:
+            self.posts.clear()
+        if self.col.get('private'):
+            self.entries.clear()
+            self.col.update(entries=[], posts=None)
+            self.auto.setChecked(False)
+        self.entries = []
+
     def _dismiss(self, _result):
         self._reading = self._loading = None
+        if not self._pixiv:
+            return
+        self._clear_pixiv_items()
+        self.existing.clear()
+        if not (self.col.get('private') or self.col.get('reload')):
+            return
+        # 仅在账号仍有效时恢复刚才浏览的公开页。由私密直链进入时没有公开页，须重读主页。
+        sources = self.col['sources']
+        public = None
+        if not self.col.get('reload'):
+            public = next((s for s in sources if s['key'] == self._last_public and not s.get('private')
+                           and s.get('posts')), None)
+        if public:
+            self.col.update(source=public['key'], entries=public['post_entries'], posts=public['posts'], private=False)
+        else:
+            key = next((s['key'] for s in sources if s.get('tab') == 'works'), '')
+            self.col.update(source=key, sources=[], entries=[], posts=None, private=False, reload=True)
+
+    def _close_unavailable(self, error, *, login_changed=True):
+        # 登录可能在选集打开期间变化。不能让旧账号的列表继续可选。
+        if login_changed:
+            self.col['reload'] = True
+        self.reject()
+        notify = getattr(self.parent(), 'notify', None)
+        if notify:
+            notify(error, 'error')
 
     def _read_posts(self, read_all):
         if not self._is_posts() or self._reading or not self.col['posts']['next']:
@@ -281,19 +362,24 @@ class EpisodeDialog(Modal):
         load = self._post_loader
 
         def work():
+            login_changed = False
             try:
                 rows, cursor = load(source, state, seen)
                 result, error = (rows, cursor, read_all), ''
             except Exception as e:  # noqa: BLE001
                 result, error = None, str(e) or '读取失败，请重试'
+                login_changed = isinstance(e, PixivLoginRequired)
             try:
-                self._page.emit(token, result, error)
+                self._page.emit(token, result, error, login_changed)
             except RuntimeError:
                 pass   # 已关闭
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_page(self, token, result, error):
+    def _on_page(self, token, result, error, login_changed=False):
         if token is not self._reading:
+            return
+        if login_changed:
+            self._close_unavailable(error)
             return
         if error:
             self._reading = None
@@ -303,8 +389,12 @@ class EpisodeDialog(Modal):
         start = len(self.entries)
         self.entries.extend(rows)
         self.col['posts'] = cursor
-        self._source().update(loaded=len(self.entries), count=cursor['total'])
-        if read_all and cursor['next']:
+        src = self._source()
+        if not (self._pixiv and src.get('private')):
+            src.update(loaded=len(self.entries), count=cursor['total'])
+            if self.other_posts or self._pixiv:
+                src.update(posts=cursor, post_entries=self.entries)
+        if read_all and cursor['next'] and not (self._is_opus() and not rows):
             delay = 4000 if self.col['kind'] == '抖音主页' else 500
             QTimer.singleShot(delay, self, lambda: self._next_page(token, True))
         else:
@@ -318,26 +408,36 @@ class EpisodeDialog(Modal):
         self._reading = None
         token = self._loading = object()
         self.list.setEnabled(False)
+        if self._pixiv:
+            self.ok.setEnabled(False)
+            if self.col.get('private'):
+                # 公开来源可能要等很久，不能在它的标签下继续展示私密收藏。
+                self._clear_pixiv_items()
         self._set_head(loading=True)
         # switch 会修改字典。旧请求只能写入自己的副本，快速切换 A → B → A 也不会串页。
         snapshot = dict(self.col, sources=[dict(s) for s in self.col['sources']])
         loader = self.loader
 
         def work():
+            login_changed = False
             try:
                 entries, error = loader(snapshot, key), ''
             except Exception as e:  # noqa: BLE001
                 entries, error = None, str(e) or e.__class__.__name__
+                login_changed = isinstance(e, PixivLoginRequired)
             try:
-                self._loaded.emit(token, (key, entries), error)
+                self._loaded.emit(token, (key, entries, snapshot), error, login_changed)
             except RuntimeError:
                 pass
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_loaded(self, token, result, error):
+    def _on_loaded(self, token, result, error, login_changed=False):
         if token is not self._loading:
             return
-        key, entries = result
+        if login_changed or (error and self._pixiv and self.col.get('private')):
+            self._close_unavailable(error, login_changed=login_changed)
+            return
+        key, entries, snapshot = result
         self._loading = None
         self.list.setEnabled(True)
         if error:
@@ -345,15 +445,31 @@ class EpisodeDialog(Modal):
             self.sources.setCurrentIndex(self.sources.findData(self.col.get('source')))
             self.sources.blockSignals(False)
             self._set_head()
+            self._update_count()
             self.head.setText(f'读取失败：{error}')
             return
-        self.col.update(source=key, entries=entries)
+        if key != self.col.get('source'):
+            if self._pixiv:
+                self.search.setText('')
+            elif self.other_posts:
+                self.search.clear()
+        if self._pixiv and self.col.get('private') != snapshot['private']:
+            # 跨过公开 / 私密边界时既不沿用勾选，也不把公开列表的自动下载带到私密收藏。
+            self.picked.clear()
+            if snapshot['private']:
+                self._public_auto = self.auto.isChecked()
+                self._last_public = self.col['source']
+            self.auto.setChecked(False if snapshot['private'] else self._public_auto)
+        self.col.update(source=key, entries=entries, sources=snapshot['sources'], posts=snapshot.get('posts'))
+        if self._pixiv:
+            self.col['private'] = snapshot['private']
         src = self._source()
-        if src is not None and self.sources is not None:
+        if src is not None and self.sources is not None and not (self._pixiv and src.get('private')):
             src['loaded'] = len(entries)
             i = self.sources.findData(key)
             if i >= 0:
-                self.sources.setItemText(i, f'{src["label"]}（{src.get("count") or len(entries)}）')
+                n = src.get('count') or (0 if src.get('posts') else len(entries))
+                self.sources.setItemText(i, src['label'] + (f'（{n}）' if n else ''))
         self._fill(entries)
 
     def _items(self, visible_only=True):
@@ -378,6 +494,8 @@ class EpisodeDialog(Modal):
         self._update_count()
 
     def _bulk(self, fn, visible_only=True):
+        if self._loading:
+            return
         self.list.blockSignals(True)
         for it in self._items(visible_only):
             it.setCheckState(fn(it))
@@ -447,9 +565,47 @@ class EpisodeDialog(Modal):
         total = sum(e.get('duration') or 0 for e in sel)
         self.count.setText(f'已选 {len(sel)} 个' + (f'，共 {_dur(total)}' if total else ''))
         self.ok.setText(f'加入解析（{len(sel)}）' if sel else '加入解析')
-        self.ok.setEnabled(bool(sel))
+        self.ok.setEnabled(bool(sel) and not (self._pixiv and self._loading))
 
     def _accept(self):
+        if self._pixiv and self._loading:
+            return
+        if self._pixiv and self.col.get('private'):
+            if self.picked:
+                self._verify_private()
+            return
         self.selected = self._checked()
+        self.auto_download = self.auto.isChecked()
+        self.accept()
+
+    def _verify_private(self):
+        from .pixiv_lists import verify_private
+        self._reading = None
+        token = self._loading = object()
+        self._post_status()
+        self.head.setText('正在确认 Pixiv 登录账号…')
+        for control in (self.sources, self.list, self.auto, self.ok):
+            control.setEnabled(False)
+        source, settings = self._source(), self._pixiv_settings
+
+        def work():
+            try:
+                uid, error = verify_private(source, settings), ''
+            except Exception as e:  # noqa: BLE001
+                uid, error = '', str(e) if isinstance(e, PixivLoginRequired) else '未能确认 Pixiv 登录账号，请重新解析主页'
+            try:
+                self._verified.emit(token, uid, error)
+            except RuntimeError:
+                pass   # 已关闭
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_verified(self, token, uid, error):
+        if token is not self._loading:
+            return
+        rows = self._checked()
+        if not uid or not self.col.get('private') or not all(e.get('private') for e in rows):
+            self._close_unavailable(error or 'Pixiv 账号或列表已变化，请重新解析主页')
+            return
+        self.selected = [dict(id=e['id'], url=e['url'], private=True, private_account=uid) for e in rows]
         self.auto_download = self.auto.isChecked()
         self.accept()

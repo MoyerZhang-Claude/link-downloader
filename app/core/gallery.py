@@ -55,6 +55,15 @@ def gallery_paths(ydl, info, title, outtmpl, jobs):
     base = ydl.prepare_filename({**info, 'ext': 'jpg'}, outtmpl=outtmpl)
     base = base[:-4] if base.lower().endswith('.jpg') else os.path.splitext(base)[0]
     count = len((info or {}).get('vd_gallery') or []) or len(jobs)
+    if info.get('extractor_key') == 'Pixiv':
+        # 单张、选页、整本都用同一作品目录。相同标题的作品按编号区分。
+        work = str(info.get('id') or '')
+        if not re.fullmatch('[1-9][0-9]{0,19}', work):
+            raise ValueError('Pixiv 作品编号无效，请重新解析')
+        name = sanitize_filename(title or info.get('title') or 'Pixiv')[:90].strip(' .') or 'Pixiv'
+        folder = os.path.join(os.path.dirname(base), f'{name} [Pixiv {work}]')
+        width = max(3, len(str(count)))
+        return [os.path.join(folder, f'{i:0{width}d}.{ext}') for i, _u, _h, ext, _live in jobs], folder
     if len(jobs) == 1 and count == 1:
         path = f'{base}.{jobs[0][3]}'
         return [path], path
@@ -127,11 +136,16 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
         tmp += '.' + uuid.uuid4().hex
     clean = {k: v for k, v in (headers or {}).items() if k.lower() not in ('cookie', 'range')}
     last = None
+    pixiv_image = getattr(ydl, 'vd_pixiv_images', False) is True
+    if pixiv_image:
+        from .. import pixiv
     for url in urls:
         n = 0
         try:
             resp = ydl.urlopen(Request(url, headers=clean))
             try:
+                if pixiv_image:
+                    size = pixiv.check_image_response(url, resp)
                 ctype = (resp.headers.get('Content-Type') or '').lower()
                 if 'text/html' in ctype or 'application/json' in ctype:
                     raise OSError(f'网站返回的不是文件（{ctype}）')
@@ -146,12 +160,18 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
                         n += len(block)
                         if on_bytes:
                             on_bytes(len(block))
+                if pixiv_image and size is not None and n != size:
+                    raise pixiv.PixivError('Pixiv 图片未完整下载，请重试')
             finally:
                 resp.close()
             if not n:
                 raise OSError('下载到的文件是空的')
             with open(tmp, 'rb') as f:
                 real = sniff_ext(f.read(16))
+            if pixiv_image and real not in IMAGE_EXTS:
+                raise pixiv.PixivError('Pixiv 未返回可识别的原图，请重新解析')
+            if pixiv_image and should_stop and should_stop():
+                raise core._Stopped()
             cur = os.path.splitext(dest)[1].lstrip('.').lower().replace('jpeg', 'jpg')
             if real and real != cur:
                 dest = f'{os.path.splitext(dest)[0]}.{real}'

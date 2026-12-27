@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 
+from . import VERSION_PATTERN
+
 # MP4 写完以后还要把索引挪到文件开头（faststart，整个文件再过一遍），这一步 ffmpeg 不报进度。大约占整个过程这么多
 TAIL = 0.2
 # 只换封装、不重新编码的后处理器：不知道片子多长时，可以拿「写出来的大小 / 原文件的大小」当进度
@@ -40,7 +42,7 @@ class Unavailable(Exception):
         super().__init__(message)
         folder = os.path.basename(os.path.dirname(os.path.dirname(exe)))
         name = os.path.join('ffmpeg', os.path.basename(exe))
-        if re.fullmatch(r'_internal-\d+(?:\.\d+)*', folder):
+        if re.fullmatch('_internal-' + VERSION_PATTERN, folder):
             name = os.path.join(folder, name)
         self.detail = f'{name} · {code}'
 

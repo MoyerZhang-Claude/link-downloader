@@ -22,11 +22,17 @@ class PanFeedbackTest {
         assertEquals("", removalMessage(null))
     }
 
-    @Test fun startupAndRestartNotice() {
-        val ready = JSONObject().put("loginWarning", "登录提示")
-            .put("cleanup", JSONObject().put("pending", 2).put("retained", 3))
-        val warning = engineWarning(ready)
-        assertTrue(warning.contains("登录提示") && warning.contains("待清理 2") && warning.contains("保留 3"))
+    @Test fun keptCopyIsMentionedOncePerDrive() {
+        val told = mutableSetOf<String>()
+        fun say(provider: String, pending: Int, kept: Int) =
+            cleanupWarning(JSONObject().put("provider", provider).put("pending", pending).put("retained", kept), told)
+        val first = say("baidu", 0, 1)
+        assertTrue(first, first.contains("百度网盘") && first.contains("PanDL临时转存（可删除）") && first.contains("不用管"))
+        assertEquals("一批文件逐个下完，不能每个都说一遍", "", say("baidu", 0, 1))
+        assertTrue("别的网盘另算", say("pan123", 0, 1).contains("123"))
+        assertTrue("没转存完就移除的在另一个文件夹", say("pikpak", 0, 1).contains("默认") && !first.contains("默认"))
+        assertTrue("没清理掉的每次都要说", say("baidu", 2, 1).let { it.contains("2 份") && !it.contains("PanDL") })
+        assertEquals("", say("quark", 0, 0))
         assertEquals("保留", PanTask.from(JSONObject().put("notice", "保留")).notice)
     }
 }

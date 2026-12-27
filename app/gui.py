@@ -92,7 +92,7 @@ class Bridge(QObject):
 
 
 def _page_fetch(url, marks):
-    """解析时要用真的浏览器打开网页（抖音实况图）：用到了才加载这个模块"""
+    """解析时要用真的浏览器打开网页（抖音的高清、实况图）：用到了才加载这个模块"""
     from . import webpage
     return webpage.fetch(url, marks)
 
@@ -193,6 +193,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.pan_views: dict
         self.pan_lines: dict
         self._pan_captchas: set
+        self._pan_kept_told: set
         self._pan_captcha_open: bool
         self._pan_started: bool
         self._pan_last_hit: QWidget | None
@@ -979,7 +980,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         key = video_key(task.video.info)
         for r in self.rows.values():
             if r.video and video_key(r.video.info) == key:
-                self._update_badge(r)
+                if r.video is task.video and r.combo is not None and core.is_novel(r.video.info) and r.combo.currentData() != task.option:
+                    self._render_result(r)          # 能看的章数和解析时不一样了：不重画的话，和刚写的记录对不上
+                else:
+                    self._update_badge(r)
         self._refresh_sidebar(300)          # 一批任务同时完成：合并成一次刷新
         if self.page == 'history':
             self._refresh_history()

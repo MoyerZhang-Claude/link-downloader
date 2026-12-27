@@ -98,6 +98,7 @@ def no_link_reason(text):
 
 
 PLATFORM_NAMES = {
+    'Pixiv': 'Pixiv', 'PixivNovel': 'Pixiv',
     'Youtube': 'YouTube', 'YoutubeTab': 'YouTube', 'BiliBili': 'B站', 'BiliBiliBangumi': 'B站番剧', 'DouyinUser': '抖音',
     'BilibiliCheese': 'B站', 'BilibiliAudio': 'B站', 'BiliBiliPlayer': 'B站', 'BilibiliSpaceVideo': 'B站', 'BilibiliOpus': 'B站', 'BiliBiliDynamic': 'B站', 'Twitter': 'X', 'TwitterBroadcast': 'X',
     'TikTok': 'TikTok', 'TikTokPhoto': 'TikTok', 'DouyinShare': '抖音', 'DouyinMix': '抖音', 'Douyin': '抖音', 'KuaishouShare': '快手',

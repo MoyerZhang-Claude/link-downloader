@@ -186,6 +186,7 @@ def _patch_urlopen(ydl):
     def interruptible(req):
         state = fragfix.requesting_fragment()
         fragment = stop and state
+        pace = state.pace if state else ydl.params.get('vd_pace')       # 后一种是手机剪一段（bridge_clip._clip_reader）
         req = Request(req) if isinstance(req, str) else req
         if (manifests and not fragment and isinstance(req, Request) and req.method == 'GET' and 'Range' not in req.headers
                 and (req.url in manifests or fragfix.joining())):
@@ -197,18 +198,18 @@ def _patch_urlopen(ydl):
             return (stop_http and stop_http()) or (fragment and stop())
         if stopped():
             raise fastdl.Cancelled()
-        on_stall, began = state and ydl.params.get('vd_on_stall'), time.monotonic()
+        on_stall, began = pace and ydl.params.get('vd_on_stall'), time.monotonic()
 
         def waiting():
-            if on_stall and state.pace.silent(began):
+            if on_stall and pace.silent(began):
                 on_stall()
             return stopped()
         response = fastdl.cancellable(lambda: urlopen(req), waiting, lambda r: r.close())
         if not isinstance(req, Request):
             return fastdl.InterruptibleResponse(response, stopped)
-        again, size = fastdl.continuation(req, response, urlopen) if state else (None, 0)
+        again, size = fastdl.continuation(req, response, urlopen) if pace else (None, 0)
         if pieces := fastdl.in_pieces(req, response, urlopen):
             response, again, size = pieces, None, 0
-        return fastdl.InterruptibleResponse(response, stopped, again, state and state.pace, size, on_stall)
+        return fastdl.InterruptibleResponse(response, stopped, again, pace, size, on_stall)
     interruptible.raw = urlopen     # 多连接下载自己管停下和换连接，不用再包一层
     ydl.urlopen = interruptible if stop or stop_http else urlopen

@@ -2,7 +2,7 @@
 
 抓取在后台线程里跑（见 comments.py）。窗口不挡主界面：抓的过程中可以关掉窗口，抓完会在主界面提示。
 同一个视频抓过的：再打开窗口直接显示上次的结果（打开网页 / 文件夹），想更新就点「重新抓取」。
-支持 B站、YouTube（YouTube 可以选填官方 API 密钥）、抖音（后台浏览器打开网页来看，没有排序和楼中楼可选）。
+支持 B站、YouTube（YouTube 可以选填官方 API 密钥）、抖音（后台浏览器打开网页来看，没有排序可选）。
 """
 import math
 import os
@@ -136,10 +136,10 @@ class CommentDialog(QDialog):
         self.subm.addItem('不要楼中楼', 'none')
         self.subm.setCurrentIndex(max(0, self.subm.findData(saved.sub_mode)))
         self.sub_n = self._spin(saved.sub_limit or 20)
-        self.sub_unit = _label('条（从最早的回复开始）', 'rowDesc', False)
-        block(self._row('楼中楼', self.subm, self.sub_n, self.sub_unit), not self.dy)
+        self.sub_unit = _label('条（抖音先给哪几条就是哪几条）' if self.dy else '条（从最早的回复开始）', 'rowDesc', False)
+        f.addLayout(self._row('楼中楼', self.subm, self.sub_n, self.sub_unit))
         if self.dy:
-            f.addWidget(_label('按抖音网页的顺序抓，热门的在前。楼中楼抖音的网页不给看，只会记下每条有几条回复。', 'rowDesc'))
+            f.addWidget(_label('按抖音网页的顺序抓，热门的在前。楼中楼要在网页里一层一层点开，比较慢。', 'rowDesc'))
 
         self.images = QCheckBox('保存评论里的图片（动图也存）' if self.dy else '保存评论里的图片（不含动图）')
         self.images.setChecked(saved.images)
@@ -335,8 +335,9 @@ class CommentDialog(QDialog):
         subs = 0 if o.sub_mode == 'none' else (total - mains) * share
         if o.sub_mode == 'limit':
             subs = min(subs, want * min(o.sub_limit, 8))
-        if self.dy:
-            sec, tail = 8 + want * 0.35, '抖音一次只抓一个作品，翻页时会像人看一样停一下。'
+        if self.dy:             # 大约三成的评论下面有回复，点开一层、再点一次「展开更多」都要四秒
+            more = 0 if o.sub_mode == 'none' else want * 0.35 + min((total - mains) * share, want * 0.35 * (o.sub_limit if o.sub_mode == 'limit' else 99)) / 8
+            sec, tail = 8 + want * 0.35 + more * 4, '抖音一次只抓一个作品，翻页时会像人看一样停一下。'
         elif self.yt:
             sec = 10 + want / 20 * 1.2 + (0 if o.sub_mode == 'none' else want * 0.25 * 1.2 + subs / 10 * 1.2)
             if (self.win.settings.yt_api_key or '').strip():

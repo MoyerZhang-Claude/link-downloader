@@ -605,7 +605,7 @@ function drawThread(c, w) {
   w.textContent = '';
   var s = ts(c);
   if (!c.replies.length) {
-    w.append(h('div', {class: 'th-none'}, num(c.rcount) + ' 条回复' + (DY ? '（抖音的网页不给看内容）' : '（这次没有保存楼中楼）')));
+    w.append(h('div', {class: 'th-none'}, num(c.rcount) + ' 条回复（这次没有保存楼中楼）'));
     return;
   }
   var reps = sortedReplies(c), note = null;
@@ -794,14 +794,14 @@ function drawTop() {
   top.append(h('div', {class: 'hero'}, m.cover ? h('img', {class: 'cover', src: M(m.cover), alt: '', onerror: function () { this.remove(); }}) : null, info));
   var tiles = h('div', {class: 'tiles'});
   [[m.reply_total ? num(m.reply_total) : '—', PF + SP + '显示的评论数'], [num(D.comments.length), '已保存主评论'],
-   DY ? [num(D.comments.reduce(function (n, c) { return n + c.rcount; }, 0)), '它们的回复（只有条数）'] : [num(nSub), '已保存楼中楼'],
+   [num(nSub), '已保存楼中楼'],
    YT ? [num(nPeople), '参与的人'] : [num(nPics), '已保存图片']].forEach(function (t) {
     tiles.append(h('div', {class: 'tile'}, h('div', {class: 'num'}, t[0]), h('div', {class: 'lab'}, t[1])));
   });
   top.append(tiles);
   var sub = {all: '每层全部', limit: '每层最多 ' + o.sub_limit + ' 条', none: '不含楼中楼'}[o.sub_mode] || '';
   top.append(h('div', {class: 'fine'}, '保存于 ' + date(D.fetched_at) + ' · ' + (DY ? '按抖音网页的顺序' : o.sort === 'hot' ? '按热度' : '按最新') +
-    ' · 主评论' + (o.max_main ? '前 ' + o.max_main + ' 条' : '全部') + (DY ? '' : ' · 楼中楼' + sub)));
+    ' · 主评论' + (o.max_main ? '前 ' + o.max_main + ' 条' : '全部') + ' · 楼中楼' + sub));
   var notes = (D.stopped ? ['没有抓完：' + D.stopped + '（下面是已经保存的部分）'] : []).concat(D.notes || []);
   if (notes.length) {
     var box = h('div', {class: 'notes'});

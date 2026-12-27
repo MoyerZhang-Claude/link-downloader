@@ -190,9 +190,10 @@ def fd_class():
                         saved = fastdl.saved_progress(tmp, state)[0] if dl.fetched else 0
                         attempt = 1 if saved > best else attempt + 1
                         best = max(best, saved)
-                        if attempt > retries:
+                        most = min(retries, 3) if isinstance(e, fastdl.Starved) else retries        # 一次就等了一分钟，不用试那么多次
+                        if attempt > most:
                             raise
-                        self.to_screen(f'[download] Got error: {e}. Retrying ({attempt}/{retries})...')
+                        self.to_screen(f'[download] Got error: {e}. Retrying ({attempt}/{most})...')
                         end = time.monotonic() + ((sleep_fn(n=attempt - 1) if sleep_fn else 1) or 0)
                         while time.monotonic() < end and not stopping():
                             time.sleep(0.2)
