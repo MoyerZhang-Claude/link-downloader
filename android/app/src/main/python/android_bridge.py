@@ -220,6 +220,7 @@ _list_record = _part_parse._list_record
 _list_sheet = _part_parse._list_sheet
 collection_switch = _part_parse.collection_switch
 collection_more = _part_parse.collection_more
+pixiv_verify_private = _part_parse.pixiv_verify_private
 bili_favorites = _part_parse.bili_favorites
 _is_full_video = _part_parse._is_full_video
 _playlist_result = _part_parse._playlist_result

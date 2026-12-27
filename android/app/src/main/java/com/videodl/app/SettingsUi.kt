@@ -520,7 +520,7 @@ internal fun CookieManagerDialog(vm: MainViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importCookies(it) } }
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK)
-            vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+            vm.onSiteLoggedIn(it.data)
     }
     var other by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.checkLogins() }
@@ -743,7 +743,7 @@ internal fun DuplicateDialog(item: VideoItem, hit: HistoryHit, vm: MainViewModel
         dismissButton = {
             Row {
                 TextButton(onClick = { vm.duplicate = null }) { Text("取消", color = P.text2) }
-                TextButton(onClick = { vm.duplicate = null; openSaved(ctx, hit.uri, vm) }) { Text("打开已有文件", color = P.text) }
+                TextButton(onClick = { vm.duplicate = null; openSaved(ctx, hit.uri, vm, item.isText) }) { Text("打开已有文件", color = P.text) }
             }
         },
     )

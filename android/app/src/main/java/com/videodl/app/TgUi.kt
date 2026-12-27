@@ -206,6 +206,9 @@ private fun TgShareBody(s: TgShare, vm: MainViewModel) {
     val list = s.list()
     val scan = s.scans[s.kind]
     val busy = s.scanning.isNotEmpty()
+    val locked = list.count { it.isProtected }
+    if (locked > 0) Text("有 $locked 条消息受保护，Telegram 不允许保存附件。", fontSize = 13.sp,
+        lineHeight = 19.sp, color = P.text2, modifier = Modifier.padding(top = 10.dp))
     if (list.size > 30 || s.filter.isNotEmpty()) {
         OutlinedTextField(s.filter, { s.filter = it }, singleLine = true, shape = RoundedCornerShape(12.dp),
             placeholder = { Text("筛选：标题、说明文字里的字", fontSize = 14.sp) },
@@ -215,17 +218,21 @@ private fun TgShareBody(s: TgShare, vm: MainViewModel) {
     val rows = s.visible()
     val picked = s.picked()
     if (list.isNotEmpty()) {
-        val allOn = rows.isNotEmpty() && rows.all { it.checked || it.state == TaskStatus.DONE } && rows.any { it.checked }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { tg.setAll(s, !allOn) }.padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(allOn, { tg.setAll(s, it) }, colors = tgChecks())
-                Text("全选", fontSize = 14.sp, color = P.text)
+        val canPick = rows.any { !it.isProtected }
+        if (canPick || picked.isNotEmpty()) {
+            val allOn = rows.all { it.isProtected || it.checked || it.state == TaskStatus.DONE } && rows.any { !it.isProtected && it.checked }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                if (canPick) Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { s.setAll(!allOn) }.padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(allOn, { s.setAll(it) }, colors = tgChecks())
+                    Text("全选", fontSize = 14.sp, color = P.text)
+                }
+                Spacer(Modifier.weight(1f))
+                val size = picked.sumOf { maxOf(0L, it.size) }
+                Text(if (picked.isEmpty()) "还没有勾选" else "已选 ${picked.size} 个（${fmtSize(size)}）", fontSize = 12.sp, color = P.text3)
             }
-            Spacer(Modifier.weight(1f))
-            val size = picked.sumOf { maxOf(0L, it.size) }
-            Text(if (picked.isEmpty()) "还没有勾选" else "已选 ${picked.size} 个（${fmtSize(size)}）", fontSize = 12.sp, color = P.text3)
         }
+        if (locked > 0 && !canPick) Spacer(Modifier.height(8.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.border, RoundedCornerShape(12.dp))
             .padding(vertical = 4.dp)) {
             var limit by remember(s, s.kind) { mutableIntStateOf(100) }
@@ -286,14 +293,18 @@ private fun TgItemRow(s: TgShare, it: TgItem, vm: MainViewModel) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val dim = it.state == TaskStatus.DONE || it.state == TaskStatus.QUEUED
+    val action = if (it.isProtected) Modifier.clickable(enabled = it.caption.isNotEmpty()) { it.open = !it.open }
+        else Modifier.combinedClickable(onClick = { it.checked = !it.checked }, onLongClick = { menu = true })
     Box {
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { it.checked = !it.checked }, onLongClick = { menu = true })
+        Row(Modifier.fillMaxWidth().then(action)
             .padding(end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(it.checked, { v -> it.checked = v }, colors = tgChecks())
+            if (it.isProtected) Spacer(Modifier.width(10.dp))
+            else Checkbox(it.checked, { v -> it.checked = v }, colors = tgChecks())
             val thumb = it.thumb
-            Box(Modifier.size(width = 72.dp, height = 42.dp).clip(RoundedCornerShape(6.dp)).background(P.subtle),
+            Box(Modifier.size(width = if (it.isProtected) 42.dp else 72.dp, height = 42.dp).clip(RoundedCornerShape(6.dp)).background(P.subtle),
                 contentAlignment = Alignment.Center) {
-                if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                if (it.isProtected) LIcon(LineIcons.Lock, P.text3, 20.dp)
+                else if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.Low)
                 else LIcon(kindIcon(it.kind, it.name), P.text3, 20.dp)
             }
@@ -309,19 +320,21 @@ private fun TgItemRow(s: TgShare, it: TgItem, vm: MainViewModel) {
                 val bits = listOf(tgDur(it.duration), res, fmtSize(it.size),
                     tgDate(it.date)).filter { b -> b.isNotEmpty() }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(bits.joinToString(" · "), fontSize = 12.sp, color = P.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(bits.joinToString(" · "), fontSize = 12.sp, color = P.text3,
+                        maxLines = if (it.isProtected) 2 else 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
-                    when (it.state) {
-                        TaskStatus.DONE -> Text("  已下载", fontSize = 12.sp, color = P.ok, maxLines = 1)
-                        TaskStatus.QUEUED -> Text("  已加入下载", fontSize = 12.sp, color = P.brand, maxLines = 1)
+                    when {
+                        it.isProtected -> Text("  受保护", fontSize = 12.sp, color = P.text2, maxLines = 1)
+                        it.state == TaskStatus.DONE -> Text("  已下载", fontSize = 12.sp, color = P.ok, maxLines = 1)
+                        it.state == TaskStatus.QUEUED -> Text("  已加入下载", fontSize = 12.sp, color = P.brand, maxLines = 1)
                     }
                 }
             }
         }
-        DropdownMenu(menu, { menu = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
+        if (!it.isProtected) DropdownMenu(menu, { menu = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
             val url = s.messageUrl(it)
             DropdownMenuItem(text = { Text("只勾选这一个", color = P.text, fontSize = 15.sp) },
-                leadingIcon = { LIcon(LineIcons.Check, P.text2, 19.dp) }, onClick = { menu = false; vm.tg.only(s, it) })
+                leadingIcon = { LIcon(LineIcons.Check, P.text2, 19.dp) }, onClick = { menu = false; s.only(it) })
             if (it.caption.isNotEmpty()) DropdownMenuItem(text = { Text(if (it.open) "收起说明文字" else "展开说明文字", color = P.text, fontSize = 15.sp) },
                 leadingIcon = { LIcon(LineIcons.FileText, P.text2, 19.dp) }, onClick = { menu = false; it.open = !it.open })
             if (url.isNotEmpty()) {
@@ -468,7 +481,7 @@ fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
                     TgChip("频道与群组", !p.direct) { vm.tg.showPicker(false) }
                     TgChip("私聊", p.direct) { vm.tg.showPicker(true) }
                 }
-                Text(if (p.direct) "选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天或受保护的内容。"
+                Text(if (p.direct) "选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天，受保护的附件不能保存。"
                     else "这里还包括用过的机器人和收藏夹（Saved Messages）。切换到「私聊」才会列出个人对话。",
                     fontSize = 13.sp, lineHeight = 19.sp, color = P.text3, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 10.dp))
                 OutlinedTextField(p.search, { p.search = it }, singleLine = true, shape = RoundedCornerShape(12.dp),

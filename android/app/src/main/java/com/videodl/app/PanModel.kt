@@ -90,10 +90,79 @@ internal fun incompleteSelection(nodes: List<PanNode>): String? {
     return null
 }
 
+// 纯 v2 磁链仍走本机。发送前由引擎核对原链接、特征码和私有种子标记。
+private val btihParam = Regex("[?&]xt=urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})(?:&|$)", RegexOption.IGNORE_CASE)
+internal class MagnetSave(val session: String, val selected: List<PanNode>?)
+internal enum class MagnetReceipt { FAILED, SAVED, CHANGED, DOWNLOAD }
+
 /** 首页里的一个网盘分享。state：opening 打开中 / password 要提取码 / error 出错 / list 文件列表 */
-class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : ResultCard {
+class PanShare(val seq: Long, val link: JSONObject, override val batch: Int, preferXunlei: Boolean = false) : ResultCard {
     override val cardKey get() = "p$seq"
-    val provider: String = link.optString("provider")
+    val isMagnet = link.optString("provider") == "torrent" && link.optJSONObject("extra")?.optString("kind") == "magnet" &&
+        link.optString("url").let { it.startsWith("magnet:?", true) && it.none(Char::isISOControl) }
+    var cloudMagnet by mutableStateOf(preferXunlei && isMagnet && btihParam.containsMatchIn(link.optString("url")))
+        private set
+    private var pendingMagnet by mutableStateOf<MagnetSave?>(null)
+    val magnetSaving get() = pendingMagnet != null
+    var magnetRetry by mutableStateOf(false)
+    var magnetLogin by mutableStateOf(false)
+    var magnetSaved by mutableStateOf(false)
+    val originalProvider = link.optString("provider")
+    val provider get() = if (cloudMagnet) "xunlei" else originalProvider
+    val canDownload get() = !adding && !magnetSaving && note.isEmpty() && !stageBlocked && (!cloudMagnet || magnetSaved)
+    internal val hasMagnetPreview get() = session.isNotBlank() && note.isNotBlank() && roots.isNotEmpty()
+    val canSaveMagnet get() = cloudMagnet && state == "list" && hasMagnetPreview &&
+        !magnetSaving && !magnetSaved && !magnetRetry && !magnetLogin && !adding
+    // 只改变这次打开请求。系统接管、去重和历史重新解析仍使用原始磁链。
+    fun openLink(): JSONObject = if (cloudMagnet) JSONObject(link.toString()).put("provider", "xunlei") else link
+    fun useCloudMagnet(enabled: Boolean) {
+        if (isMagnet && !adding && !magnetSaving) cloudMagnet = enabled
+    }
+
+    /** 整个勾上的文件夹只给文件夹本身，由引擎展开。 */
+    fun picked(): List<PanNode> {
+        val out = ArrayList<PanNode>()
+        fun walk(list: List<PanNode>) {
+            for (n in list) when (n.state) {
+                ToggleableState.On -> out.add(n)
+                ToggleableState.Indeterminate -> walk(n.children)
+                else -> {}
+            }
+        }
+        walk(roots)
+        return out
+    }
+
+    internal fun beginMagnetSave(downloadSelected: Boolean, warn: (String) -> Unit): MagnetSave? {
+        if (!canSaveMagnet) return null
+        val selected = if (downloadSelected) {
+            incompleteSelection(roots)?.let { warn(it); return null }
+            picked().ifEmpty { warn("还没有勾选要下载的文件"); return null }
+        } else null
+        return MagnetSave(session, selected).also { pendingMagnet = it }
+    }
+
+    internal fun finishMagnetSave(save: MagnetSave, result: Any?, err: EngineError): MagnetReceipt? {
+        if (pendingMagnet !== save) return null
+        pendingMagnet = null
+        if (!cloudMagnet || state != "list" || session != save.session) return null
+        req = 0
+        if (err.isNotEmpty() || err.code.isNotEmpty() || (result != "OK" && result != "PENDING")) {
+            note = err.message.ifEmpty { "请先在迅雷云盘核对任务状态，再重新解析" }
+            magnetLogin = err.login
+            magnetRetry = !err.login && !err.expired
+            return MagnetReceipt.FAILED
+        }
+        magnetSaved = true
+        note = ""
+        // 等待期间允许改选。仅当仍是同一批节点、各目录的选择都完整时才接着下载。
+        return when {
+            save.selected == null -> MagnetReceipt.SAVED
+            !canDownload || incompleteSelection(roots) != null || save.selected != picked() -> MagnetReceipt.CHANGED
+            else -> MagnetReceipt.DOWNLOAD
+        }
+    }
+
     val linkId: String = link.optString("id")
     var state by mutableStateOf("opening")
     var error by mutableStateOf("")
@@ -123,7 +192,7 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     var addNote by mutableStateOf("")
     val batchIds = mutableStateListOf<Long>()
     val readyForBatch: Boolean
-        get() = state == "list" && note.isEmpty() && !stageBlocked && !adding && batchIds.isEmpty() &&
+        get() = state == "list" && canDownload && batchIds.isEmpty() &&
             roots.any { it.state != ToggleableState.Off }
     var req = 0L
     /** 搜索文件名（文件太多时）：搜索词；没点开过的文件夹第一次搜的时候一次读完（listTree） */
@@ -135,7 +204,7 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     val autoOpen = ArrayList<PanNode>()     // 搜索时自动展开的文件夹（清空搜索时收回去）
     val q get() = query.trim().lowercase()
     val name get() = PAN_PROVIDERS[provider] ?: link.optString("providerName", "网盘")
-    val key get() = "$provider:$linkId"
+    val key get() = PanModel.linkKey(link)
 
     /** 分享链接（有提取码时带上 pwd=，以后重新解析不用再输入） */
     fun shareUrl(): String {
@@ -259,6 +328,14 @@ class PanLogin(val provider: String) {
 /** 首页 / 下载页 / 设置里和网盘有关的状态与操作（MainViewModel 持有一份）。 */
 class PanModel(private val vm: MainViewModel, private val app: Application) {
     val shares = mutableStateListOf<PanShare>()
+    var xunleiMagnetFirst by mutableStateOf(vm.prefs.getBoolean(XUNLEI_MAGNET_FIRST, false))
+        private set
+
+    fun preferXunleiMagnets(enabled: Boolean) {
+        xunleiMagnetFirst = enabled
+        vm.prefs.edit().putBoolean(XUNLEI_MAGNET_FIRST, enabled).apply()
+    }
+
     private val transfers = (app as LinkApplication).transfers
     val batches = transfers.batches
     private val token = Any()
@@ -282,6 +359,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     private var started = false
 
     companion object {
+        private const val XUNLEI_MAGNET_FIRST = "xunlei_magnet_first"
         private val PAN_URL = Regex("^(?:https?://(?:(?:pan|yun)\\.baidu\\.com/(?:s/|p/s/|share/|wap/)|pan\\.quark\\.cn/s/|(?:drive\\.uc\\.cn|pan\\.xunlei\\.com)/s/[A-Za-z0-9_-]{6,}" +
             "|(?:www\\.)?(?:123pan\\.com|123pan\\.cn|123684\\.com|123865\\.com|123912\\.com|123592\\.com)/s/" +
             "|\\d+\\.share\\.123pan\\.cn/|mega\\.(?:nz|co\\.nz|io)/|(?:www\\.)?mypikpak\\.(?:com|net)/s/)" +
@@ -355,7 +433,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                 if (old.state in setOf("error", "password")) { open(old, link.optString("pwd").ifEmpty { old.pwd }); again++ }
                 continue
             }
-            val s = PanShare(seq.getAndIncrement(), link, batch)
+            val s = PanShare(seq.getAndIncrement(), link, batch, preferXunlei = xunleiMagnetFirst)
             shares.add(n, s)
             open(s)
             n++
@@ -364,23 +442,33 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: PanShare, pwd: String = s.pwd) {
+        if (s.adding || s.magnetSaving || s !in shares) return
+        if (s.req != 0L) PanEngine.cancel(s.req)
+        s.magnetLogin = false
+        s.magnetRetry = false
+        s.magnetSaved = false
         s.stageSeq++
         s.setStage(null)
         s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         s.pwd = pwd
         s.state = "opening"
+        s.title = s.link.optString("url")
         s.error = ""
         if (s.treeReq != 0L) PanEngine.cancel(s.treeReq)
         s.treeReq = 0
         s.treeLoading = false
         if (s.session.isNotEmpty()) PanEngine.call("closeShare", JSONObject().put("sessionId", s.session))
         s.session = ""
-        s.req = PanEngine.call("openShare", JSONObject().put("link", s.link).put("pwd", pwd)) { r, e ->
+        s.req = PanEngine.call("openShare", JSONObject().put("link", s.openLink()).put("pwd", pwd)) { r, e ->
             s.req = 0
             val res = r as? JSONObject
             when {
-                e.isNotEmpty() || res == null -> { s.state = "error"; s.error = e.message.ifEmpty { "打开分享失败" } }
+                e.isNotEmpty() || res == null -> {
+                    s.state = "error"
+                    s.error = e.message.ifEmpty { "打开分享失败" }
+                    s.magnetLogin = s.cloudMagnet && e.login
+                }
                 res.optBoolean("needPassword") -> {
                     s.state = "password"
                     s.pwdLabel = res.optString("passwordLabel").ifEmpty { "提取码" }
@@ -392,6 +480,11 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                     val entries = res.optJSONArray("entries") ?: JSONArray()
                     s.roots.clear()
                     for (i in 0 until entries.length()) s.roots.add(PanNode(entries.getJSONObject(i), 0, null))
+                    if (s.cloudMagnet && !s.hasMagnetPreview) {
+                        s.state = "error"
+                        s.error = "迅雷云盘没有返回完整的磁链预览，请重新解析"
+                        return@call
+                    }
                     s.query = ""
                     s.treeNote = ""
                     s.treeAsked.clear()
@@ -404,6 +497,31 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         }
     }
 
+    fun switchMagnet(s: PanShare) {
+        if (!s.isMagnet || s.adding || s.magnetSaving) return
+        s.useCloudMagnet(!s.cloudMagnet)
+        open(s)
+    }
+
+    /** 只由卡片上的两个云端保存按钮调用。批量下载始终走 download。 */
+    fun saveMagnet(s: PanShare, downloadSelected: Boolean = false) {
+        if (s !in shares) return
+        val save = s.beginMagnetSave(downloadSelected, vm::toast) ?: return
+        s.req = PanEngine.call("saveMagnet", JSONObject().put("sessionId", save.session)) { result, err ->
+            if (s !in shares) return@call
+            when (s.finishMagnetSave(save, result, err)) {
+                null -> return@call
+                MagnetReceipt.FAILED -> {
+                    vm.toast(s.note)
+                    if (err.expired) open(s)
+                }
+                MagnetReceipt.SAVED -> vm.toast(if (result == "OK") "已保存到迅雷云盘" else "已交给迅雷云盘下载")
+                MagnetReceipt.CHANGED -> vm.toast("已交给迅雷云盘，勾选内容有变，请确认后点「下载到本机」")
+                MagnetReceipt.DOWNLOAD -> download(s)
+            }
+        }
+    }
+
     /** 分享打开成功：记一条解析记录（历史记录页 + 网盘分区，以后点一下就能重新解析） */
     private fun recordParse(s: PanShare) {
         val files = s.roots.filter { !it.isDir }
@@ -411,9 +529,12 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val size = files.sumOf { maxOf(0L, it.size) }
         val info = listOfNotNull(if (dirs > 0) "$dirs 个文件夹" else null, if (files.isNotEmpty()) "${files.size} 个文件" else null,
             if (size > 0) fmtSize(size) else null).joinToString(" · ")
+        val title = s.title
+        val name = s.name
+        val count = s.roots.size
         vm.viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                PyBridge.parseAdd("pan", "pan:${s.provider}:${s.linkId}", s.title, s.name, "", s.shareUrl(), info, s.roots.size, size)
+                PyBridge.parseAdd("pan", "pan:${s.key}", title, name, "", s.shareUrl(), info, count, size)
             }
             vm.afterParseRecorded()
         }
@@ -599,20 +720,6 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         hits.forEach { setDown(it, ToggleableState.On); updateUp(it.parent) }
     }
 
-    /** 勾选的条目（整个勾上的文件夹只给文件夹本身，由引擎展开） */
-    fun picked(s: PanShare): List<PanNode> {
-        val out = ArrayList<PanNode>()
-        fun walk(list: List<PanNode>) {
-            for (n in list) when (n.state) {
-                ToggleableState.On -> out.add(n)
-                ToggleableState.Indeterminate -> walk(n.children)
-                else -> {}
-            }
-        }
-        walk(s.roots)
-        return out
-    }
-
     /** 文件树里现在能看到的行（展开的文件夹带上里面的内容）。
      *  搜索中：只有名字里有搜索词的和它们的上级文件夹；文件夹名字搜到时里面的照常显示（展开了才看得到） */
     fun visible(s: PanShare): List<PanNode> {
@@ -683,13 +790,14 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         else File(PanEngine.downloadRoot(), PAN_PROVIDERS[provider] ?: provider).path
 
     fun download(s: PanShare, repeat: String = "") {
-        if (s.adding || s.state != "list") return
+        if (s.adding || s.magnetSaving || s.state != "list" || s !in shares) return
         s.repeatBatch = ""
         incompleteSelection(s.roots)?.let { vm.toast(it); return }
-        val picked = picked(s)
+        val picked = s.picked()
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
         if (s.note.isNotEmpty()) { vm.toast(s.note); return }
         if (s.stageBlocked) { vm.toast(s.stage); return }
+        if (!s.canDownload) return
         val dir = File(saveDir(s.provider))
         if (!dir.isDirectory && !dir.mkdirs()) {
             vm.toast("没法写入「下载/${Storage.FOLDER}/网盘」：请在系统设置里允许本应用使用存储空间")
@@ -798,7 +906,13 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     /** 登录状态变了：已经打开的分享重新看一下能不能下 */
-    private fun recheckShares(provider: String) = shares.filter { it.provider == provider && it.state == "list" }.forEach { s ->
+    private fun recheckShares(provider: String) = shares.filter {
+        it.provider == provider && (it.state == "list" || it.magnetLogin)
+    }.forEach { s ->
+        if (s.cloudMagnet) {
+            open(s)
+            return@forEach
+        }
         val session = s.session
         s.stageSeq++
         PanEngine.call("downloadNote", JSONObject().put("sessionId", session)) { r, e ->

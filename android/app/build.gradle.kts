@@ -21,8 +21,8 @@ android {
         applicationId = "com.videodl.app"
         minSdk = 29                 // Android 10+：可以免权限写入「下载」文件夹
         targetSdk = 36
-        versionCode = 26
-        versionName = "2.9.7"
+        versionCode = 28
+        versionName = "2.9.8"
         ndk {
             abiFilters += listOf("arm64-v8a")     // 手机基本都是 arm64，只打这一种，安装包小一半
         }
@@ -169,7 +169,8 @@ val syncPythonCore = tasks.register<Sync>("syncPythonCore") {
     from(rootProject.file("../app")) {
         include("__init__.py", "core/*.py", "extractors.py", "collection.py", "bilibili.py", "danmaku.py", "config.py", "fsutil.py", "explain.py", "login_check.py",
             "history.py", "details.py", "task_files.py", "fastdl.py", "fastfd.py", "ffprog.py", "fragfix.py", "clip.py", "bili_lists.py", "core_update.py", "app_update.py", "gdrive.py", "cloud_guide.py", "secure_store.py", "runtime_update.py",
-            "page_sniff.py", "sniffer.py", "browser.py", "motion_photo.py", "song_tags.py", "comments.py", "comment_page.py", "help_guide.py", "douyin_posts.py", "douyin_comments.py",
+            "page_sniff.py", "sniffer.py", "browser.py", "motion_photo.py", "song_tags.py", "comments.py", "comment_page.py", "help_guide.py", "douyin_posts.py", "douyin_comments.py", "douyin_detail.py",
+            "pixiv.py", "pixiv_lists.py", "pixiv_novel.py",
             "fonts/VDSans-Regular.ttf", "fonts/VDSans-SemiBold.ttf", "fonts/VDSerif-Regular.ttf", "fonts/VDSerif-SemiBold.ttf",
             "fonts/OFL.txt")       // 评论存档网页里嵌的英文字体（SIL OFL）
     }

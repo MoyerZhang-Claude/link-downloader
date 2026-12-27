@@ -247,7 +247,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
     val name = if (job.douyin) job.pf else " ${job.pf} "         // 汉字之间不空格
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK) {
-            vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+            vm.onSiteLoggedIn(it.data)
             job.signedIn = true
             job.error = ""          // 上次没抓到的红字
         }
@@ -280,22 +280,21 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                             SettingsRow(null, "主评论", when {
                                 o.maxMain == 0 -> "全部（评论多的视频要几分钟）"
                                 else -> "前 ${o.maxMain} 条"
-                            } + if (job.douyin) "。按抖音网页的顺序，热门的在前。楼中楼抖音的网页不给看，只记下每条有几条回复" else "",
-                                divider = !job.douyin || customMain) {
+                            } + if (job.douyin) "。按抖音网页的顺序，热门的在前" else "") {
                                 Pills(presets.map { it to if (it == 0) "全部" else "$it" } + (-1 to "自定义"),
                                     if (customMain) -1 else o.maxMain, !locked) {
                                     if (it == -1) customMain = true else { customMain = false; o = o.copy(maxMain = it) }
                                 }
                             }
-                            if (customMain) NumberRow("条数", o.maxMain.takeIf { it > 0 } ?: 300, !locked, divider = !job.douyin) { o = o.copy(maxMain = it) }
-                            if (!job.douyin) SettingsRow(null, "楼中楼", when (o.subMode) {
+                            if (customMain) NumberRow("条数", o.maxMain.takeIf { it > 0 } ?: 300, !locked) { o = o.copy(maxMain = it) }
+                            SettingsRow(null, "楼中楼", when (o.subMode) {
                                 "all" -> "每一层的回复都要"
-                                "limit" -> "每层最多 ${o.subLimit} 条（从最早的回复开始）"
+                                "limit" -> "每层最多 ${o.subLimit} 条（" + (if (job.douyin) "抖音先给哪几条就是哪几条" else "从最早的回复开始") + "）"
                                 else -> "只要主评论"
-                            }, divider = o.subMode != "limit") {
+                            } + if (job.douyin && o.subMode != "none") "。要在网页里一层一层点开，比较慢" else "", divider = o.subMode != "limit") {
                                 Pills(listOf("all" to "全部", "limit" to "每层最多", "none" to "不要"), o.subMode, !locked) { o = o.copy(subMode = it) }
                             }
-                            if (!job.douyin && o.subMode == "limit") NumberRow("每层最多", o.subLimit, !locked, divider = false) { o = o.copy(subLimit = it) }
+                            if (o.subMode == "limit") NumberRow("每层最多", o.subLimit, !locked, divider = false) { o = o.copy(subLimit = it) }
                         }
                         if (job.youtube) SettingsGroup("头像") {
                             SettingsRow(null, "保存头像", "网页里显示每个人的头像，每个只有几 KB", divider = false) {
@@ -432,7 +431,10 @@ private fun estimate(job: CommentJob, o: CommentOpts, hasKey: Boolean): String {
     val mains = count * 0.35
     val want = if (o.maxMain > 0) minOf(mains, o.maxMain.toDouble()) else mains
     val share = if (mains > 0) want / mains else 0.0
-    if (job.douyin) return minutes(8 + want * 0.35) + "（只是估计）。" + slow
+    if (job.douyin) {            // 大约三成的评论下面有回复，点开一层、再点一次「展开更多」都要四秒
+        val more = if (o.subMode == "none") 0.0 else want * 0.35 + minOf((count - mains) * share, want * 0.35 * if (o.subMode == "limit") o.subLimit.toDouble() else 99.0) / 8
+        return minutes(8 + want * 0.35 + more * 4) + "（只是估计）。" + slow
+    }
     var reqs = ceil(want / 20) + 1
     if (o.subMode != "none") {
         var subs = (count - mains) * share

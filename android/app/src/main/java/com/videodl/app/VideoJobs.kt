@@ -18,9 +18,16 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+/** 选页任务不代表整部。Pixiv 同一选项的页数或章数也可能在重解析后改变。 */
+internal fun DownloadTask.coversBatch(item: VideoItem): Boolean =
+    card === item.identity && section == null && (active || status == TaskStatus.DONE) &&
+        option.choice == item.options[item.selected].choice &&
+        (platform != "Pixiv" || option.tag == item.options[item.selected].tag && pick == item.pick?.sorted())
+
 internal fun DownloadTask.duplicates(other: DownloadTask): Boolean =
     (active || status == TaskStatus.PAUSED && !unsupported) &&
         (source.isNotEmpty() && source == other.source || card === other.card && option.choice == other.option.choice) &&
+        (platform != "Pixiv" || option.tag == other.option.tag) &&
         section == other.section && pick == other.pick && burn == other.burn
 
 internal fun DownloadTask.newJob() = VideoJob(source = source, title = title, platform = platform, kind = option.kind,

@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -156,7 +159,11 @@ fun PanShareCard(s: PanShare, vm: MainViewModel) {
                     if (s.state == "list") FontWeight.SemiBold else FontWeight.Normal)
                 Spacer(Modifier.height(5.dp))
                 when (s.state) {
-                    "opening" -> Text(if (s.provider == "torrent") "正在找种子信息，一般几秒，最多等 3 分钟…" else "正在打开分享…",
+                    "opening" -> Text(when {
+                        s.cloudMagnet -> "正在用迅雷云盘解析磁力链接…"
+                        s.provider == "torrent" -> "正在找种子信息，最多等 3 分钟…"
+                        else -> "正在打开分享…"
+                    },
                         color = P.text3, fontSize = 13.sp)
                     "error" -> Unit
                     "password" -> Text(if (s.pwdWrong) "${s.pwdLabel}不对，请重新输入" else "这个分享需要${s.pwdLabel}",
@@ -173,6 +180,8 @@ fun PanShareCard(s: PanShare, vm: MainViewModel) {
             }
         }
         if (s.state == "error") ErrorNote(s.error)
+        if (s.isMagnet && !s.adding && !s.magnetSaving) MagnetRoutes(s, vm)
+        if (s.cloudMagnet && (s.state == "list" || s.state == "error")) MagnetPreference(pan)
         when (s.state) {
             "password" -> {
                 var pwd by remember(s) { mutableStateOf("") }
@@ -189,7 +198,8 @@ fun PanShareCard(s: PanShare, vm: MainViewModel) {
             "error" -> Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { pan.remove(s) }) { Text("移除", color = P.text3) }
-                OutlineButton("重试", icon = LineIcons.Refresh) { pan.open(s) }
+                if (s.magnetLogin) PrimaryButton("登录迅雷云盘", icon = LineIcons.User) { pan.startLogin("xunlei") }
+                else OutlineButton("重试", icon = LineIcons.Refresh) { pan.open(s) }
             }
             "opening" -> Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { pan.remove(s) }) { Text("移除", color = P.text3) }
@@ -198,6 +208,38 @@ fun PanShareCard(s: PanShare, vm: MainViewModel) {
         }
         // 这个分享的下载进度（每点一次下载一行）
         s.batchIds.mapNotNull { id -> pan.batches.firstOrNull { it.id == id } }.forEach { PanBatchLine(it, vm) }
+    }
+}
+
+@Composable
+private fun MagnetPreference(pan: PanModel) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+        .toggleable(value = pan.xunleiMagnetFirst, role = Role.Checkbox, onValueChange = pan::preferXunleiMagnets),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(pan.xunleiMagnetFirst, onCheckedChange = null, colors = checkColors(),
+            modifier = Modifier.padding(horizontal = 8.dp))
+        Column(Modifier.weight(1f)) {
+            Text("以后优先用迅雷云盘解析磁链", color = P.text, fontSize = 14.sp, lineHeight = 20.sp)
+            Text("只发送磁链特征码，不自动保存", color = P.text2, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MagnetRoutes(s: PanShare, vm: MainViewModel) {
+    val ctx = LocalContext.current
+    FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlineButton(if (s.cloudMagnet) "本机 BT 解析" else "迅雷云盘解析",
+            icon = if (s.cloudMagnet) LineIcons.Magnet else LineIcons.DriveXunlei) { vm.pan.switchMagnet(s) }
+        OutlineButton("其他应用打开", icon = LineIcons.External) {
+            // 我们也可以接收 magnet:，排除自己以免把链接原样送回来。
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse(s.link.optString("url")).normalizeScheme())
+            val chooser = Intent.createChooser(view, "选择磁链应用")
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(ctx, MainActivity::class.java)))
+            runCatching { ctx.startActivity(chooser) }.onFailure { vm.toast("请先安装能打开磁力链接的应用") }
+        }
     }
 }
 
@@ -227,7 +269,16 @@ internal fun RepeatBatchDialog(batch: String, title: String, close: () -> Unit, 
 private fun PanShareBody(s: PanShare, vm: MainViewModel) {
     val pan = vm.pan
     RepeatBatchDialog(s.repeatBatch, s.title, { s.repeatBatch = "" }) { pan.download(s, it) }
-    if (s.note.isNotEmpty()) {
+    if (s.cloudMagnet) {
+        Text(if (s.magnetSaved) "已交给迅雷云盘，云端会保留整个种子。可以勾选文件下载到本机。" else s.note,
+            color = P.text2, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
+        if (!s.magnetSaved) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+            if (s.magnetLogin) PrimaryButton("登录迅雷云盘", icon = LineIcons.User) { pan.startLogin("xunlei") }
+            else if (s.magnetRetry) OutlineButton("重新解析", icon = LineIcons.Refresh) { pan.open(s) }
+            else if (s.magnetSaving) Text("正在提交…", fontSize = 13.sp, color = P.text2)
+            else OutlineButton("存到迅雷云盘", icon = LineIcons.DriveXunlei) { pan.saveMagnet(s) }
+        }
+    } else if (s.note.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp)) {
             LIcon(LineIcons.Alert, P.warn, 15.dp, Modifier.padding(top = 2.dp))
             Spacer(Modifier.width(6.dp))
@@ -239,7 +290,7 @@ private fun PanShareBody(s: PanShare, vm: MainViewModel) {
         }
     }
     val single = s.roots.size == 1 && !s.roots[0].isDir
-    val picked = pan.picked(s)
+    val picked = s.picked()
     if (!single && s.roots.isNotEmpty()) {
         Spacer(Modifier.height(10.dp))
         // 文件多 / 有文件夹时可以按文件名搜（没点开过的文件夹第一次搜的时候一起读出来）
@@ -283,7 +334,7 @@ private fun PanShareBody(s: PanShare, vm: MainViewModel) {
             }
         }
     }
-    if (s.provider in PAN_STAGE_PROVIDERS && s.note.isEmpty()) {
+    if (!s.cloudMagnet && s.provider in PAN_STAGE_PROVIDERS && s.note.isEmpty()) {
         // 夸克、百度非会员的大文件要先临时转存到自己网盘：下载前就说清楚还放不放得下
         val want by remember(s) { derivedStateOf { pan.pickedSizes(s) } }
         LaunchedEffect(s.session, want, s.stageAgain) {
@@ -306,8 +357,13 @@ private fun PanShareBody(s: PanShare, vm: MainViewModel) {
         Text(if (s.adding) s.addNote else "", fontSize = 12.sp, color = P.brand, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         Spacer(Modifier.width(6.dp))
-        PrimaryButton("下载", icon = LineIcons.Download, enabled = picked.isNotEmpty() && !s.adding && s.note.isEmpty() && !s.stageBlocked) {
-            pan.download(s)
+        if (s.cloudMagnet && !s.magnetSaved && !s.magnetLogin && !s.magnetRetry) {
+            PrimaryButton("存云盘并下载", icon = LineIcons.Download, enabled = picked.isNotEmpty() && s.canSaveMagnet) {
+                pan.saveMagnet(s, downloadSelected = true)
+            }
+        } else {
+            PrimaryButton(if (s.cloudMagnet) "下载到本机" else "下载", icon = LineIcons.Download,
+                enabled = picked.isNotEmpty() && s.canDownload) { pan.download(s) }
         }
     }
 }

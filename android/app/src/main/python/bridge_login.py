@@ -142,6 +142,46 @@ def login_test(site):
 
 _store_lock = threading.RLock()
 _store_revision = 0
+_pixiv_revision = 0
+_private_access = None
+
+
+def _changing_login(site):
+    global _store_revision, _pixiv_revision, _private_access
+    _store_revision += 1
+    if not site or site == 'pixiv.net':
+        _pixiv_revision += 1
+        _private_access = None
+
+
+def private_ticket(uid, *, verified=False):
+    """只在私密勾选刚核验成功时签发。卡片仅持有随机标识，退出或换号即失效。"""
+    global _private_access
+    with _store_lock:
+        if not uid:
+            return ''
+        if _private_access and _private_access[0] == uid:
+            return _private_access[1]
+        if not verified:
+            return ''
+        import uuid
+        _private_access = (uid, uuid.uuid4().hex)
+        return _private_access[1]
+
+
+def pixiv_revision():
+    with _store_lock:
+        return _pixiv_revision
+
+
+@contextlib.contextmanager
+def pixiv_result(revision):
+    """只保护本机结果交接，不在发网络请求时锁住登录或退出。"""
+    with _store_lock:
+        if revision != _pixiv_revision:
+            from app.pixiv import PixivLoginRequired
+            raise PixivLoginRequired('Pixiv 登录信息已更改，请重新解析')
+        yield
 
 
 def _legacy_sites(site):
@@ -156,8 +196,7 @@ def _legacy_sites(site):
 def _save_site(site, cookies):
     """旧版按最后两段域名存放。先确认新文件写好，再只移除旧文件里同一站的记录。"""
     from app import secure_store
-    global _store_revision
-    _store_revision += 1
+    _changing_login(site)
     secure_store.save_cookies(_cookie_path(site), cookies)
     for name in _legacy_sites(site):
         path = _cookie_path(name)
@@ -313,6 +352,27 @@ def cookies_import(src_path):
         return _commit_import(by_site)
 
 
+def _verify_pixiv(cookies):
+    """只用这一次提交的登录，避免上次保存的会话让未登录的网页通过验证。"""
+    from app import pixiv
+    opts = {'quiet': True, 'logger': bridge._core._Logger(), 'socket_timeout': 12}
+    proxy = bridge._settings().proxy
+    if proxy:
+        opts['proxy'] = proxy
+    try:
+        with bridge._core.yt().YoutubeDL(opts, auto_init=False) as ydl:
+            for cookie in cookies:
+                ydl.cookiejar.set_cookie(cookie)
+            uid = pixiv.verify_login(ydl)
+            if not isinstance(uid, str) or not re.fullmatch('[1-9][0-9]*', uid):
+                return '还没有登录 Pixiv，请完成验证后重试'
+    except pixiv.PixivLoginRequired:
+        return '还没有登录 Pixiv，请完成验证后重试'
+    except Exception:  # noqa: BLE001 - 异常可能含登录信息
+        return '暂时无法确认 Pixiv 登录，请检查网络后重试'
+    return ''
+
+
 def site_cookies_save(site, cookies_json):
     """App 里网页登录后保存这个网站的 Cookie。site：主域名（如 tiktok.com）；
     cookies_json：{域名: {名字: 值}}（WebView 的 CookieManager 只给名字和值）。返回 cookies_status() 或 {error}。"""
@@ -321,6 +381,12 @@ def site_cookies_save(site, cookies_json):
         by_domain = json.loads(cookies_json)
     except ValueError:
         return json.dumps({'error': '登录信息格式不对'}, ensure_ascii=False)
+    if site == 'pixiv.net':
+        pairs = by_domain.get(site) if isinstance(by_domain, dict) else None
+        session = pairs.get('PHPSESSID') if isinstance(pairs, dict) else None
+        if not isinstance(session, str) or not re.fullmatch(r'[^;\s\x00-\x1f\x7f]{1,4096}', session):
+            return json.dumps({'error': '请先在下方登录 Pixiv'}, ensure_ascii=False)
+        by_domain = {site: {'PHPSESSID': session}}
     expires = int(time.time()) + 180 * 86400        # 不知道真正的过期时间：按半年记，失效时解析会提示重新登录
     cookies = []
     for domain, pairs in by_domain.items():
@@ -331,8 +397,19 @@ def site_cookies_save(site, cookies_json):
     if not cookies:
         return json.dumps({'error': '没有拿到登录信息，请确认已经登录成功'}, ensure_ascii=False)
     site = re.sub(r'[^\w.-]+', '_', site)[:80] or 'site'
+    if site == 'pixiv.net':
+        with _store_lock:
+            revision = _store_revision
+        error = _verify_pixiv(cookies)
+        if error:
+            return json.dumps({'error': error}, ensure_ascii=False)
     with _store_lock:
+        if site == 'pixiv.net' and revision != _store_revision:
+            return json.dumps({'error': '登录信息已变化，请重新确认'}, ensure_ascii=False)
         _save_site(site, cookies)
+        if site == 'pixiv.net':
+            _sites.forget(site)
+            return json.dumps(dict(json.loads(cookies_status()), verified=True), ensure_ascii=False)
         return cookies_status()
 
 
@@ -368,9 +445,8 @@ def cookies_status():
 
 
 def cookies_clear(site=''):
-    global _store_revision
     with _store_lock:
-        _store_revision += 1
+        _changing_login(site)
         return _clear(site)
 
 

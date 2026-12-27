@@ -95,7 +95,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun checkLogins(force: Boolean = false) = loginModel.checkLogins(force)
     fun importCookies(uri: Uri) = loginModel.importCookies(uri)
     fun clearCookies(site: CookieSite) = loginModel.clearCookies(site)
-    fun onSiteLoggedIn(said: String) = loginModel.onSiteLoggedIn(said)
+    fun onSiteLoggedIn(data: android.content.Intent?) = loginModel.onSiteLoggedIn(
+        data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存", data?.getStringExtra("key").orEmpty())
     fun refreshBili() = loginModel.refreshBili()
     fun refreshBiliIfOffline() = loginModel.refreshBiliIfOffline()
     fun onBiliLoggedIn() = loginModel.onBiliLoggedIn()
@@ -106,7 +107,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         get() = shownSheet
         set(value) {
             value?.let { PyBridge.retain(it.key) }
-            shownSheet?.let { it.stopReading(); PyBridge.release(it.key) }
+            shownSheet?.let {
+                val wasPrivate = it.isPrivatePixiv
+                it.dismiss()
+                if (wasPrivate) updateListInfo(it)
+                PyBridge.release(it.key)
+            }
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
@@ -635,7 +641,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的 */
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap()): Int {
+                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = ""): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -646,8 +652,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val fresh = urls.filter { it !in known }
         // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」
         val asked = urls.toSet()
-        val again = items.filter { it.url in asked && it.state == "error" }
+        val again = items.filter { it.url in asked && (it.state == "error" || it.canReloadPixiv(fromCollection)) }
         again.forEach {
+            if (it.platform == "Pixiv") it.fromCollection = fromCollection
+            it.privatePick = privatePick
             it.autoRes = autoRes
             playlets[it.url]?.let { hint -> it.playlet = hint }
             parse(it)
@@ -656,6 +664,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fresh.forEachIndexed { i, url ->
             VideoItem(ids.getAndIncrement(), url, batch).also {
                 it.fromCollection = fromCollection
+                it.privatePick = privatePick
                 it.playlet = playlets[url].orEmpty()
                 it.autoRes = autoRes
                 items.add(i, it)
@@ -666,7 +675,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
             n == 0 -> "这些链接已经在列表里了"
-            autoRes != null -> "已加入 $n 个视频，解析完自动下载"
+            autoRes != null -> "已加入 $n 个作品，解析完自动下载"
             else -> "开始解析 $n 个链接"
         })
         return n
@@ -674,6 +683,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun parse(item: VideoItem) {
         val generation = ++item.generation
+        val privatePick = item.privatePick
         releaseCard(item)
         item.removedDuringParse = emptySet()
         item.state = "parsing"
@@ -689,7 +699,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r: JSONObject = (if (slow) slowSlots else parseSlots).withPermit {
                 if (item !in items) return@launch           // 排队时卡片已经被移除了
                 item.waiting = false
-                runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet) {
+                runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick) {
                     if (item !in items || generation != item.generation) false else {
                         item.note = it
                         true
@@ -699,7 +709,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 withContext(Dispatchers.Main) {
-                    if (item in items && generation == item.generation) applyParse(item, r)
+                    if (item !in items || generation != item.generation) return@withContext
+                    if (privatePick.isNotEmpty() && r.optBoolean("login_changed")) {
+                        clearPixivResults()
+                        toast(r.optString("error"))
+                    } else applyParse(item, r)
                 }
             } finally {
                 PyBridge.releaseParsed(r)
@@ -752,16 +766,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 粘贴的是 B站 主页 / 收藏夹 / 播放列表：卡片留着当「列表卡片」（点「选择视频」随时再打开选集），
             // 先弹出选集。Python 那边记了一条解析记录（历史记录里点一下就能重新打开）
             val p = r.getJSONObject("playlist")
-            item.sheet = p
+            item.sheet = sheetOf(p)
             item.key = p.optString("key")
             PyBridge.retain(item.key)
             item.title = p.optString("title").ifEmpty { item.url }
             item.platform = p.optString("platform")
             item.uploader = p.optString("uploader").takeIf { it != item.title } ?: ""
             item.listLabel = p.optString("label").ifEmpty { p.optString("kind", "播放列表") }
-            item.listInfo = p.optString("summary")
+            item.listInfo = item.sheet?.takeIf { it.isPixiv }?.summary() ?: p.optString("summary")
             item.state = "list"
-            episodeSheet = sheetOf(p)
+            episodeSheet = item.sheet
             afterParseRecorded()
             return
         }
@@ -797,6 +811,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         item.danmaku = r.optBoolean("danmaku")
         item.gallery = r.optString("gallery")
+        item.seriesUrl = r.optString("series_url")
+        item.novel = r.optString("novel")
         item.images = galleryImages(r)
 
         item.pick = null
@@ -808,7 +824,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         item.selected = pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes)
         item.state = "ok"
-        afterParseRecorded()        // 解析成功会记一条解析记录（Python 那边记的），刷新历史记录
+        if (item.privatePick.isEmpty()) afterParseRecorded()
         if (item.autoRes != null) {
             item.autoRes = null
             if (item.history.none { it.quality == effectiveTag(item) }) startDownload(item)
@@ -824,6 +840,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearVideos() {
         items.forEach { releaseCard(it) }
         items.clear()
+    }
+
+    /** 登录变更时丢弃旧账号的结果和未返回的请求，正在下载的任务有独立的会话核对。 */
+    internal fun clearPixivResults() {
+        // 网络请求已结束但还在逐页写入相册的任务，也要在下一页保存前停下。
+        tasks.filter { it.platform == "Pixiv" && it.cancellable }.forEach(::cancel)
+        if (episodeSheet?.isPixiv == true) episodeSheet = null
+        if (galleryItem?.platform == "Pixiv") galleryItem = null
+        if (detailsItem?.platform == "Pixiv") detailsItem = null
+        if (duplicate?.first?.platform == "Pixiv") duplicate = null
+        // 选集失败项可能还带着自动下载，不能跟着「登录后重试」转到另一个账号。
+        items.filter { it.privatePick.isNotEmpty() || it.platform == "Pixiv" || (it.state == "parsing" || it.fromCollection || it.autoRes != null) &&
+            loginSiteOfLink(it.url)?.key == PIXIV.key }.forEach { remove(it) }
     }
 
     fun remove(item: VideoItem) {
@@ -854,7 +883,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 列表卡片的「选择视频」：再打开一次选集 */
     fun openList(item: VideoItem) {
-        item.sheet?.let { episodeSheet = sheetOf(it) }
+        val sheet = item.sheet ?: return
+        episodeSheet = sheet
+        if (sheet.isPixiv && sheet.source.isEmpty()) {
+            sheet.sources.firstOrNull { !it.key.endsWith(":private") }?.let { switchSource(sheet, it.key) }
+        }
     }
 
     fun openCollection(item: VideoItem) {
@@ -872,25 +905,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.invokeOnCompletion { PyBridge.release(key) }
     }
 
-    /** 选集面板里换来源（B站 主页的投稿 / 合集 / 收藏夹，我的收藏夹里的各个收藏夹） */
+    private fun updateListInfo(sheet: EpisodeSheet) {
+        items.firstOrNull { it.sheet === sheet }?.listInfo = sheet.summary()
+    }
+
+    private fun invalidatePixivLogin(sheet: EpisodeSheet, result: JSONObject): Boolean {
+        if (!sheet.isPixiv || !result.optBoolean("login_changed")) return false
+        clearPixivResults()
+        toast(result.optString("error"))
+        return true
+    }
+
+    /** 选集面板里换来源。视频和图文分别记进度，关闭后过期的请求不能覆盖重开的列表。 */
     fun switchSource(sheet: EpisodeSheet, key: String) {
-        if (sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
+        if (episodeSheet !== sheet || sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
         sheet.stopReading()
         sheet.postMessage = ""
-        if (key.startsWith("up:") && sheet.posts != null) {
-            sheet.episodes = sheet.postRows
-            sheet.source = key
+        if (sheet.restorePosts(key)) {
+            updateListInfo(sheet)
             return
         }
-        sheet.switching = true
+        val token = Any()
+        sheet.loading = token
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.collectionSwitch(sheet.key, key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
-                if (episodeSheet !== sheet) return@withContext
-                sheet.switching = false
+                if (episodeSheet !== sheet || sheet.loading !== token) return@withContext
+                sheet.loading = null
+                if (invalidatePixivLogin(sheet, r)) return@withContext
                 if (r.has("error")) { toast("读取列表失败：${r.optString("error")}"); return@withContext }
-                sheet.episodes = episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray())
-                sheet.source = key
+                sheet.selectSource(key, episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray()), r.optJSONObject("posts"))
+                updateListInfo(sheet)
             }
         }
     }
@@ -910,28 +955,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val r = PyBridge.collectionMore(sheet.key, source, cursor.toString(), rows.joinToString("\n") { it.url })
                         r to (r.optJSONArray("entries")?.let { episodesOf(it, rows.size) } ?: emptyList())
                     }
-                    if (episodeSheet !== sheet || sheet.source != source) break
+                    if (episodeSheet !== sheet || sheet.source != source || sheet.reader !== coroutineContext[kotlinx.coroutines.Job]) break
+                    if (invalidatePixivLogin(sheet, result)) break
                     if (result.has("error")) {
                         sheet.postMessage = result.optString("error")
                         break
                     }
                     val state = result.getJSONObject("posts")
                     sheet.episodes = rows + more
-                    sheet.postRows = sheet.episodes
                     sheet.posts = state
-                    // 从卡片再次打开选集时也用已读页。只更新同一次解析的卡片。
-                    items.firstOrNull { it.key == sheet.key }?.let { card ->
-                        val added = result.getJSONArray("entries")
-                        card.sheet?.let { page ->
-                            val entries = page.getJSONArray("entries")
-                            for (i in 0 until added.length()) entries.put(added.getJSONObject(i))
-                            page.put("posts", state)
-                        }
-                        val total = state.optInt("total")
-                        card.listInfo = (if (sheet.isDouyin) "作品" else "投稿") + "已读 ${sheet.episodes.size}" +
-                            (if (total > 0) " / $total" else "") + " 个"
-                    }
-                    if (!all || state.optInt("next") == 0) break
+                    updateListInfo(sheet)
+                    if (!all || state.optInt("next") == 0 || (sheet.isOpus && more.isEmpty())) break
+                    // Pixiv 的某页可能全是同一系列的后续章节。只要翻页位置向前就继续。
+                    if (sheet.isPixiv && state.optInt("offset") <= cursor.optInt("offset")) break
                     delay(if (sheet.isDouyin) 4000L else 500L)
                 } while (true)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -967,9 +1003,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addEpisodes(selected: List<Episode>, autoDownload: Boolean, res: Int) {
-        episodeSheet = null
-        submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
-            playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet })
+        val sheet = episodeSheet ?: return
+        if (sheet.switching || selected.isEmpty()) return
+        fun submit(ticket: String) {
+            episodeSheet = null
+            submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
+                playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet }, privatePick = ticket)
+        }
+        if (!sheet.isPrivatePixiv) {
+            if (selected.none { it.privatePixiv }) submit("")
+            return
+        }
+        if (!sheet.canSubmitPrivate(selected)) return
+        sheet.stopReading()
+        val token = Any()
+        val source = sheet.source
+        sheet.loading = token
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { PyBridge.verifyPrivatePixiv(sheet.key, source) }
+                .getOrElse { JSONObject().put("error", "未能确认 Pixiv 登录账号，请重试") }
+            withContext(Dispatchers.Main) {
+                if (episodeSheet !== sheet || sheet.loading !== token) return@withContext
+                sheet.loading = null
+                if (invalidatePixivLogin(sheet, result)) return@withContext
+                val ticket = result.optString("ticket")
+                if (result.has("error") || ticket.isBlank() || sheet.source != source || !sheet.canSubmitPrivate(selected)) {
+                    toast(result.optString("error", "私密收藏已变化，请重新选择"))
+                    return@withContext
+                }
+                submit(ticket)
+            }
+        }
     }
 
     // ------------------------------------------------------------ 下载
@@ -1002,10 +1066,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pan.shares.filter { it.readyForBatch }
             .forEach { pan.download(it); n++ }
         // Telegram 频道：按勾选的文件下载（已经点过下载的不重复）
-        tg.shares.filter { it.state == "list" && it.batchIds.isEmpty() && !it.adding && it.picked().isNotEmpty() }
+        tg.shares.filter { it.readyForBatch }
             .forEach { tg.download(it); n++ }
         items.filter { it.state == "ok" }.forEach { item ->
-            val busy = tasks.any { it.card === item.identity && it.option.choice == item.options[item.selected].choice && it.section == null && (it.active || it.status == TaskStatus.DONE) }
+            val busy = tasks.any { it.coversBatch(item) }
             when {
                 busy -> {}
                 item.history.any { it.quality == effectiveTag(item) } -> skipped++
@@ -1014,7 +1078,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         toast(when {
             n > 0 -> "✓ 已加入 $n 个下载" + if (skipped > 0) "，跳过 $skipped 个下载过的" else ""
-            skipped > 0 -> "这 $skipped 个视频都下载过了（单独点「下载」可以重新下载）"
+            skipped > 0 -> "这 $skipped 个作品都下载过了（单独点「下载」可以重新下载）"
             pan.shares.any { it.state == "list" && (it.note.isNotEmpty() || it.stageBlocked) } -> "请先按网盘卡片上的提示登录"
             else -> "没有可下载的结果"
         })
@@ -1043,6 +1107,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (task.videoKey.isNotEmpty()) it.videoKey == task.videoKey
             else task.source.isNotEmpty() && VideoJob.source(it.videoKey, task.option.choice) == task.source
         }.forEach { item ->
+            item.follow(task)
             val hit = HistoryHit(q, uri, System.currentTimeMillis() / 1000.0, task.historyId)
             item.history = listOf(hit) + item.history.filter { it.quality != q }
         }

@@ -40,7 +40,8 @@ class TgItem(o: JSONObject) {
     val id: String = o.optString("id")
     val msgId = o.optInt("msgId")
     val kind: String = o.optString("kind")
-    val name: String = o.optString("name")
+    val isProtected = o.optBoolean("protected")
+    val name: String = if (isProtected) "" else o.optString("name")
     val title: String = o.optString("title").ifEmpty { name }
     val caption: String = o.optString("caption")
     val size = o.optLong("size", -1)
@@ -49,7 +50,7 @@ class TgItem(o: JSONObject) {
     val height = o.optInt("height")
     val mime: String = o.optString("mime")
     val date = o.optLong("date")
-    private val thumbUri: String = o.optString("thumb")
+    private val thumbUri: String = if (isProtected) "" else o.optString("thumb")
     val thumb: ImageBitmap? by lazy { dataUriBitmap(thumbUri) }
     var checked by mutableStateOf(false)
     /** "" / queued 已加入下载 / done 已下载（保存位置里已经有这个文件） */
@@ -86,6 +87,7 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
     var req = 0L
     var filter by mutableStateOf("")
     var adding by mutableStateOf(false)
+    private var reopenAfterAdd = false
     var repeatBatch by mutableStateOf("")
     val batchIds = mutableStateListOf<Long>()
     var saveDir = ""
@@ -106,10 +108,68 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
         return if (f.isEmpty()) l else l.filter { f in (it.title + " " + it.caption + " " + it.name).lowercase() }
     }
 
+    /** 多个分类可能返回同一条消息。若新结果已受保护，移除所有分类里的旧预览和勾选。 */
+    fun mergeItem(o: JSONObject): TgItem {
+        val previous = byId[o.optString("id")]
+        if (previous != null && (previous.isProtected || !o.optBoolean("protected"))) return previous
+        val item = TgItem(o)
+        if (previous != null) {
+            previous.checked = false
+            items.values.forEach { row ->
+                val at = row.indexOf(previous)
+                if (at >= 0) row[at] = item
+            }
+        }
+        byId[item.id] = item
+        return item
+    }
+
+    fun setAll(on: Boolean) = visible().forEach {
+        if (!on || it.state != TaskStatus.DONE) it.checked = on && !it.isProtected
+    }
+
+    fun only(item: TgItem) {
+        if (item.isProtected || byId[item.id] !== item) return
+        byId.values.forEach { it.checked = it === item }
+    }
+
     fun picked(): List<TgItem> {
         val out = LinkedHashMap<String, TgItem>()
-        for (k in listOf("post") + TG_KINDS) list(k).forEach { if (it.checked) out.putIfAbsent(it.id, it) }
+        for (k in listOf("post") + TG_KINDS) list(k).forEach { if (!it.isProtected && it.checked) out.putIfAbsent(it.id, it) }
         return out.values.toList()
+    }
+
+    val readyForBatch get() = state == "list" && batchIds.isEmpty() && !adding &&
+        items.values.any { rows -> rows.any { !it.isProtected && it.checked } }
+
+    /** 别的分类扫描到同一条消息已不可见，撤下所有旧行及其预览和勾选。 */
+    internal fun removeItems(ids: Set<String>, fallback: String) {
+        if (ids.isEmpty()) return
+        ids.forEach { byId.remove(it)?.checked = false }
+        items.values.forEach { rows -> rows.removeAll { it.id in ids } }
+        if (kind == "post" && list("post").isEmpty()) selectKind(fallback)
+    }
+
+    /** 提交期间的手动刷新和会话过期合并一次，等回执到达再关闭原会话。 */
+    internal fun deferOpen(): Boolean {
+        if (!adding) return false
+        reopenAfterAdd = true
+        return true
+    }
+
+    internal fun finishAdding(batchId: Long?, picked: List<TgItem>): Boolean {
+        adding = false
+        if (batchId != null) {
+            if (batchId !in batchIds) batchIds.add(batchId)
+            picked.forEach {
+                if (byId[it.id] === it) {
+                    it.checked = false
+                    // 批次事件可能先于回执到达，不能把已下载的文件改回排队中。
+                    if (it.state != TaskStatus.DONE) it.state = TaskStatus.QUEUED
+                }
+            }
+        }
+        return reopenAfterAdd.also { reopenAfterAdd = false }
     }
 
     /** 收藏夹没有链接（res 还没拿到时按链接本身判断） */
@@ -307,6 +367,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: TgShare) {
+        if (s !in shares || s.deferOpen()) return
         s.repeatBatch = ""
         s.filter = ""
         PanEngine.retryIfNeeded()
@@ -336,7 +397,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
             s.avatar = dataUriBitmap(res.optString("avatar"))
             s.saveDir = File(root(), s.folder).path
             res.optJSONObject("counts")?.let { c -> c.keys().forEach { k -> s.counts[k] = c.optInt(k) } }
-            val post = res.optJSONArray("postItems")
+            val post = res.remove("postItems") as? JSONArray
             if (post != null && post.length() > 0) {
                 val l = mutableStateListOf<TgItem>()
                 for (i in 0 until post.length()) TgItem(post.getJSONObject(i)).let {
@@ -346,7 +407,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 s.items["post"] = l
                 s.scans["post"] = TgScan().also { it.loaded = l.size; it.total = l.size; it.done = true }
                 markFiles(s, l)
-                l.forEach { if (it.state != TaskStatus.DONE) it.checked = true }
+                l.forEach { if (!it.isProtected && it.state != TaskStatus.DONE) it.checked = true }
                 s.selectKind("post")
             } else {
                 s.selectKind(TG_KINDS.firstOrNull { (s.counts[it] ?: 0) > 0 } ?: "video")
@@ -432,18 +493,23 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
             }
             val res = r as? JSONObject ?: return@call
             val arr = res.optJSONArray("items") ?: JSONArray()
+            val removed = res.optJSONArray("removed")?.let { ids ->
+                List(ids.length()) { ids.getString(it) }.toHashSet()
+            }.orEmpty()
+            s.removeItems(removed, kind)
             val list = s.items.getOrPut(kind) { mutableStateListOf() }
             val have = list.map { it.id }.toHashSet()
             val added = ArrayList<TgItem>()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val it = s.byId[o.optString("id")] ?: TgItem(o).also { s.byId[it.id] = it }
+                val row = arr.getJSONObject(i)
+                if (row.optString("id") in removed) continue
+                val it = s.mergeItem(row)
                 if (have.add(it.id)) added.add(it)
             }
             markFiles(s, added)
             list.addAll(added)
             s.scans.getOrPut(kind) { TgScan() }.apply {
-                loaded = res.optInt("loaded")
+                loaded = res.optInt("scanned", res.optInt("loaded"))
                 total = res.optInt("total")
                 done = res.optBoolean("done")
             }
@@ -473,19 +539,12 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         if (kind != "post" && kind !in s.scans && s.scanReq == 0L) scan(s, kind, TG_BATCH)
     }
 
-    fun setAll(s: TgShare, on: Boolean) = s.visible().forEach { if (!on || it.state != TaskStatus.DONE) it.checked = on }
-
-    fun only(s: TgShare, item: TgItem) {
-        s.byId.values.forEach { it.checked = false }
-        item.checked = true
-    }
-
     /** 保存位置里已经有的文件标成「已下载」 */
     private fun markFiles(s: TgShare, list: List<TgItem>) {
-        if (s.saveDir.isEmpty()) return
+        if (s.saveDir.isEmpty() || list.all { it.isProtected }) return
         val dir = File(s.saveDir)
         val names = runCatching { dir.list()?.toHashSet() }.getOrNull() ?: return
-        list.forEach { if (it.name in names && it.state != TaskStatus.QUEUED) it.state = TaskStatus.DONE }
+        list.forEach { if (!it.isProtected && it.name in names && it.state != TaskStatus.QUEUED) it.state = TaskStatus.DONE }
     }
 
     // ---- 下载
@@ -504,18 +563,23 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         val owner = if (s.isDirect) "" else vm.cloud.wantedAccount
         val ids = picked.map { it.id }
         val addedBatch = (app as LinkApplication).transfers.Addition(TG_PROVIDER, title, s.url, dir.path, owner)
-        s.req = PanEngine.call("tgDownload", JSONObject().put("sessionId", s.session).put("ids", JSONArray(ids))
+        // 卡片移除时只关闭列表和扫描，不要丢掉进程负责登记的下载回执。
+        PanEngine.call("tgDownload", JSONObject().put("sessionId", s.session).put("ids", JSONArray(ids))
             .put("saveDir", dir.path).put("repeatBatch", repeat), save = addedBatch::save) { r, e ->
-            s.req = 0
-            s.adding = false
-            if (s.isDirect && s !in shares) return@call
+            if (s !in shares) return@call
+            val refresh = s.finishAdding(addedBatch.batch?.id, picked)
             if (e.isNotEmpty()) {
                 if (privateExpired(s, e)) return@call
                 if (e.expired) { vm.toast("打开太久了，已重新打开，请重新勾选后再点下载"); open(s) }
-                else vm.toast("未能确认添加：$e")
+                else {
+                    vm.toast("未能确认添加：$e")
+                    if (refresh) open(s)
+                }
                 return@call
             }
+            if (refresh) open(s)
             val res = r as? JSONObject ?: return@call
+            if (refresh && res.optString("duplicate").isNotEmpty()) return@call
             s.repeatBatch = res.optString("duplicate")
             if (s.repeatBatch.isNotEmpty()) return@call
             val added = res.optJSONArray("added") ?: JSONArray()
@@ -525,8 +589,6 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 return@call
             }
             val b = addedBatch.batch ?: return@call
-            if (b.id !in s.batchIds) s.batchIds.add(b.id)
-            picked.forEach { it.checked = false; it.state = TaskStatus.QUEUED }
             vm.toast("✓ 已开始下载 ${b.taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
             vm.maybeAskBattery()
         }

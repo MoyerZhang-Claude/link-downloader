@@ -110,7 +110,8 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
                 task.canSkipExtras -> TextButton(onClick = { vm.cancel(task) }) { Text("跳过附件", color = P.text3) }
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
-                task.status == TaskStatus.DONE -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
+                task.status == TaskStatus.DONE -> RoundIcon(if (task.mime == "text/plain") LineIcons.Book else LineIcons.PlayCircle,
+                    { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
                     size = 32.dp, iconSize = 19.dp, tint = P.ok)
                 else -> RoundIcon(LineIcons.Refresh, { vm.retry(task) }, size = 32.dp, iconSize = 17.dp)
             }
@@ -152,7 +153,7 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
 private fun VideoActions(vm: MainViewModel) {
     var ask by remember { mutableStateOf<CancelAsk?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("视频任务", color = P.text2, fontSize = 14.sp)
+        Text(if (vm.tasks.any { it.platform == "Pixiv" }) "作品任务" else "视频任务", color = P.text2, fontSize = 14.sp)
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             if (vm.tasks.any { it.pausable }) TextButton(onClick = { vm.pauseVideos() }) { Text("全部暂停", color = P.brand) }
             if (vm.tasks.any { it.canResume }) TextButton(onClick = { vm.resumeVideos() }) { Text("全部继续", color = P.brand) }
@@ -222,7 +223,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
-                if (task.thumbnail.isNotEmpty()) AsyncImage(task.thumbnail, null, contentScale = ContentScale.Crop,
+                if (task.thumbnail.isNotEmpty()) AsyncImage(previewImage(task.thumbnail), null, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize())
             }
             Spacer(Modifier.width(12.dp))
@@ -280,7 +281,9 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 task.active -> {}
                 task.status == TaskStatus.DONE -> {
                     TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
-                    PrimaryButton("打开", icon = LineIcons.PlayCircle) { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } }
+                    PrimaryButton("打开", icon = if (task.mime == "text/plain") LineIcons.Book else LineIcons.PlayCircle) {
+                        task.savedUri?.let { openUri(ctx, it, task.mime, vm) }
+                    }
                 }
                 else -> {
                     TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }

@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -187,20 +186,25 @@ class BiliLoginActivity : ComponentActivity() {
     @Composable
     private fun WebLogin() {
         var status by remember { mutableStateOf("用手机号验证码或密码登录 B站（网页登录）") }
+        var web by remember { mutableStateOf<LoginWebView?>(null) }
         Column {
-            Text(status, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(16.dp, 8.dp))
-            AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
-                WebView(ctx).apply {
+            Text(status, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(16.dp, 8.dp).reloadAction { web })
+            LoginPage(needsVpn("bilibili.com"), onRelease = { it.destroy() }) { ctx ->
+                LoginWebView(ctx, LOGIN_URL).apply {
                     fillParent()
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webViewClient = object : PageClient("登录的网页中途关了（手机内存不够），请再打开一次") {
-                        override fun onPageFinished(view: WebView?, url: String?) { checkWebLogin { status = it } }
+                    webViewClient = object : LoginPageClient("登录的网页中途关了（手机内存不够），请再打开一次") {
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            super.onPageFinished(view, url)
+                            checkWebLogin { status = it }
+                        }
                     }
-                    loadUrl(LOGIN_URL)
+                    web = this
+                    open()
                 }
-            }, onRelease = { it.destroy() })
+            }
         }
         // 登录成功后页面不一定跳转（有的是接口直接返回），每秒检查一次 cookies
         LaunchedEffect(Unit) {

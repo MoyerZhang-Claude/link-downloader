@@ -29,7 +29,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -40,6 +39,7 @@ import java.util.UUID
 private const val LOGIN_PAGE = "https://drive.uc.cn/"
 private const val MEMBER_URL = "https://pc-api.uc.cn/1/clouddrive/member"
 private const val UC_PROFILE = "uc_login"
+private const val INSTRUCTIONS = "请在 UC 官网选择登录方式。可以双指放大网页，登录成功后会自动返回。"
 
 internal fun isUcLoginPage(url: String?): Boolean {
     val uri = runCatching { URI(url ?: return false) }.getOrNull() ?: return false
@@ -96,13 +96,13 @@ class UcLoginActivity : ComponentActivity() {
     private var isolatedCookies: CookieManager? = null
     private var isolatedStorage: WebStorage? = null
     private var ready = false
-    private var hint by mutableStateOf("请在 UC 官网选择登录方式。可以双指放大网页，登录成功后会自动返回。")
+    private var hint by mutableStateOf(INSTRUCTIONS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val page = runCatching {
-            WebView(this).also { view ->
+            LoginWebView(this, LOGIN_PAGE, ::isUcLoginPage).also { view ->
                 web = view
                 // 只持有 UC 专用配置的存储对象，不触碰默认 WebView 的登录。
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
@@ -134,8 +134,8 @@ class UcLoginActivity : ComponentActivity() {
                     TopBar("登录 UC网盘", { finish() }) {
                         TextButton(onClick = { checkLogin(manual = true) }) { Text("完成", color = P.accent, fontSize = 15.sp) }
                     }
-                    Text(hint, color = P.text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp))
-                    AndroidView(factory = { page }, modifier = Modifier.fillMaxSize())
+                    Text(hint, color = P.text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp).reloadAction { page })
+                    LoginPage(needsVpn("uc.cn")) { page }
                 }
                 LaunchedEffect(Unit) {
                     while (!isFinishing) {
@@ -148,7 +148,7 @@ class UcLoginActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configure(view: WebView, cookies: CookieManager) {
+    private fun configure(view: LoginWebView, cookies: CookieManager) {
         view.fillParent()
         view.isSaveEnabled = false
         view.settings.apply {
@@ -166,16 +166,17 @@ class UcLoginActivity : ComponentActivity() {
             displayZoomControls = false
         }
         view.webChromeClient = WebChromeClient()
-        view.webViewClient = object : PageClient("登录页已关闭，请重新打开 UC 网页登录") {
+        view.webViewClient = object : LoginPageClient("登录页已关闭，请重新打开 UC 网页登录") {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (request.isForMainFrame) return !isUcLoginPage(request.url.toString())
                 return request.url.scheme != "https" && request.url.toString() != "about:blank"
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                if (!isUcLoginPage(url)) {
+                super.onPageStarted(view, url, favicon)
+                hint = if (isUcLoginPage(url)) INSTRUCTIONS else {
                     view.stopLoading()
-                    hint = "登录页离开了 UC 官网，请返回后重试。"
+                    "登录页离开了 UC 官网，请返回后重试。"
                 }
             }
         }
@@ -186,7 +187,7 @@ class UcLoginActivity : ComponentActivity() {
             removeAllCookies {
                 if (web === view && !isFinishing && !isDestroyed) {
                     ready = true
-                    view.loadUrl(LOGIN_PAGE)
+                    view.open()
                 }
             }
         }

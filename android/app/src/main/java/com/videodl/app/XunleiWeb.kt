@@ -142,7 +142,7 @@ internal object XunleiWeb {
         private val timeout = Runnable { finish(xunleiError("timeout")) }
         private var web: WebView? = null
         private var temporary: String? = null
-        private var exchange = XunleiExchange(query)
+        private val exchange = XunleiExchange(query)
 
         fun start(app: Application) {
             main.postDelayed(timeout, 55_000)
@@ -186,9 +186,7 @@ internal object XunleiWeb {
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (web !== view) return
-            if (!query.matches(url)) return finish(xunleiError("origin"))
-            exchange.close()
-            exchange = XunleiExchange(query)
+            exchange.pageStarted(url)?.let(::finish)
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {

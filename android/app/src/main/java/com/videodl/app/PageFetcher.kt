@@ -6,7 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -92,6 +95,19 @@ class PageFetcher(private val ctx: Context) {
             }.onFailure { done.countDown() }
         }
         return if (done.await(3, TimeUnit.SECONDS)) answer else ""
+    }
+
+    /** 在网页里用手指点一下。[x]、[y]：从左到右、从上到下的几分之几。抖音只理真的点击，用脚本点的不理 */
+    fun pressPosts(key: String, x: Double, y: Double) {
+        val down = SystemClock.uptimeMillis()
+        fun touch(action: Int) = posts[key]?.let { v ->
+            val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, (x * v.width).toFloat(), (y * v.height).toFloat(), 0)
+            e.source = InputDevice.SOURCE_TOUCHSCREEN
+            v.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        main.post { touch(MotionEvent.ACTION_DOWN) }
+        main.postDelayed({ touch(MotionEvent.ACTION_UP) }, 90)
     }
 
     fun closePosts(key: String) {

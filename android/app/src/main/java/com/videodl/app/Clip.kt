@@ -51,7 +51,7 @@ object Clip {
                         remote += f
                         meter.have(f.cached)
                         Input(s.getString("kind"), 0, f::dolby) { MediaExtractor().apply { setDataSource(f.Source()) } }
-                    } else local(s.getString("kind"), File(s.getString("path")), s.getDouble("offset"), stop)
+                    } else local(s.getString("kind"), File(s.getString("path")), s.getDouble("offset"), stop, say(cb, "正在整理下好的分片", listOf(File(s.getString("path")))))
                 }
                 val out = File(work, "clip.${r.getString("ext")}")
                 val got = cut(inputs, out, from, to, stop, { length ->
@@ -59,7 +59,7 @@ object Clip {
                     val share = (to - from) / maxOf(task.duration, length, to - from)
                     remote.forEach { it.plan((it.size * share * 1.1).toLong()) }
                     meter.plan(remote.sumOf { (it.size * share).toLong() })
-                }) { if (remote.isNotEmpty()) meter.at(it) }
+                }, if (remote.isNotEmpty()) meter::at else say(cb, "正在剪这一段", List(arr.length()) { File(arr.getJSONObject(it).getString("path")) }))
                 // 取消了、读网络出错了，系统都当成视频到头了：不能当作剪好了
                 if (stop()) throw CancellationException("已取消")
                 remote.firstNotNullOfOrNull { it.error }?.let { throw it }
@@ -92,7 +92,8 @@ object Clip {
                     else listOf(if (task.option.kind == "audio") "audio" else "both")
         val out = File(work, "clip.$ext")
         val got = try {
-            cut(files.mapIndexed { i, f -> local(kinds[i], f, 0.0, stop) }, out, from, to, stop, {}) {}
+            cb.prefix = ""
+            cut(files.mapIndexed { i, f -> local(kinds[i], f, 0.0, stop, say(cb, "正在整理下好的分片", files)) }, out, from, to, stop, {}, say(cb, "正在剪这一段", files))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -100,6 +101,13 @@ object Clip {
         }
         r.put("tag", "${r.getString("tag")}] [片段 ${label(from)}-${label(to)}")
         return result(r, out, got, from, r.optString("note"))
+    }
+
+    /** 下完以后在本机做的事：长的片段要几分钟，不说的话像是停在最后。[files] 只用来让大小照旧显示 */
+    private fun say(cb: DownloadCallback, what: String, files: List<File>): (Float) -> Unit {
+        val size = files.sumOf { it.length() }.coerceAtLeast(1)
+        var last = -1
+        return { f -> (f * 100).toInt().coerceIn(0, 99).let { if (it != last) { last = it; cb.on_progress(size, size, 0, "$what $it%") } } }
     }
 
     private fun result(r: JSONObject, out: File, got: Done, from: Double, note: String): JSONObject {
@@ -125,11 +133,12 @@ object Clip {
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     }
 
-    private fun local(kind: String, file: File, offset: Double, stop: () -> Boolean): Input {
+    private fun local(kind: String, file: File, offset: Double, stop: () -> Boolean, onProgress: (Float) -> Unit): Input {
         var f = file
         if (Muxer.isMpegTs(f)) {            // TS 里按时间定位不准：先换成 MP4（不重新编码）
             f = File(file.path + ".remux.mp4")
-            Muxer.remux(file, f, audioOnly = kind == "audio", isCancelled = stop)
+            onProgress(0f)
+            Muxer.remux(file, f, audioOnly = kind == "audio", isCancelled = stop, onProgress = onProgress)
         }
         val first = MediaExtractor().run {
             try {

@@ -138,12 +138,14 @@ internal class EnginePipe(private val input: EngineInput, private val now: () ->
 
 internal fun engineWriteTimeout(timeout: Long) = minOf(timeout, 5000L)
 
-internal fun engineTimeout(method: String): Long = when (method) {
+internal fun engineTimeout(method: String, provider: String? = null): Long = when (method) {
     "detect", "tgDetect" -> 3L
     "ping" -> 5L
     "listTasks", "getSettings" -> 15L
     "pollQR" -> 60L
-    "openShare", "listDir", "tgOpen" -> 180L
+    // BT 自己最多等三分钟。管道留出取回诊断和关闭连接的时间，避免抢先报组件无响应。
+    "openShare" -> if (provider == "torrent") 200L else 180L
+    "listDir", "tgOpen" -> 180L
     "tgLoginQR" -> 300L
     "listTree" -> 600L
     "addShareTasks", "tgDownload" -> 900L

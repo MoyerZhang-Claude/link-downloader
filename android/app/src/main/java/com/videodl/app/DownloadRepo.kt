@@ -44,8 +44,22 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val duration = item.duration
     var imageCount = item.images.size
         internal set
-    val tag = option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
+    var tag by mutableStateOf(if (platform == "Pixiv" && option.kind == "gallery" && item.pick != null) "选页"
+              else option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: ""))
+        private set
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
+        private set
+    internal var novel: org.json.JSONObject? = null // 小说：按这一次存下来的，卡片上该怎么写（见 [VideoItem.follow]）
+        private set
+
+    /** 下好了，r 是 bridge_download 给的结果。小说下载时能看的章数可能和解析时不一样，名字也按实际存下的写 */
+    internal fun savedAs(r: org.json.JSONObject) {
+        savedTag = r.getString("tag")
+        if (option.kind != "text") return
+        option = option.copy(label = r.getString("label"), tag = savedTag)
+        tag = savedTag
+        novel = r
+    }
     val title = item.title
     val uploader = item.uploader
     val account = item.account
@@ -77,6 +91,9 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var savedUri by mutableStateOf<Uri?>(null)
     var outputs: List<SavedOutput> = emptyList()
     internal val gallery = GalleryProgress { isCancelled }
+    // 全部下载时可以补齐以前只选过几页或后来增加了页数的画集。明确选择重下整部时仍另存。
+    internal val priorPixivGalleries = if (platform == "Pixiv" && option.kind == "gallery")
+        item.history.filter { it.id > 0 && (item.pick != null || it.quality != option.tag) }.map { it.id } else emptyList()
     var mime = "video/mp4"
     var subCount by mutableStateOf(0)
     var lyrics by mutableStateOf(false)
@@ -521,7 +538,7 @@ object DownloadRepo {
                     if (r.has("error")) {
                         if (r.optBoolean("restart")) throw RestoreError(r.getString("error"), true)
                         if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
-                        keep = true
+                        keep = !r.optBoolean("login_changed")
                         finishAttempt(task)
                         setStatus(task, TaskStatus.FAILED, r.getString("error"))
                         Notifier.failed(app, task)
@@ -559,7 +576,7 @@ object DownloadRepo {
                         merge(stop, false) { Muxer.remux(output, audio, audioOnly = true, isCancelled = stop, onProgress = postProgress(task)) }
                         output = audio
                         ext = "m4a"
-                    } else if (files.size == 1 && Muxer.isMpegTs(output)) {
+                    } else if (task.option.kind != "text" && files.size == 1 && Muxer.isMpegTs(output)) {
                         setStatus(task, TaskStatus.CONVERTING)
                         val mp4 = File(work, "remux.mp4")
                         try {
@@ -687,7 +704,7 @@ object DownloadRepo {
                     finishAttempt(task)
                     withContext(Dispatchers.Main) {
                         task.savedWhere = where
-                        task.savedTag = r.getString("tag")
+                        task.savedAs(r)
                         // 完成后显示存下来的文件真正的大小：下载时的是音视频两路加起来的（有的还是估计的），弹幕版更是重新编码过
                         task.done = output.length()
                         task.total = output.length()
@@ -782,12 +799,17 @@ object DownloadRepo {
         beforeSaving(tree != null, stop)
         setStatus(task, TaskStatus.SAVING)
         // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
-        val title = Storage.safeName(baseName(task, r, gallery = true), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
+        val pixiv = r.has("pixiv_id")
+        val title = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id"))
+                    else Storage.safeName(baseName(task, r, gallery = true), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
-        val multi = files.size > 1 || r.optInt("count", files.size) > 1
-        val folder = if (multi && !gallerySameFolder) title else ""
+        val multi = pixiv || files.size > 1 || r.optInt("count", files.size) > 1
+        val folder = if (multi && (pixiv || !gallerySameFolder)) title else ""
         val outputs = mutableListOf<SavedOutput>()
         val numbers = r.getJSONArray("numbers")
+        // 先选几页再补全作品时，核对历史记录和刚收到的原图，避免 003 (1).jpg 打乱阅读顺序。
+        val earlier = task.priorPixivGalleries.flatMap { id -> runCatching { PyBridge.historyOutputs(id) }.getOrNull().orEmpty() }
+            .filter { it.role == "image" && it.identity.isNotEmpty() }.groupBy { it.number }
         var total = 0L
         for ((i, f) in files.withIndex()) {
             if (stop()) throw CancellationException("已取消")
@@ -797,8 +819,20 @@ object DownloadRepo {
             val role = if (mime.startsWith("video/")) "live" else "image"
             outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
                 if (tree != null) checkTreeRequest(task)
-                val file = Storage.saveToPictures(app, f, folder, when { !multi -> "$title.$ext"; gallerySameFolder -> "${Storage.safeName(baseName(task, r, gallery = true), 100)}_${"%02d".format(number)}.$ext"; else -> f.name }, mime, tree, stop)
-                SavedOutput.capture(app, file, role, ext, number)
+                val name = when {
+                    pixiv -> Storage.pixivPage(number, r.getInt("count"), ext)
+                    multi && gallerySameFolder -> "${Storage.safeName(baseName(task, r, gallery = true), 100)}_${"%02d".format(number)}.$ext"
+                    multi -> f.name
+                    else -> "$title.$ext"
+                }
+                val prior = if (pixiv) earlier[number]?.firstOrNull { old ->
+                    if (old.format != ext) return@firstOrNull false
+                    val target = Storage.pixivPageFile(tree, folder, name) ?: return@firstOrNull false
+                    val path = Storage.pathOf(app, Uri.parse(old.uri)) ?: return@firstOrNull false
+                    Storage.samePixivPage(File(path), target, f, stop) && old.unchanged(app)
+                } else null
+                if (stop()) throw CancellationException("已取消")
+                prior ?: SavedOutput.capture(app, Storage.saveToPictures(app, f, folder, name, mime, tree, stop), role, ext, number)
             }
             if (i == 0) task.mime = mime
             total += f.length()
@@ -817,7 +851,7 @@ object DownloadRepo {
         withContext(Dispatchers.Main) {
             task.savedUri = first
             task.savedWhere = where
-            task.savedTag = r.getString("tag")
+            task.savedAs(r)
             task.done = total
             task.total = total
             task.progress = 1f

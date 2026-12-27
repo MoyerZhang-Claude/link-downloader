@@ -302,6 +302,45 @@ object Storage {
     }
     private val PART = Regex("(.+) (p\\d{2,}(?: .*)?)")
 
+    /** 作品编号独立于截短后的标题，单图作品也有自己的目录。 */
+    internal fun pixivFolder(title: String, id: String): String {
+        require(id.matches(Regex("[1-9][0-9]{0,19}")))
+        return "${safeName(title.filterNot(Char::isISOControl))} [Pixiv $id]"
+    }
+
+    internal fun pixivPage(number: Int, count: Int, ext: String): String {
+        require(number in 1..count && ext in setOf("jpg", "jpeg", "png", "webp", "gif", "avif"))
+        return number.toString().padStart(maxOf(3, count.toString().length), '0') + ".$ext"
+    }
+
+    /** 补整部时只复用同位置的本机选页。自选远程目录不为查重重新下载。 */
+    internal fun pixivPageFile(tree: Uri?, folder: String, name: String): File? {
+        val root = Environment.getExternalStorageDirectory()
+        val parent = if (tree == null) File(root, "${Environment.DIRECTORY_PICTURES}/$FOLDER") else {
+            if (tree.authority != "com.android.externalstorage.documents") return null
+            val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+            if (!id.startsWith("primary:")) return null
+            File(root, id.removePrefix("primary:"))
+        }
+        return File(File(parent, folder), name)
+    }
+
+    internal fun samePixivPage(previous: File, target: File, source: File, stop: () -> Boolean): Boolean {
+        if (previous != target) return false
+        fun checkStop() {
+            if (stop()) throw java.util.concurrent.CancellationException("已取消")
+        }
+        return try {
+            if (!previous.isFile || previous.length() == 0L || previous.length() != source.length()) return false
+            val old = previous.inputStream().use { digest(it, ::checkStop) }
+            old == source.inputStream().use { digest(it, ::checkStop) }
+        } catch (_: java.io.IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     /** content:// 地址对应的真实文件路径（App 自己保存的文件可以按路径读，上传谷歌云盘用）；找不到返回 null */
     fun pathOf(ctx: Context, uri: Uri): String? = runCatching {
         if (uri.scheme == "file") return uri.path
@@ -420,6 +459,7 @@ object Storage {
         "avif" -> "image/avif"
         "mov" -> "video/quicktime"
         "xml" -> "text/xml"
+        "txt" -> "text/plain"
         "srt" -> "application/x-subrip"
         else -> systemMime(ext) ?: "application/octet-stream"
     }

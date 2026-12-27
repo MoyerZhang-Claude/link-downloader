@@ -26,7 +26,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -72,7 +71,7 @@ class XunleiLoginActivity : ComponentActivity() {
         val page = runCatching {
             val id = newXunleiId(temporary = false)
             profileId = id
-            WebView(this).also { view ->
+            LoginWebView(this, "$XUNLEI_ORIGIN/", ::isXunleiLoginPage).also { view ->
                 web = view
                 view.configureXunlei(xunleiLoginName(id))
                 view.fillParent()
@@ -83,7 +82,7 @@ class XunleiLoginActivity : ComponentActivity() {
                 } else error("MULTI_PROFILE")
                 view.webChromeClient = WebChromeClient()
                 view.webViewClient = loginClient()
-                view.loadUrl("$XUNLEI_ORIGIN/")
+                view.open()
             }
         }.getOrElse {
             Toast.makeText(this, "无法打开迅雷独立登录页，请更新系统 WebView 后重试", Toast.LENGTH_LONG).show()
@@ -103,11 +102,13 @@ class XunleiLoginActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().imePadding()) {
                     TopBar("登录迅雷云盘", { finish() }) {
                         TextButton(onClick = {
-                            if (failed) page.loadUrl("$XUNLEI_ORIGIN/") else checkLogin(manual = true)
+                            if (!failed) checkLogin(manual = true)
+                            else if (page.load.failure == null) page.open()         // 离开了官网
+                            else page.refresh()
                         }) { Text(if (failed) "重试" else "完成", color = P.accent, fontSize = 15.sp) }
                     }
-                    Text(hint, color = P.text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp))
-                    AndroidView(factory = { page }, modifier = Modifier.fillMaxSize())
+                    Text(hint, color = P.text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp).reloadAction { page })
+                    LoginPage(needsVpn("xunlei.com")) { page }
                 }
                 LaunchedEffect(Unit) {
                     while (!isFinishing) {
@@ -119,7 +120,7 @@ class XunleiLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun loginClient() = object : PageClient("登录页已关闭，请重新打开迅雷官网") {
+    private fun loginClient() = object : LoginPageClient("登录页已关闭，请重新打开迅雷官网") {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.isForMainFrame) {
                 if (isXunleiLoginPage(request.url.toString())) return false
@@ -130,6 +131,7 @@ class XunleiLoginActivity : ComponentActivity() {
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            super.onPageStarted(view, url, favicon)
             navigation++
             checking = false
             failed = !isXunleiLoginPage(url)
@@ -142,6 +144,7 @@ class XunleiLoginActivity : ComponentActivity() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            super.onReceivedError(view, request, error)
             if (!request.isForMainFrame) return
             failed = true
             hint = "暂时无法打开迅雷官网，请检查网络后点右上角重试。"

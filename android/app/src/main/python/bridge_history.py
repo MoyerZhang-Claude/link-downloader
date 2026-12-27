@@ -5,6 +5,12 @@ import parse_results as results
 
 # ---------------------------------------------------------------- 下载历史
 
+def pixiv_gallery_tag(tag, count, numbers):
+    """只有每一页都交付了才记作整部。部分选页不参与后续整部的去重。"""
+    pages = {n for n in numbers if isinstance(n, int) and 1 <= n <= count}
+    return tag if len(pages) == count else f'选页 · {len(pages)}/{count} 张'
+
+
 def history_add(key, index, uri, size, suffix='', outputs=''):
     info, options, index = results.selection(key, index)
     if not info:
@@ -14,10 +20,14 @@ def history_add(key, index, uri, size, suffix='', outputs=''):
     count = len(info.get('vd_gallery') or []) if options[index].kind == 'gallery' else 0     # 图文：几张图
     from app import details
     meta = details.collect(info, options[index])
+    tag = options[index].tag
     if outputs:
         meta['outputs'] = json.loads(outputs)
+    if count and info.get('extractor_key') == 'Pixiv':
+        pages = (row.get('number') for row in meta.get('outputs', []) if row.get('role') == 'image')
+        tag = pixiv_gallery_tag(tag, count, pages)
     return bridge._history.add_record(video_key(info), v_title, bridge._core.platform_name(info), info.get('uploader') or '',
-                        info.get('webpage_url') or '', options[index].tag + suffix, uri, int(size or 0), count=count,
+                        info.get('webpage_url') or '', tag + suffix, uri, int(size or 0), count=count,
                         meta=meta)
 
 
@@ -54,7 +64,7 @@ def history_outputs(row_id):
 def _details(rec, meta, media=None, where=''):
     """「详细信息」要显示的：{rows: [[名称, 内容, 种类]], texts: 能单独复制的几段 [[叫什么, 内容]]}"""
     from app import details
-    return json.dumps({'rows': details.rows(rec, meta, media, where), 'texts': details.texts(rec['title'], (meta or {}).get('desc'))},
+    return json.dumps({'rows': details.rows(rec, meta, media, where), 'texts': details.record_texts(rec, meta)},
                       ensure_ascii=False)
 
 

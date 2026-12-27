@@ -12,8 +12,16 @@ private val remoteId = Regex("[A-Za-z0-9_+=-]{1,256}")
 private val fileDigest = Regex("[A-Fa-f0-9]{40}")
 private val fileFields = setOf("profile", "shareId", "owner", "fileId")
 private val transferFields = fileFields + setOf("digest", "name", "bytes")
+private val magnetFields = setOf("profile", "owner", "infoHash")
+private val infoHash = Regex("[a-f0-9]{40}")
 private val errors = setOf("login", "verify", "file", "timeout", "operation", "origin", "network",
+    "magnet", "magnetConflict", "magnetPending", "magnetFailed", "magnetHistory", "quota",
     "retained", "space", "restore", "missing", "noLink", "changed", "conflict")
+
+private fun magnetPart(s: String) = s.isNotBlank() && s.length <= 1024 && s != "." && s != ".." &&
+    s.none { it.isISOControl() || it == '/' || it == '\\' }
+
+private fun magnetPath(s: String) = s.length in 1..4096 && s.count { it == '/' } < 64 && s.split('/').all(::magnetPart)
 
 // 与引擎的转存回执一致，根目录和原文件都不能当作待清理的副本。
 private fun separateCopy(dir: String, backup: String, fileId: String?) =
@@ -49,6 +57,7 @@ internal class XunleiRequest private constructor(
         val page = officialPage(url) ?: return false
         return when (op) {
             "account", "saved", "trash" -> true
+            "magnetList", "magnetSave", "magnetFile" -> page.rawPath == "/"
             "forget" -> false
             else -> page.rawPath.removeSuffix("/") == path
         }
@@ -63,6 +72,9 @@ internal class XunleiRequest private constructor(
                 "account", "forget" -> setOf("profile")
                 "list" -> setOf("shareId")
                 "link" -> fileFields
+                "magnetList" -> magnetFields
+                "magnetSave" -> magnetFields + "name"
+                "magnetFile" -> magnetFields + setOf("taskId", "path", "bytes")
                 "stage" -> transferFields
                 "saved", "trash" -> transferFields + setOf("dir", "backup")
                 else -> return null
@@ -71,6 +83,7 @@ internal class XunleiRequest private constructor(
             val allowed = when (op) {
                 "list" -> required + setOf("pass", "folder", "page")
                 "link", "stage" -> required + setOf("pass", "folder")
+                "magnetFile" -> required + "digest"
                 else -> required
             }
             val data = JSONObject().put("op", op)
@@ -84,9 +97,13 @@ internal class XunleiRequest private constructor(
                     "pass" -> value.length <= 64 && value.none { it.isISOControl() }
                     "page" -> value.length <= 4096 && value.none { it.isISOControl() }
                     "owner" -> value != "0" && remoteId.matches(value)
+                    "infoHash" -> infoHash.matches(value)
+                    "taskId" -> value != "0" && remoteId.matches(value)
+                    "path" -> magnetPath(value)
                     "fileId" -> (op == "link" || value != "0") && remoteId.matches(value)
                     "digest" -> fileDigest.matches(value)
-                    "name" -> value.length in 1..1024 && value.none { it.isISOControl() }
+                    "name" -> if (op == "magnetSave") magnetPart(value)
+                              else value.length in 1..1024 && value.none { it.isISOControl() }
                     "bytes" -> value.length in 1..19 && value.all { it in '0'..'9' }
                     else -> remoteId.matches(value)
                 }
@@ -107,7 +124,7 @@ internal class XunleiRequest private constructor(
 
     /** 同样只允许传回约定的字段。网页错误、验证信息和任意额外数据不进入引擎或日志。 */
     fun result(raw: String): JSONObject = runCatching {
-        require(raw.length <= 2_000_000)
+        if (raw.length > 2_000_000) return xunleiError(if (op == "magnetList") "magnet" else "network")
         val reply = JSONObject(raw)
         if (reply.has("error")) return xunleiError((reply.opt("error") as? String)?.takeIf { it in errors } ?: "network")
         if (op == "account") {
@@ -118,8 +135,34 @@ internal class XunleiRequest private constructor(
         val status = reply.get("status") as String
         require(status.length in 1..64 && status.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' })
         val output = JSONObject().put("status", status)
+        if (op == "magnetSave" && status in setOf("OK", "PENDING")) {
+            val task = reply.get("taskId") as String
+            require(task != "0" && remoteId.matches(task))
+            return output.put("taskId", task)
+        }
         if (status != "OK") return output
         when (op) {
+            "magnetList" -> {
+                val title = reply.get("title") as String
+                val entries = reply.getJSONArray("files")
+                require(magnetPart(title) && entries.length() in 1..10000 && !reply.has("next"))
+                val files = JSONArray()
+                for (i in 0 until entries.length()) {
+                    val entry = entries.getJSONObject(i)
+                    val name = entry.get("path") as String
+                    val size = entry.get("size") as String
+                    val digest = entry.get("digest") as String
+                    require(magnetPath(name) && size.length in 1..19 && size.all { it in '0'..'9' })
+                    require(digest.isEmpty() || fileDigest.matches(digest))
+                    files.put(JSONObject().put("path", name).put("size", size).put("digest", digest))
+                }
+                output.put("title", title).put("files", files)
+            }
+            "magnetFile" -> {
+                val digest = reply.get("digest") as String
+                require(fileDigest.matches(digest))
+                output.put("digest", digest).put("url", downloadUrl(reply))
+            }
             "list" -> {
                 val entries = reply.getJSONArray("files")
                 require(entries.length() <= 100)
@@ -164,10 +207,29 @@ internal class XunleiRequest private constructor(
     }
 }
 
-/** 握手和结果必须来自同一个顶层文档。导航、退出或超时后不再应答任何消息。 */
+/** 一条引擎请求只用一个交换对象。握手和结果必须来自同一个顶层文档。 */
 internal class XunleiExchange(private val request: XunleiRequest) {
     private var frame: Any? = null
     private var closed = false
+
+    fun pageStarted(url: String?): JSONObject? {
+        if (closed) return null
+        // 官网即使只刷新原页，也可能已经收到上一页的写操作。回执丢失时交给引擎核对。
+        val error = when {
+            !request.matches(url) -> "origin"
+            frame == null -> return null
+            request.op == "magnetSave" -> "magnetPending"
+            request.op == "stage" -> "restore"
+            request.op == "trash" -> "retained"
+            else -> null
+        }
+        if (error != null) {
+            close()
+            return xunleiError(error)
+        }
+        frame = null // 只读请求允许新文档重新握手，原文档的回信作废。
+        return null
+    }
 
     fun receive(from: Any, main: Boolean, source: String?, url: String?, message: String,
                 send: (String) -> Unit): JSONObject? {

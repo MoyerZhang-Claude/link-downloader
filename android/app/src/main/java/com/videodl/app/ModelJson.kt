@@ -28,7 +28,7 @@ internal fun sheetOf(o: JSONObject): EpisodeSheet {
 internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.length()) { i -> arr.getJSONObject(i).let {
     Episode(i + offset, it.getString("url"), it.optString("title"), it.optDouble("duration", 0.0), it.optBoolean("invalid"),
         it.optString("group"), it.optInt("no"), it.optInt("p"), it.optJSONObject("playlet")?.toString().orEmpty(),
-        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"))
+        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"))
 } }
 
 /** 片段的清晰度记成「1080P] [片段 1m23s-2m05s」（拼进文件名时两边正好各有一个方括号），显示时换成间隔点 */

@@ -49,6 +49,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
     os.makedirs(out_dir, exist_ok=True)
+    if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
+        return _pixiv_download(key, info, opt, index, out_dir, callback, pick)
     if opt.kind == 'gallery':
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
@@ -71,13 +73,14 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     reparsed = 0
     got = -1                    # 一共下到过多少。又下到了新的数据，下面这几个就重新算：
     idle = tries = stuck = since = 0        # 重新解析过几次；连不上、等了几次；其中网络是好的有几次；从什么时候开始的
+    speeds = {}                 # 各个下载节点测出来的速度（B站）
     while i < len(cands):
         cand = cands[i]
         frag.next_round()
         try:
             if callback.is_cancelled():
                 raise _Cancelled()
-            files, nodes = bridge._download_option(info, cand, out_dir, callback, frag, plain=stuck > 1)
+            files, nodes = bridge._download_option(info, cand, out_dir, callback, frag, plain=stuck > 1, known=speeds)
         except _Cancelled:
             _halfway[out_dir] = i, frag
             return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
@@ -85,6 +88,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             return json.dumps({'error': '原来的进度无法核实，请确认后重新下载。', 'restart': True}, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
             now = time.monotonic()
+            if not isinstance(e, fastdl.Starved):
+                speeds = {}             # 只是服务器一直不给剩下的数据，就不用再测一遍：每个节点要多用 1 MB 流量
             if callback.top > got:
                 idle = 0 if callback.top else idle
                 got, tries, stuck, since = callback.top, 0, 0, now
@@ -143,7 +148,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             if i < len(cands):
                 _clear_dir(out_dir)
                 callback.restart(f'换成 {cands[i].tag} 重试')
-                frag, got, tries, stuck = core.fragfix.FragState(), -1, 0, 0
+                frag, got, tries, stuck, speeds = core.fragfix.FragState(), -1, 0, 0, {}
             continue
         if info.get('extractor_key') == 'Twitter':
             from app import extractors
@@ -163,6 +168,79 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a', 'cover': bool(bridge._cover_url(info)),
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
+
+
+def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
+    """会话只在下载时持有，不把身份、正文或带权限的链接交给任务快照。"""
+    from app import pixiv, pixiv_novel
+    from bridge_login import pixiv_revision, pixiv_result
+    import tempfile
+    tmp = None
+    revision = pixiv_revision()
+
+    def stopped():
+        return callback.is_cancelled() or pixiv_revision() != revision
+
+    try:
+        if stopped():
+            raise _Cancelled()
+        with pixiv.PixivClient(bridge._settings(), should_stop=stopped) as client:
+            if stopped():
+                raise _Cancelled()
+            if not client.uid or client.uid != info.get('vd_pixiv_uid'):
+                raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析作品')
+            result = dict(title=info.get('title') or info['id'], tag=opt.tag, index=index,
+                          choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
+            if opt.kind == 'text' and info.get('vd_novel'):
+                with tempfile.NamedTemporaryFile(mode='wb', suffix='.txt.part', dir=out_dir, delete=False) as file:
+                    tmp = file.name
+                    skipped = pixiv_novel.write_txt(client, info, file, should_stop=stopped,
+                                                    progress=lambda n, total: callback.say(f'已读取 {n}/{total} 章'))
+                    if not file.tell():
+                        raise pixiv.PixivError('Pixiv 没有返回小说正文，请重新解析')
+                    core = bridge._core
+                    # 和解析时看到的可能差几章：文件名、卡片和记录都按这一次实际存下的写
+                    fresh = core.novel_saved(info, skipped)
+                    options = core.build_options(fresh)
+                    if fresh is not info:
+                        results.refresh(key, fresh, options)
+                    result.update(tag=options[0].tag, label=options[0].label, novel=core.novel_summary(fresh),
+                                  notice=core.preview_note(fresh), note=pixiv_novel.skip_note(skipped))
+                if callback.is_cancelled():
+                    raise _Cancelled()
+            elif opt.kind == 'gallery' and info.get('vd_gallery'):
+                from bridge_history import pixiv_gallery_tag
+                count = len(info['vd_gallery'])
+                chosen = tuple(int(x) for x in str(pick).split(',')) if pick else None
+                if chosen and (len(set(chosen)) != len(chosen) or any(not 1 <= i <= count for i in chosen)):
+                    raise pixiv.PixivError('勾选的页码有变化，请重新解析作品')
+                files, numbers = _download_gallery(info, opt, out_dir, callback, chosen, client.ydl, stopped)
+                result.update(files=files, numbers=numbers, gallery=True, pixiv_id=info['id'], count=count,
+                              tag=pixiv_gallery_tag(opt.tag, count, numbers), images=len(files),
+                              ext=os.path.splitext(files[0])[1].lstrip('.'))
+            else:
+                raise pixiv.PixivError('Pixiv 作品格式有变化，请重新解析')
+        with pixiv_result(revision):
+            if tmp:
+                path = tmp.removesuffix('.part')
+                os.replace(tmp, path)
+                tmp = None
+                result.update(files=[path], ext='txt')
+            return json.dumps(result, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001 - 网络或文件错误可能带有临时地址
+        if pixiv_revision() != revision or isinstance(exc, pixiv.PixivLoginRequired):
+            return json.dumps({'error': 'Pixiv 登录信息已更改，请重新登录或解析', 'login_changed': True}, ensure_ascii=False)
+        if callback.is_cancelled() or isinstance(exc, (_Cancelled, InterruptedError)):
+            return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+        if isinstance(exc, pixiv.PixivError):
+            return json.dumps({'error': str(exc)}, ensure_ascii=False)
+        return json.dumps({'error': 'Pixiv 下载失败，请检查网络和可用空间后重试'}, ensure_ascii=False)
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _tag_song(path, info, opt):
@@ -282,6 +360,7 @@ def _refresh_info(key, opt, callback, strict=False):
     try:
         o = core.base_options(bridge._settings(), core._Logger())
         o['writesubtitles'] = True          # 和解析时一样把字幕列表也取回来（不会下载）
+        o['vd_want'] = [fid for fid, _ in opt.streams]
         new = core.yt().YoutubeDL.sanitize_info(fastdl.cancellable(
             lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled), True)
         if new.get('_type') == 'playlist' or not new.get('formats'):
@@ -291,8 +370,8 @@ def _refresh_info(key, opt, callback, strict=False):
             from bridge_resume import _signature
             if video_key(new) != video_key(old):
                 return None
-            new, fresh = bridge._phone_options(new)
-            if not any(_signature(new, o) == _signature(old, opt) for o in fresh):
+            new, _ = bridge._phone_options(new)
+            if _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
                 return None
             new['_vd_restored'] = old.get('_vd_restored', False)
         else:
@@ -315,17 +394,22 @@ def _refresh_info(key, opt, callback, strict=False):
     return new if all(fid in have for fid, _ in opt.streams) else None
 
 
-def _download_gallery(info, opt, out_dir, callback, pick=None):
+def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, should_stop=None):
     """图文：几张图同时下到 out_dir（「标题_01.jpg」…，实况视频和它那张图同名；帖子只有一张图时就叫「标题.jpg」）。
     pick：只下这几张（保留原来的序号）。
     扩展名按文件真实格式纠正（core.fetch_file）。返回文件列表；取消抛 _Cancelled，有文件下载失败抛第一个错误。"""
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
 
     from yt_dlp.utils import sanitize_filename
     core = bridge._core
+    should_stop = should_stop or callback.is_cancelled
     jobs = core.gallery_files(info, opt.format in ('gallery+live', 'gallery+motion'), pick, bridge._codec_pref)
     if not jobs:
         raise RuntimeError('这个图文里没有找到图片')
+    if pixiv_ydl is not None:
+        from app import pixiv
+        jobs = pixiv.checked_pages(pixiv_ydl, info, jobs)
     title = info.get('title') or info.get('id') or 'image'
     short = sanitize_filename(title)[:40].strip(' .') or 'image'
     total = len(info.get('vd_gallery') or []) or len(jobs)
@@ -351,10 +435,11 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
             got['bytes'] += k
         report()
 
-    with core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled)) as ydl:
+    with (nullcontext(pixiv_ydl) if pixiv_ydl is not None else core.new_ydl(
+            dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled))) as ydl:
         def one(i):
             _idx, urls, headers, _ext, _live = jobs[i]
-            _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, callback.is_cancelled)
+            _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, should_stop)
             with lock:
                 got['done'] += 1
                 results[i] = final
@@ -369,7 +454,7 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
                     pass
                 except Exception as e:  # noqa: BLE001 - 一张失败不影响别的，最后报第一个错误
                     errors.append(e)
-    if callback.is_cancelled():
+    if should_stop() or (not errors and None in results):
         raise _Cancelled()
     if errors:
         raise errors[0]
@@ -495,10 +580,11 @@ def _clear_dir(path):
             pass
 
 
-def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
+def _download_option(info, opt, out_dir, callback, frag=None, plain=True, known=None):
     """下载一个格式选项的各条流。返回 (文件列表, 节点列表)；取消抛 _Cancelled，失败抛原始异常。
     frag：分片下载（HLS / DASH）里哪几片下不下来（core.fragfix.FragState）
-    plain：多连接一点都下不到时，要不要换 yt-dlp 的单连接（很慢）从头下。只是断网的话不换：等网络好了还用多连接"""
+    plain：多连接一点都下不到时，要不要换 yt-dlp 的单连接（很慢）从头下。只是断网的话不换：等网络好了还用多连接
+    known：B站 各个节点测出来的速度，记在里面。画面和声音在同一批节点上，测一遍就行"""
     core = bridge._core
     from app import fastdl
     s = bridge._settings()
@@ -511,7 +597,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
     done = {fid: _on_disk(fid, out_dir) for fid, _ in streams}
     last = [0.0]
     data_at = [0.0]         # 上次收到数据的时间
-    nodes_known = {}        # B站 各个节点测出来的速度：画面和声音在同一批节点上，测一遍就行
+    known = {} if known is None else known
 
     def stage_of(fid):
         ids = [f for f, _ in streams]
@@ -547,7 +633,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
                     totals[fid] = t_
                 callback.on_progress(sum(done.values()), sum(totals.values()), sp, stage_of(fid))
             try:
-                path, node = _fast_download(info, f, fid, out_dir, callback, on_prog, nodes_known,
+                path, node = _fast_download(info, f, fid, out_dir, callback, on_prog, known,
                                             lambda text: callback.on_progress(sum(done.values()), sum(totals.values()), 0, text))
                 files.append(path)
                 nodes.append(node)

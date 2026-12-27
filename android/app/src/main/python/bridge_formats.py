@@ -58,6 +58,8 @@ def _vp9_first(main, vp9):
 def _phone_options(info):
     """手机版的清晰度列表：VP9（WebM）的选项把音频换成 Opus，其余和电脑版一样配 AAC。"""
     core = bridge._core
+    if core.is_novel(info):
+        return info, core.build_options(info)
     info = _phone_formats(info)
     formats = info.get('formats') or []
     # 主列表：MP4 能装的编码（H.264 / H.265 / AV1）

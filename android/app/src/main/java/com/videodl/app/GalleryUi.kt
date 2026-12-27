@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -28,6 +29,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
+
+internal fun isPixivImage(url: String): Boolean {
+    if (!url.contains("pximg.net", ignoreCase = true)) return false
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+    return uri.scheme.equals("https", true) && uri.host?.endsWith(".pximg.net", true) == true &&
+        uri.rawAuthority == uri.host && uri.fragment == null
+}
+
+/** 预览、选集及任务缩略图沿用 Coil。只给 Pixiv 图床加来源，不传登录 Cookie。 */
+@Composable
+internal fun previewImage(url: String): Any {
+    val context = LocalContext.current
+    return remember(context, url) {
+        if (!isPixivImage(url)) url else ImageRequest.Builder(context).data(url)
+            .httpHeaders(NetworkHeaders.Builder().set("Referer", "https://www.pixiv.net/").build()).build()
+    }
+}
 
 /*
  * 图文帖：卡片上一排小缩略图（前几张 +「+34」），点一下打开网格，勾选要下载的几张（默认全部）。
@@ -51,7 +72,7 @@ fun GalleryStrip(item: VideoItem, onOpen: () -> Unit) {
             .padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             shown.forEach { g ->
                 Box(Modifier.padding(end = 5.dp).size(38.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
-                    AsyncImage(g.thumb, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    AsyncImage(previewImage(g.thumb), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     if (pick != null && g.i !in pick) Box(Modifier.fillMaxSize().background(P.bg.copy(alpha = 0.6f)))
                 }
             }
@@ -97,7 +118,7 @@ fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
                             .then(if (on) Modifier.border(2.5.dp, P.accent, RoundedCornerShape(10.dp)) else Modifier)
                             .combinedClickable(onClick = { chosen = if (on) chosen - g.i else chosen + g.i },
                                 onLongClick = { preview = g.i })) {
-                            AsyncImage(g.thumb, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            AsyncImage(previewImage(g.thumb), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             if (!on) Box(Modifier.fillMaxSize().background(P.bg.copy(alpha = 0.55f)))
                             Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape)
                                 .background(if (on) P.accent else Color.Black.copy(alpha = 0.3f))
@@ -170,7 +191,7 @@ private fun ImagePreview(imgs: List<GalleryImage>, i: Int, chosen: Set<Int>, onT
                         modifier = Modifier.weight(1f))
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    AsyncImage(g.url, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    AsyncImage(previewImage(g.url), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 }
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {

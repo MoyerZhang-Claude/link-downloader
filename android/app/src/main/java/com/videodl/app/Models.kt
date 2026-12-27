@@ -57,12 +57,16 @@ data class CollectionInfo(val kind: String, val title: String, val current: Int,
 /** group：B站 合集里有分P的那一集的标题（这一行是其中一个分P），no：第几集，p：第几P（见 app/collection.py） */
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
                    val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "",
-                   val thumbnail: String = "", val date: String = "", val image: Boolean = false)
+                   val thumbnail: String = "", val date: String = "", val image: Boolean = false,
+                   val privatePixiv: Boolean = false)
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
 data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
                          val size: Long, val ts: Double, val url: String, val exists: Boolean,
-                         val sectionId: Long = -1, val origTitle: String = "")
+                         val sectionId: Long = -1, val origTitle: String = "") {
+    /** 小说：单篇是「TXT」，整本是「TXT · 6 章」 */
+    val isText get() = quality.startsWith("TXT")
+}
 
 /** 分区（和电脑版共用 app/history.py）：icon 是图标名，如 "star"、"brand_bilibili"。
  *  kind：video 视频分区（放下载好的视频）/ pan 网盘分区（放网盘分享的解析记录） */
@@ -109,6 +113,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     internal var removedDuringParse: Set<Long> = emptySet()
     var collection by mutableStateOf<CollectionInfo?>(null)
     var gallery by mutableStateOf("")              // 图文帖：「17 张图片」（空 = 视频）
+    var seriesUrl by mutableStateOf("")           // 单章小说所属的整本作品
+    var novel by mutableStateOf("")               // 章节数和连载状态，不含正文
+    val isText get() = options.getOrNull(selected)?.kind == "text"
     var images by mutableStateOf(listOf<GalleryImage>())    // 图文帖的每张图（小缩略图、选图片）
     var pick by mutableStateOf<Set<Int>?>(null)    // 图文帖：只下这几张（第几张）；null = 全部
     var danmaku by mutableStateOf(false)           // B站 视频有弹幕（可以生成弹幕版）
@@ -127,13 +134,25 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var videoKey = ""               // 同一个视频，重新解析也不变
     var generation = 0
     var fromCollection = false
+    internal var privatePick = ""    // 本次私密收藏核验的临时标识，不写入历史或任务快照
     var playlet = ""
-    /** 列表卡片（state = "list"：B站 主页 / 收藏夹 / 播放列表）：选集面板的内容，点「选择视频」再打开 */
-    var sheet: JSONObject? = null
+    /** 列表卡片保留已读取的各来源。再开选集时沿用同一份，避免把一页图文追加到视频列表。 */
+    var sheet: EpisodeSheet? = null
     var listLabel by mutableStateOf("")     // 列表的类型：UP 主主页 / 收藏夹 / 合集…
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes: Int? = null          // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
+    /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动 */
+    internal fun follow(task: DownloadTask) {
+        val r = task.novel ?: return
+        if (key != task.parseKey) return
+        options = listOf(task.option)
+        novel = r.getString("novel")
+        notice = r.getString("notice")
+    }
+
+    // 同一篇漫画可能只保存了选页，连载小说的章数也可能增加。再次勾选或重新提交小说时重新解析。
+    internal fun canReloadPixiv(fromList: Boolean) = platform == "Pixiv" && state == "ok" && (fromList || isText)
 
     /** 图文只选了几张时，清晰度那一行跟着写「所选 2 张图片」（原来是「全部 17 张图片」），实况也只数选中的。
      *  和电脑版 core.picked_label 一致，改这里要一起改 */
@@ -155,16 +174,59 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
                    val episodeCount: Int = 0) {      // B站 合集一共几集（有分P展开时和 episodes 的个数不一样）
     var episodes by mutableStateOf(episodes)
     var source by mutableStateOf(source)
+        private set
+    val hasOpus = sources.any { it.key.startsWith("opus:") }
+    val isOpus get() = source.startsWith("opus:")
     val isDouyin get() = source.startsWith("douyin:")
-    val isPosts get() = isDouyin || source.startsWith("up:")
-    var switching by mutableStateOf(false)
-    internal var posts by mutableStateOf<org.json.JSONObject?>(null)
-    internal var postRows = episodes
+    val isPixiv = source.startsWith("pixiv:") || sources.any { it.key.startsWith("pixiv:") }
+    val isPrivatePixiv get() = isPixiv && source.endsWith(":private")
+    internal fun canSubmitPrivate(rows: List<Episode>) = isPrivatePixiv && rows.isNotEmpty() &&
+        rows.all { it.privatePixiv && !it.invalid && episodes.getOrNull(it.index) === it }
+    val isPosts get() = isDouyin || isOpus || source.startsWith("up:") || isPixiv
+    internal var loading by mutableStateOf<Any?>(null)
+    val switching get() = loading != null
+    internal var posts by mutableStateOf<JSONObject?>(null)
+    private val pages = mutableMapOf<String, Pair<List<Episode>, JSONObject>>()
     internal var postMessage by mutableStateOf("")
     internal var reader by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    internal fun selectSource(key: String, rows: List<Episode>, cursor: JSONObject?) {
+        if (!isPrivatePixiv) posts?.let { pages[source] = episodes to it }
+        source = key
+        episodes = rows
+        posts = cursor
+        postMessage = ""
+    }
+    internal fun restorePosts(key: String): Boolean {
+        val (rows, cursor) = pages.remove(key) ?: return false
+        selectSource(key, rows, cursor)
+        return true
+    }
+    internal fun summary(): String {
+        if (isPrivatePixiv) return "私密收藏"
+        if (isPixiv && source.isEmpty()) return "选择列表"
+        if (!isPosts) return "${sources.firstOrNull { it.key == source }?.label.orEmpty()} ${episodes.size} 个 · 共 ${sources.size} 个列表"
+        val what = when {
+            isPixiv -> sources.firstOrNull { it.key == source }?.label ?: "作品"
+            isDouyin -> "作品"
+            isOpus -> "图文投稿"
+            else -> "投稿视频"
+        }
+        val total = posts?.optInt("total") ?: 0
+        return "${what}已读 ${episodes.size}" + (if (total > 0) " / $total" else "") + " 个"
+    }
     internal fun stopReading() {
         reader?.cancel()
         reader = null
+    }
+    internal fun dismiss() {
+        stopReading()
+        loading = null
+        postMessage = ""
+        if (isPrivatePixiv) {
+            // 先前看过公开列表就回到那里。直接打开的私密链接关掉后不再自动读取私密收藏。
+            val previous = pages.keys.lastOrNull()
+            if (previous == null || !restorePosts(previous)) selectSource("", emptyList(), null)
+        }
     }
 }
 

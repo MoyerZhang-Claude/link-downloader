@@ -50,20 +50,24 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
     }
     val siteLogin = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK)
-            vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+            vm.onSiteLoggedIn(it.data)
     }
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 124.dp, height = 70.dp).clip(RoundedCornerShape(10.dp)).background(P.subtle)
                 .border(1.dp, P.border, RoundedCornerShape(10.dp))
-                .clickable(enabled = item.state == "ok" && item.thumbnail.isNotEmpty()) { vm.coverItem = item },
+                .clickable(enabled = item.state == "ok" && !item.isText && item.thumbnail.isNotEmpty()) {
+                    if (item.platform == "Pixiv" && item.images.isNotEmpty()) vm.galleryItem = item
+                    else vm.coverItem = item
+                },
                 contentAlignment = Alignment.Center) {
                 when {
-                    item.thumbnail.isNotEmpty() -> AsyncImage(item.thumbnail, null, contentScale = ContentScale.Crop,
+                    item.thumbnail.isNotEmpty() -> AsyncImage(previewImage(item.thumbnail), null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                     item.state == "parsing" -> Spark(30.dp, busy = true)
                     item.state == "error" -> Text("解析失败", color = P.text3, fontSize = 12.sp)
                     item.state == "list" -> LIcon(LineIcons.List, P.text3, 28.dp)
+                    item.isText -> LIcon(LineIcons.Book, P.text3, 28.dp)
                     else -> Text(item.platform, color = P.text3, fontSize = 12.sp)
                 }
             }
@@ -92,7 +96,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     }
                     else -> Row(verticalAlignment = Alignment.CenterVertically) {
                         PlatformTag(item.platform)
-                        if (item.gallery.isNotEmpty()) { Spacer(Modifier.width(6.dp)); Tag("图文", P.tintInfo, P.info) }
+                        if (item.isText || item.gallery.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Tag(if (item.isText) "小说" else if (item.platform == "Pixiv") "图片" else "图文", P.tintInfo, P.info)
+                        }
                         Text("  " + listOf(item.uploader, item.gallery.ifEmpty { fmtDuration(item.duration) })
                                 .filter { it.isNotEmpty() }.joinToString(" · "),
                             color = P.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -114,6 +121,12 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                              else "这个视频有弹幕。在输入框的选项里打开「B站弹幕版」可以下载弹幕版")
                 }
                 LinkTag(LineIcons.Info, "详细信息") { vm.detailsItem = item }
+                if (item.isText && item.seriesUrl.isNotEmpty()) {
+                    LinkTag(LineIcons.Book, "解析整本") {
+                        // 从私密收藏打开的单章，整本也要核对同一账号并跳过解析历史。
+                        vm.submitUrls(listOf(item.seriesUrl), privatePick = item.privatePick)
+                    }
+                }
                 if (canComments) LinkTag(LineIcons.Chat, "评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "") {
                     vm.openComments(item.pageUrl, item.title, item.commentCount)
                 }
@@ -131,7 +144,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             if (item.notice.isNotEmpty()) Text(item.notice, color = P.warn, fontSize = 12.sp, lineHeight = 17.sp,
                 modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(10.dp))
-            QualitySelector(item, vm)
+            if (item.isText) Text(item.novel.ifEmpty { item.options[item.selected].label }, color = P.text2, fontSize = 14.sp)
+            else QualitySelector(item, vm)
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）
             val hint by produceState("", item.selected, vm.wantDanmaku, vm.danmakuFps, vm.danmakuHevc, vm.danmakuPreferFps) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.danmakuHint(item) }
@@ -146,19 +160,20 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     }))
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty())
+                if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty() && !item.isText)
                     RoundIcon(LineIcons.Image, { vm.coverItem = item }, size = 38.dp, iconSize = 19.dp)
                 if (item.options.getOrNull(item.selected)?.kind.let { it == "video" || it == "audio" })
                     RoundIcon(LineIcons.Scissors, { vm.clipItem = item }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton("下载", icon = LineIcons.Download) { vm.download(item) }
+                PrimaryButton(if (item.isText) "下载 TXT" else "下载", icon = LineIcons.Download) { vm.download(item) }
             }
         } else if (item.state == "list") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton("选择视频", icon = LineIcons.List) { vm.openList(item) }
+                PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
+                    icon = LineIcons.List) { vm.openList(item) }
             }
         } else {
             // 按钮多、字体大时一行放不下：换行

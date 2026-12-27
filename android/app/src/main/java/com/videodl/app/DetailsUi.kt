@@ -62,7 +62,7 @@ object VideoDetails {
 
     fun load(ctx: Context, h: HistoryRecord): Got {
         val uri = Uri.parse(h.uri)
-        val media = if (h.exists) runCatching { probe(ctx, uri) }.getOrDefault(JSONObject()) else JSONObject()
+        val media = if (h.exists && !h.isText) runCatching { probe(ctx, uri) }.getOrDefault(JSONObject()) else JSONObject()
         val where = if (h.exists) runCatching { where(ctx, uri) }.getOrDefault("") else "文件已被删除"
         return read(PyBridge.historyDetails(h.id, media.toString(), where))
     }
@@ -117,7 +117,7 @@ object VideoDetails {
 
 @Composable
 fun DetailsSheet(h: HistoryRecord, vm: MainViewModel) = DetailsSheet(h.id, h.title, { vm.detailsOf = null }, { rows ->
-    if (rows.any { it.name in setOf("发布时间", "简介", "文案", "下载时的数据", "标签") }) ""
+    if (rows.any { it.name in setOf("发布时间", "简介", "文案", "文字内容", "下载时的数据", "标签") }) ""
     else "没有发布时间、简介这些：可能是旧版本下载的，也可能网站没有给。"
 }) { VideoDetails.load(it, h) }
 
@@ -146,8 +146,8 @@ private fun DetailsSheet(id: Any, title: String, close: () -> Unit, tip: (List<V
         Column(Modifier.fillMaxHeight(0.88f).padding(start = 22.dp, end = 22.dp, bottom = 12.dp)) {
             val rows = got?.rows
             Column(Modifier.weight(1f).nestedScroll(KeepUpwardScroll).verticalScroll(rememberScrollState())) {
-                // 抖音的标题就是整段文案：下面有完整的，这里只留两行
-                val short = rows == null || rows.any { it.name == "文案" }
+                // 抖音文案、没有独立标题的 B站 图文：下面有完整的，这里只留两行
+                val short = rows == null || rows.any { it.name == "文案" } || got?.texts?.singleOrNull()?.first == "文字内容"
                 SelectionContainer { Text(title, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, color = P.text,
                     maxLines = if (short) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis) }
                 Spacer(Modifier.height(14.dp))

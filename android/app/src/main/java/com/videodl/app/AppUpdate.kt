@@ -188,13 +188,16 @@ object AppUpdate {
     private fun version() = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty()
 
     internal fun newer(a: String, b: String): Boolean {
-        val x = a.split('.').map { it.toIntOrNull() ?: 0 }
-        val y = b.split('.').map { it.toIntOrNull() ?: 0 }
+        fun base(v: String) = v.substringBefore("-preview.").split('.').map { it.toIntOrNull() ?: 0 }
+        val x = base(a)
+        val y = base(b)
         for (i in 0 until maxOf(x.size, y.size)) {
             val d = (x.getOrElse(i) { 0 }).compareTo(y.getOrElse(i) { 0 })
             if (d != 0) return d > 0
         }
-        return false
+        // 主版本号相同时，正式版高于预览版，预览版按序号比较。
+        fun preview(v: String) = v.substringAfter("-preview.", "").toIntOrNull() ?: Int.MAX_VALUE
+        return preview(a) > preview(b)
     }
 
     /** 联网查到了新版本：手里下好的、没下成的是更旧的那个，就不要了 */
