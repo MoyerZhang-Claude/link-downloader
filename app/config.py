@@ -166,12 +166,14 @@ def _apply_pending():
     shutil.rmtree(PENDING, ignore_errors=True)
 
 
-try:
-    os.makedirs(DATA, exist_ok=True)
-    _apply_pending()
-    _auto_migrate()
-except OSError:
-    pass
+def migrate_data():
+    """Migrate data only after the desktop has acquired its primary instance lock."""
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        _apply_pending()
+        _auto_migrate()
+    except OSError:
+        pass
 
 FILENAME_TEMPLATES = {
     'title_quality': ('标题 [清晰度]', '%(title).80s [{quality}].%(ext)s'),

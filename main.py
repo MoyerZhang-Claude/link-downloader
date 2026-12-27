@@ -73,7 +73,8 @@ if __name__ == '__main__':
         try:
             if instance.primary:
                 from app import logsafe
-                from app.config import DATA
+                from app.config import DATA, migrate_data
+                migrate_data()
                 logsafe.enable_crash_log(DATA)
                 from app.gui import run
                 run(instance)
