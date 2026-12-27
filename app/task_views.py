@@ -24,6 +24,7 @@ class TaskView(Card):
         self.win, self.task, self.compact = win, task, compact
         self.state = None
         self._seen = {}             # 上次显示的内容：没变的部分刷新时不碰
+        self._option = task.option  # 标签是按它写的
         self.b1 = IconButton('pause', '暂停', size=30, icon_size=17)
         self.b2 = IconButton('x', '取消', size=30, icon_size=17)
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
@@ -109,12 +110,13 @@ class TaskView(Card):
     def _tag_text(self):
         task = self.task
         s = self.win.settings
-        extras = ['封面'] if task.save_cover else []
+        pixiv = task.video.info.get('extractor_key') in ('Pixiv', 'PixivNovel')
+        extras = ['封面'] if task.save_cover and not pixiv else []
         if task.save_danmaku and s.save_danmaku and core.has_danmaku(task.video.info):
             extras.append('弹幕版' if self._will_burn() else '弹幕')
         if task.save_subs and s.save_subs and any(core.pick_subtitles(task.video.info, s.sub_langs)):
             extras.append(core.LYRICS if core.LYRICS in task.video.info['subtitles'] else '字幕')
-        pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick else ''   # 图文只选了几张
+        pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick and not pixiv else ''
         return task.tag.replace('] [', ' · ') + pick + ''.join(f' + {x}' for x in extras)
 
     def _will_burn(self):
@@ -140,6 +142,9 @@ class TaskView(Card):
                 return True
             return False
 
+        if task.option is not self._option:         # 小说下完以后，换成按实际存下的章数写的
+            self._option = task.option
+            self.tag.set_full_text(self._tag_text())
         if self.name is not None and task.filepath and changed('path', task.filepath):
             self.name.set_full_text(os.path.basename(task.filepath), task.filepath)
         if self.compact and force:

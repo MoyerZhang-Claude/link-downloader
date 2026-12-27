@@ -133,16 +133,19 @@ def media(obj, work):
             info['thumbnail'] = covers[0]
             break
     rates = video.get('bit_rate') or video.get('bitRateList') or []
-    entries = rates[:16] if isinstance(rates, list) else []
+    # dash 那一份没有声音，H.266 还没有播放器能放：别占了核实的名额
+    entries = [r for r in rates if isinstance(r, dict) and r.get('format') != 'dash'
+               and (r.get('is_bytevc1') or 0) in (0, 1)][:16] if isinstance(rates, list) else []
     seen = set()
     for entry in [video, *entries]:
-        if not isinstance(entry, dict) or entry.get('is_drm_source') or entry.get('is_encrypted'):
+        if entry.get('is_drm_source') or entry.get('is_encrypted'):
             continue
         for field in ('play_addr', 'playAddr', 'play_addr_h264', 'play_addr_265', 'playAddrH264', 'playAddr265'):
             source = entry.get(field)
             if isinstance(source, dict) and (source.get('is_drm_source') or source.get('is_encrypted')):
                 continue
-            urls = public_sources(source)
+            # 网页给的播放入口每次转到新的地址，放前面；直接的地址过几个小时就不能用了
+            urls = sorted(public_sources(source), key=lambda u: '/aweme/v1/play/' not in u)
             if not urls or urls[0] in seen:
                 continue
             seen.add(urls[0])

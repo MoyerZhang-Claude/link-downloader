@@ -269,9 +269,12 @@ class ThumbLoader(QObject):
     def _download(self, url, referer, timeout=15):
         """下载封面原图（最多 20 MB，超过就放弃）。"""
         import requests
+        from . import pixiv
         proxy = (self.get_proxy() or '').strip()
         headers = {'User-Agent': UA}
-        if referer:
+        if pixiv.is_image_url(url):
+            headers['Referer'] = pixiv.REFERER
+        elif referer:
             headers['Referer'] = referer
         with requests.get(url, headers=headers, timeout=timeout, stream=True,
                           proxies={'http': proxy, 'https': proxy} if proxy else None) as r:

@@ -22,6 +22,15 @@ var (
 	errSlowRenew = errors.New("重新连接后仍被限速，换下载地址")
 )
 
+// BatchWait 表示一批文件共用的云端任务仍在准备，暂时让出下载名额。
+// 仅由能确认整批都要等待的来源返回，不消耗失败重试次数。
+type BatchWait struct {
+	Phase string
+	Delay time.Duration
+}
+
+func (e *BatchWait) Error() string { return e.Phase }
+
 // HTTPError 表示服务器返回了非预期的状态码。
 type HTTPError struct {
 	Code   int

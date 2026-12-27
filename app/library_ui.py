@@ -27,6 +27,8 @@ _IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp')
 
 def probe(path):
     """从文件里读分辨率、编码、时长……（details.rows 的 media）。图文文件夹、读不出来的返回空的。"""
+    if path and os.path.splitext(path)[1].lower() == '.txt':
+        return {}
     ff = ffmpeg_executable('ffprobe')
     if not os.path.isfile(path or '') or not os.path.isfile(ff) or os.path.splitext(path)[1].lower() in _IMAGES[:4]:
         return {}
@@ -117,7 +119,7 @@ class LibraryCovers(QObject):
             img = QImage(path)
             if not img.isNull():
                 return img
-        if os.path.isfile(path):
+        if os.path.isfile(path) and not path.lower().endswith('.txt'):
             img = self._from_video(path, meta)
             if img is not None:
                 return img
@@ -365,7 +367,8 @@ class DetailsDialog(ui.Dialog):
         self.body.addWidget(self.area)
         self.copies = []
         self._add_copy('复制全部', lambda: details.as_text(self.full, self.items))
-        for name, text in details.texts(rec.get('title'), meta.get('desc')):
+        self.texts = details.record_texts(rec, meta)
+        for name, text in self.texts:
             self._add_copy(f'复制{name}', lambda text=text: text)
         path = rec.get('filepath') or ''
         if os.path.exists(path):
@@ -388,7 +391,9 @@ class DetailsDialog(ui.Dialog):
                 w.hide()
                 w.deleteLater()
         self.items = details.rows(self.rec, self.meta, media)
-        shown = self.items if not self.cut or any(name == '文案' for name, _v, _k in self.items) else [('标题', self.full, 'long'), *self.items]
+        # 图文没有独立标题时，下面的「文字内容」已经包含完整原文。
+        same_text = any(name == '文案' for name, _v, _k in self.items) or len(self.texts) == 1 and self.texts[0][0] == '文字内容'
+        shown = self.items if not self.cut or same_text else [('标题', self.full, 'long'), *self.items]
         for i, (name, value, kind) in enumerate(shown):
             a = QLabel(name)
             a.setObjectName('meta')

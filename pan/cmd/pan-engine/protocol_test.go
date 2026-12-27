@@ -45,7 +45,7 @@ func TestProtocol(t *testing.T) {
 		"shutdown": new(bool), "ping": new(string), "debugStacks": new(string),
 		"detect": &share.DetectResult{}, "openShare": &core.OpenResult{}, "listDir": &[]share.Entry{},
 		"listTree": &core.TreeResult{}, "addShareTasks": &core.AddResult{},
-		"downloadNote": new(string), "stageNote": &core.StageNote{},
+		"downloadNote": new(string), "stageNote": &core.StageNote{}, "saveMagnet": new(string),
 		"accounts": &[]core.AccountView{}, "startQR": &core.QRView{}, "pollQR": &core.QRPoll{},
 		"loginToken": &core.AccountView{}, "refreshAccount": &core.AccountView{},
 		"listTasks": &[]queue.TaskView{}, "removeMany": &queue.RemovalReport{}, "retryFailed": new(int), "getSettings": &config.Settings{},
@@ -115,12 +115,10 @@ func TestProtocol(t *testing.T) {
 		"fatal":      new(string), "captcha": nil, "xunleiWeb": &xunlei.Request{},
 	}
 	for _, e := range spec.Events {
-		if e.Event == "ready" {
-			var data struct {
-				Cleanup queue.CleanupCounts `json:"cleanup"`
-			}
-			if json.Unmarshal(e.Data, &data) != nil || data.Cleanup.Pending != 1 || data.Cleanup.Retained != 2 {
-				t.Error("两端的 ready 样例必须区分待重试和已保留的转存任务")
+		if e.Event == "cleanupWarning" {
+			var w queue.CleanupWarning
+			if json.Unmarshal(e.Data, &w) != nil || w.Pending != 1 || w.Retained != 2 {
+				t.Error("两端的样例必须区分会再试的和留在网盘里的副本")
 			}
 		}
 		obj, ok := types[e.Event]

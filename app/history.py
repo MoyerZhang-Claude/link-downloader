@@ -69,6 +69,31 @@ def video_key(info):
     return key
 
 
+def pixiv_gallery_tag(count, total):
+    return f'原图 · {total} 张' if count == total else f'选页 · {count}/{total} 张'
+
+
+def _pixiv_pages(folder, total):
+    """只认 gallery_paths 的页码和可用图片，忽略分片、空文件和同一页的其他扩展名。"""
+    from .core.gallery import IMAGE_EXTS
+    if not folder:
+        return {}
+    width = max(3, len(str(total)))
+    pages = {}
+    try:
+        with os.scandir(folder) as files:
+            for f in files:
+                name, ext = os.path.splitext(f.name)
+                if (len(name) != width or not name.isascii() or not name.isdecimal()
+                        or not 1 <= int(name) <= total or ext[1:].lower() not in IMAGE_EXTS):
+                    continue
+                if f.is_file(follow_symlinks=False) and (size := f.stat(follow_symlinks=False).st_size):
+                    pages[int(name)] = size
+    except OSError:
+        return {}
+    return pages
+
+
 class History:
     def __init__(self, path=DB_PATH):
         self._lock = threading.Lock()
@@ -159,12 +184,41 @@ class History:
         meta = details.collect(v.info, task.option)
         if getattr(task, 'outputs', None) is not None:
             meta['outputs'] = task.outputs
+        if count and v.info.get('extractor_key') == 'Pixiv':
+            meta['pixiv_pages'] = list(task.pick or range(1, count + 1))
+            meta['pixiv_total'] = count
         return self.add_record(video_key(v.info), v.title, v.platform, v.uploader, v.info.get('webpage_url') or v.url,
                                task.tag, task.filepath, size, count=count, meta=meta)
+
+    def _merge_pixiv(self, key, folder, meta, pages):
+        """同一作品同一目录多次选页，合成一条记录。页码用于查缺页，上传仍只认下载时登记的文件签名。"""
+        total = meta['pixiv_total']
+        picked = set(meta['pixiv_pages'])
+        outputs = {}
+        rows = self.conn.execute('SELECT id, meta FROM downloads WHERE vkey=? AND filepath=?', (key, folder)).fetchall()
+        for rid, data in rows:
+            old = details.loads(data)
+            if old.get('pixiv_total') != total:
+                continue
+            # 查目录期间另一个选页任务可能刚刚交付。已交付的不能被较早的目录快照抹掉，
+            # 是否仍然在盘上由 lookup 在显示徽标和跳过下载前逐页确认。
+            picked.update(old['pixiv_pages'])
+            outputs.update((f['index'], f) for f in old.get('outputs', ()))
+            self.conn.execute('DELETE FROM downloads WHERE id=?', (rid,))
+        # 已存在的图不会登记第二次。留下以前的签名，不能因碰到同名文件就给它补新签名。
+        outputs.update((f['index'], f) for f in meta.get('outputs', ()))
+        meta['outputs'] = [outputs[i] for i in sorted(outputs)]
+        meta['pixiv_pages'] = sorted(picked)
+        size = sum(outputs[i]['stamp'][2] if i in outputs else pages.get(i, 0) for i in picked)
+        return pixiv_gallery_tag(len(picked), total), len(picked), size
 
     def add_record(self, vkey, title, platform, uploader, url, quality, filepath, size, kind=VIDEO, count=0, meta=None):
         """写一条下载记录，返回记录 ID（手机版的 filepath 是系统分配的 content:// 地址）。meta：详细信息（details.collect）。
         同一个视频 / 分享之前放进过哪个分区、改过名字，新记录沿用；否则按平台放进内置分区。"""
+        # 只在电脑版的 Pixiv 画集上合并，读慢盘不持有历史库锁。
+        pages = None
+        if isinstance(meta, dict) and meta.get('pixiv_total'):
+            pages = {} if len(meta.get('outputs') or ()) == count else _pixiv_pages(filepath, count)
         with self._lock:
             prev = self.conn.execute('SELECT section_id, custom_title FROM downloads WHERE vkey=? ORDER BY ts DESC LIMIT 1',
                                      (vkey,)).fetchone()
@@ -172,8 +226,11 @@ class History:
                 section, custom = prev
             else:
                 section, custom = self._platform_section(platform), None
-            # 同一视频同一清晰度只留最新一条
-            self.conn.execute('DELETE FROM downloads WHERE vkey=? AND quality=?', (vkey, quality))
+            if pages is not None:
+                quality, count, size = self._merge_pixiv(vkey, filepath, meta, pages)
+            else:
+                # 同一视频同一清晰度只留最新一条
+                self.conn.execute('DELETE FROM downloads WHERE vkey=? AND quality=?', (vkey, quality))
             cur = self.conn.execute(
                 'INSERT INTO downloads (vkey, title, platform, uploader, url, quality, filepath, size, ts, section_id, '
                 'custom_title, kind, count, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -285,9 +342,29 @@ class History:
                 path = os.path.dirname(path)
             owners = self.places(path, only=True)
             return all(owner == key for _path, owner, _sure in owners) or owners[0][1] == key and owners[0][2] > 0
-        return [{'id': rid, 'quality': q, 'filepath': p, 'ts': ts,
+        recs = [{'id': rid, 'quality': q, 'filepath': p, 'ts': ts,
                  'exists': bool(p) and os.path.exists(p) and (not count or ours(p, count))}
                 for rid, q, p, ts, count in rows]
+        if info.get('extractor_key') == 'Pixiv' and (total := len(info.get('vd_gallery') or [])):
+            metas = self.details(r['id'] for r in recs if r['exists'])
+            for r in recs:
+                if not r['exists']:
+                    continue
+                if r['id'] not in metas:   # 等磁盘时，这条记录刚被另一条替换或删除
+                    r['exists'] = False
+                    continue
+                meta = metas[r['id']]
+                wanted = meta.get('pixiv_pages') or range(1, total + 1)
+                present = set(wanted).intersection(_pixiv_pages(r['filepath'], total))
+                r['exists'] = bool(present) and r['quality'] == pixiv_gallery_tag(len(present), total)
+                if present and not r['exists'] and len(present) < total:
+                    r['partial'] = pixiv_gallery_tag(len(present), total)
+        elif info.get('extractor_key') == 'PixivNovel' and (info.get('vd_novel') or {}).get('kind') == 'series':
+            # 连载增加章节后仍可在历史中打开旧版，不能据此跳过新版。
+            from .core import novel_tag
+            for r in recs:
+                r['exists'] = r['exists'] and r['quality'] == novel_tag(info['vd_novel'])
+        return recs
 
     @staticmethod
     def _scope(mode, kind, section, search):

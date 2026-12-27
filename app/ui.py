@@ -1717,6 +1717,14 @@ class NoticeBar(Card):
     def place(self):
         parent = self.parentWidget()
         if parent and self.isVisible():
+            # 放得下就一行，放不下让字折行：按钮和关闭不能跑到窗口外面去
+            self.label.setWordWrap(False)
+            self.label.setMinimumWidth(0)           # 上一句定的宽度也算在 sizeHint 里
+            self.label.setFixedWidth(self.label.sizeHint().width())
+            over = self.sizeHint().width() - (parent.width() - 32)
+            if over > 0:
+                self.label.setWordWrap(True)
+                self.label.setFixedWidth(self.label.width() - over)
             self.adjustSize()
             self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - self.bottom)
 

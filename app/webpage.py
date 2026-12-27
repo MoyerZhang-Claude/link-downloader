@@ -17,8 +17,9 @@ from .config import DATA
 
 log = logging.getLogger(__name__)
 IDLE = 20
-# 只要网页本身：图片、视频、字体都不下
-_BLOCK = ['*.jpg*', '*.jpeg*', '*.png*', '*.webp*', '*.gif*', '*.avif*', '*.heic*', '*.mp4*', '*.mp3*', '*.m4a*', '*.woff*', '*.ttf*']
+# 只要网页本身：图片、视频、字体都不下。抖音的视频地址没有后缀，认里面的 mime_type
+_BLOCK = ['*.jpg*', '*.jpeg*', '*.png*', '*.webp*', '*.gif*', '*.avif*', '*.heic*', '*.mp4*', '*.mp3*', '*.m4a*', '*.woff*', '*.ttf*',
+          '*mime_type=video*', '*mime_type=audio*']
 _ARGS = ('--disable-extensions', '--disable-sync', '--disable-component-update', '--disk-cache-size=20971520',
          '--blink-settings=imagesEnabled=false')
 _lock = threading.Lock()        # 一次只开一个网页
@@ -207,6 +208,12 @@ class PostsTab:
     def readPosts(self, key, script):
         result = self.cdp.call('Runtime.evaluate', {'expression': script, 'returnByValue': True}, self.sid)
         return result['result'].get('value', '')
+
+    def press(self, x, y, *_window):
+        """用鼠标在网页的 (x, y) 点一下"""
+        for kind, button in (('mouseMoved', 'none'), ('mousePressed', 'left'), ('mouseReleased', 'left')):
+            self.cdp.call('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': button, 'clickCount': int(button == 'left')}, self.sid)
+            time.sleep(.1)
 
     def closePosts(self, key):
         global _timer

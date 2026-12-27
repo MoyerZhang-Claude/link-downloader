@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"pandl/internal/core"
@@ -48,6 +49,31 @@ func TestTaskEventBatch(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &msg); err != nil || len(msg.Data.Updated) != 1 || msg.Data.Updated[0].ID != "a" ||
 		msg.Data.Removed == nil || len(msg.Data.Removed) != 0 {
 		t.Fatalf("上一批的删除影响了下一批：%s", buf)
+	}
+}
+
+// 手机上新的提示直接换掉旧的：「留在网盘里」要跟在「下载完成」后面，不然刚出来就没了，以后也不再说。
+func TestCleanupWarningAfterTasks(t *testing.T) {
+	b, buf := batchFixture()
+	b.CleanupWarning(queue.CleanupWarning{Provider: "pan123", Retained: 1})
+	b.CleanupWarning(queue.CleanupWarning{Provider: "baidu", Pending: 1})
+	b.TaskUpdated(queue.TaskView{ID: "a", Status: queue.StatusCompleted})
+	b.flush()
+	b.flush()
+	var got []string
+	scan := bufio.NewScanner(buf)
+	for scan.Scan() {
+		var msg struct {
+			Event string
+			Data  struct{ Provider string }
+		}
+		if err := json.Unmarshal(scan.Bytes(), &msg); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, msg.Event+msg.Data.Provider)
+	}
+	if want := []string{"tasks", "cleanupWarningpan123", "cleanupWarningbaidu"}; !slices.Equal(got, want) {
+		t.Fatalf("先后不对：%v", got)
 	}
 }
 

@@ -2,7 +2,7 @@
 Copyright (C) 2026 MoyerZhang-Claude
 项目与已合并的 PanDL 引擎代码采用 GNU GPL 第 3 版。项目源码和构建脚本见 https://github.com/MoyerZhang-Claude/link-downloader ，请按实际安装的版本查找对应源码。第三方组件的版权和授权按各自声明保留。软件按原样提供，详见下列许可的担保条款。
 本清单依次列出项目、字体、Python 运行库、共用解析脚本和 Go 运行库与依赖。各端另外列出实际打入包内的模块和版本。在线更新或用户另装的组件不在这份随包清单中。各平台标志用于标识对应平台，商标归原权利人所有。
-Go 模块源码可按模块名和版本在 https://pkg.go.dev/ 查找，或用 go mod download 模块名@版本 下载。模块名和版本对应 pan/go.sum。MPL 2.0 涵盖的源文件继续按 MPL 2.0 提供，本项目没有修改这些文件。涉及 github.com/anacrolix 下的 dht、generics、log、multiless、sync、torrent、upnp 七个模块，版本见下方各自的许可标题，例如 https://github.com/anacrolix/torrent/tree/v1.64.0 。
+Go 模块源码可按模块名和版本在 https://pkg.go.dev/ 查找，或用 go mod download 模块名@版本 下载。模块名和版本对应 pan/go.sum。MPL 2.0 涵盖的源文件继续按 MPL 2.0 提供，本项目没有修改这些文件。涉及 github.com/anacrolix 下的 dht、generics、log、multiless、sync、torrent、upnp 七个模块，版本见下方各自的许可标题，例如 https://github.com/anacrolix/torrent/tree/v1.66.2 。
 Python 组件的发布页为 https://pypi.org/project/组件名/版本/ 。各自随发行物提供的许可原文与附加声明列在下面或各端清单内。
 
 ━━ Link Downloader · GPL-3.0 ━━
@@ -2956,7 +2956,7 @@ THE SOFTWARE.
 github.com/anacrolix/log@v0.17.1-0.20251118025802-918f1157b7bb · LICENSE
 github.com/anacrolix/multiless@v0.5.0 · LICENCE
 github.com/anacrolix/sync@v0.5.5-0.20251119100342-d78dd1f686f1 · LICENCE
-github.com/anacrolix/torrent@v1.64.0 · LICENSE
+github.com/anacrolix/torrent@v1.66.2 · LICENSE
 github.com/anacrolix/upnp@v0.1.4 · LICENCE ━━
 
 Mozilla Public License Version 2.0

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"pandl/internal/account"
 	"pandl/internal/provider/xunlei"
 	"pandl/internal/share"
 )
@@ -14,6 +15,83 @@ import (
 type fakeXunleiWeb func(xunlei.Request)
 
 func (f fakeXunleiWeb) XunleiWeb(q xunlei.Request) { f(q) }
+
+// 走界面使用的识别、会话和下载队列。测试引擎不启动网络下载。
+func TestMagnetRequiresExplicitCloudSave(t *testing.T) {
+	c, dl := newTestCore(t)
+	ctx := t.Context()
+	hash := strings.Repeat("ba", 20)
+	input := "magnet:?xt=urn:btih:" + hash + "&dn=local"
+	detected := c.Detect(input).Shares
+	if len(detected) != 1 || detected[0].Provider != "torrent" || detected[0].Extra["kind"] != "magnet" {
+		t.Fatal("磁力链接应默认由本机 BT 解析")
+	}
+	link := detected[0]
+	link.Provider = share.Xunlei
+	prot, err := account.NewKeyProtector(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	var p *xunlei.Provider
+	p = xunlei.New(c.accounts, fakeXunleiWeb(func(q xunlei.Request) {
+		calls = append(calls, q.Op)
+		if q.InfoHash != hash {
+			t.Error("云盘使用了错误的特征码")
+		}
+		switch q.Op {
+		case "magnetList":
+			p.Reply(q.ID, xunlei.Result{Status: "OK", Title: "test", Files: []xunlei.File{
+				{Path: "test/a.txt", Size: "4"}, {Path: "test/b.txt", Size: "6"},
+			}})
+		case "magnetSave":
+			p.Reply(q.ID, xunlei.Result{Status: "OK", TaskID: "task-one"})
+		default:
+			t.Errorf("意外网页指令 %q", q.Op)
+			p.Reply(q.ID, xunlei.Result{Error: "operation"})
+		}
+	}), prot)
+	c.providers[share.Xunlei] = p
+	if err := c.accounts.Put(account.Account{Provider: share.Xunlei, UID: "12", Token: strings.Repeat("a", 32)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{input + "&tr=https://site.invalid/passkey/1234567890abcdef1234/announce",
+		"magnet:?xt=urn:btih:" + strings.Repeat("ab", 20), "https://example.invalid/private.torrent"} {
+		bad := link
+		bad.URL = invalid
+		if _, err := c.OpenShare(ctx, bad, ""); err == nil || len(calls) != 0 {
+			t.Fatal("不应向云盘查询私有或不匹配的链接")
+		}
+	}
+	res, err := c.OpenShare(ctx, link, "")
+	if err != nil || len(res.Entries) != 2 || res.DownloadNote == "" {
+		t.Fatal("没有得到只读清单", err)
+	}
+	sid, picked := res.SessionID, res.Entries[1:]
+	if _, err := c.AddShareTasks(ctx, sid, picked, dl); err == nil || len(c.Queue.List()) != 0 ||
+		strings.Join(calls, ",") != "magnetList" {
+		t.Fatal("解析或批量下载不能替用户提交")
+	}
+	for range 2 {
+		if status, err := c.SaveMagnet(ctx, sid); err != nil || status != "OK" {
+			t.Fatal(status, err)
+		}
+	}
+	if len(c.Queue.List()) != 0 || strings.Join(calls, ",") != "magnetList,magnetSave" {
+		t.Fatal("云添加不应重复提交或自动下载到本机")
+	}
+	r, err := c.AddShareTasks(ctx, sid, picked, dl)
+	if err != nil || len(r.Added) != 1 || r.Added[0].Name != "b.txt" || r.Added[0].Size != 6 {
+		t.Fatal(r, err)
+	}
+	if dup, err := c.AddShareTasks(ctx, sid, picked, dl); err != nil || dup.Duplicate == "" || len(c.Queue.List()) != 1 {
+		t.Fatal("重复的本机下载", err)
+	}
+	c.CloseShare(sid)
+	if _, err := c.SaveMagnet(ctx, sid); err == nil || len(calls) != 2 {
+		t.Fatal("已关闭的会话不应再提交")
+	}
+}
 
 // 新的网页登录验证失败、用户中途取消，或更换账号后，只清理不用的独立目录。
 func TestXunleiLoginLifetime(t *testing.T) {

@@ -3,16 +3,16 @@
     "LICENSE": "e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052",
     "app/fonts/OFL.txt": "fdd6b18df41e616322e4f0230fcfc0e816a660ce7356c1d0d21a667a244700ec",
     "android/app/src/main/assets/licenses/fonts-OFL.txt": "fdd6b18df41e616322e4f0230fcfc0e816a660ce7356c1d0d21a667a244700ec",
-    "pan/go.mod": "614f05d89710746c293862db57edfd72c050a86cc730d35fdb53001b270d748b",
+    "pan/go.mod": "4037938672e85f0d963e16c98454cda3b91240e76fa3cab3c3b1ef6202d3a5ce",
     "tools/ffmpeg.json": "6031017feffbb030ed78cff43bef2a32d975b384b52713c822bb3977ffe69a75",
     "requirements.txt": "999a85020a44c7c7e8e39029a4f02093094cfad9edda0ef57193fb0db5feeb2d",
     "constraints.txt": "4769985c22426682427d2bbfb6dd10561680dc9c5ca0dcfe757c952a38439f9c",
     "android": "566e1e0df5f6b1d015a24172319912d0029c27688ab5f41c2e3566c5344e4b80"
   },
   "sha256": {
-    "windows": "605003717c27b907e640bab25fa4edc33769bd99f4268a68ac7c3a1dc20e0796",
-    "android": "29ea5ae4781cf8b969a14b0a088628932ad5be9f4eee9a74711568a1b6226d0d",
-    "common": "dec0a47eb781d966d976691ae16f79044922f72e0cd5ddf0c5ffd63f6122e486"
+    "windows": "6f67c53cae791d085da4135f4e98b3d389fc4993f1fc2c02ecdb21e025488a51",
+    "android": "b8bcba141a853e09e17436a5bad07d1ce4d58dcbb46724393b98344d28ea0a10",
+    "common": "b18c68929aa192e7fbab4e7105cd3c1955a49d11d2b2f428c794abe4a8688f6f"
   },
   "windows": {
     "go": [
@@ -31,7 +31,7 @@
       "github.com/anacrolix/multiless@v0.5.0",
       "github.com/anacrolix/stm@v0.5.0",
       "github.com/anacrolix/sync@v0.5.5-0.20251119100342-d78dd1f686f1",
-      "github.com/anacrolix/torrent@v1.64.0",
+      "github.com/anacrolix/torrent@v1.66.2",
       "github.com/anacrolix/upnp@v0.1.4",
       "github.com/andybalholm/brotli@v1.2.1",
       "github.com/bahlo/generic-list-go@v0.2.0",
@@ -372,7 +372,7 @@
       "github.com/anacrolix/multiless@v0.5.0",
       "github.com/anacrolix/stm@v0.5.0",
       "github.com/anacrolix/sync@v0.5.5-0.20251119100342-d78dd1f686f1",
-      "github.com/anacrolix/torrent@v1.64.0",
+      "github.com/anacrolix/torrent@v1.66.2",
       "github.com/anacrolix/upnp@v0.1.4",
       "github.com/andybalholm/brotli@v1.2.1",
       "github.com/bahlo/generic-list-go@v0.2.0",

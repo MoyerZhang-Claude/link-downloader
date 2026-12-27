@@ -88,6 +88,9 @@ class LoginDialog(ui.Dialog):
             browser.close_plain()                   # 正常关闭：浏览器把 Cookie 写回磁盘
             cookies = browser.read_cookies(self.browser)        # 后台无界面地启动一下读出来，读完立即退出
             logged = site_login.has_login(self.site, cookies) if self.site.names else True
+            if logged and self.site.key == 'pixiv.net':
+                self.sig.say.emit('正在向 Pixiv 确认本次登录…')
+                logged = site_login.validate_pixiv_login(self.site, cookies, self.settings)
             n = site_login.save(self.site, cookies, self.browser) if logged else 0
             if n:
                 self.sig.say.emit(f'登录信息保存好了，正在问 {self.site.name} 认不认这个登录…')
@@ -167,6 +170,8 @@ def login(win, site):
     dlg = LoginDialog(win.central, site, win.settings)
     res, got = dlg.exec(), dlg.login
     if res == 'ok' and got.state != login_check.BAD:
+        if site.key == 'pixiv.net':
+            win.drop_pixiv_results(keep_login=True)
         if got.state == login_check.OK:
             win.notify(f'{site.name} 登录成功' + (f'：{got.who}' if got.who else '') + '。登录信息已加密保存', 'ok')
         elif got.detail:
@@ -196,6 +201,8 @@ def logout(win, site, done=None):
         try:
             site_login.logout(site)
         finally:
+            if site.key == 'pixiv.net':
+                win.bridge.ui_call.emit(win.drop_pixiv_results)
             if done:
                 win.bridge.ui_call.emit(done)
     threading.Thread(target=work, daemon=True).start()

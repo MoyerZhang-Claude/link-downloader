@@ -314,6 +314,11 @@ type OpenResult struct {
 // OpenShare 打开分享并列出根目录。pwd 为用户输入的提取码（为空时用链接里自带的）。
 func (c *Core) OpenShare(ctx context.Context, link share.Link, pwd string) (OpenResult, error) {
 	ctx = c.captchaContext(ctx)
+	if link.Provider == share.Xunlei && link.Extra["kind"] == "magnet" {
+		if err := c.torrents.CheckCloudMagnet(link); err != nil {
+			return OpenResult{}, err
+		}
+	}
 	p := c.providers[link.Provider]
 	if p == nil {
 		return OpenResult{}, fmt.Errorf("暂不支持：%s", share.ProviderName(link.Provider))
@@ -505,6 +510,19 @@ func localDir(saveDir, relPath string) string {
 		dir = filepath.Join(dir, fsutil.SanitizeName(part))
 	}
 	return dir
+}
+
+// SaveMagnet 只有在用户确认将整份种子保存到迅雷云盘时才调用，解析、勾选和批量下载都不代为提交。
+func (c *Core) SaveMagnet(ctx context.Context, sid string) (string, error) {
+	s, err := c.session(sid)
+	if err != nil {
+		return "", err
+	}
+	m, ok := s.sess.(*xunlei.Magnet)
+	if !ok {
+		return "", errors.New("请先用迅雷云盘解析磁力链接")
+	}
+	return m.Save(ctx)
 }
 
 // ShareDownloadNote 重新检查分享能否下载（例如刚登录完）。为空表示可以下载。

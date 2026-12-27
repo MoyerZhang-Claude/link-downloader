@@ -309,21 +309,29 @@ class HistoryPage:
         if row.video is None or not self.history:
             return
         video, token = row.video, row.token
-        self._bg(lambda: self._history_of(video), lambda recs: self._show_badge(token, recs), '查询下载记录')
+        request = row._badge_request = object()
+
+        def ready(recs):
+            # 补页后会再查一次；慢盘上，补页前的结果可能反而最后到。
+            if self.rows.get(token) is row and row.video is video and row._badge_request is request:
+                self._show_badge(token, recs)
+        self._bg(lambda: self._history_of(video), ready, '查询下载记录')
 
     def _show_badge(self, token, recs):
         row = self.rows.get(token)
         if row is None:
             return
         row.hist = recs
+        if row.auto_download and row.video.platform == 'Pixiv' and row.state == 'ok' and row.combo is not None:
+            self._autodownload_ready(row)
         badge = row.badge
         if badge is None or not shiboken6.isValid(badge):
             return
-        recs = [h for h in recs if h['exists']]
+        recs = [h for h in recs if h['exists'] or h.get('partial')]
         if not recs:
             badge.hide()
             return
-        qualities = list(dict.fromkeys(h['quality'].replace('] [', ' · ') for h in recs))
+        qualities = list(dict.fromkeys((h.get('partial') or h['quality']).replace('] [', ' · ') for h in recs))
         badge.setText('已下载 ' + '、'.join(qualities[:2]) + (f' 等 {len(qualities)} 个' if len(qualities) > 2 else ''))
         badge.setToolTip('\n'.join(
             f'{datetime.datetime.fromtimestamp(h["ts"]).strftime("%Y-%m-%d %H:%M")}  {h["filepath"]}' for h in recs))

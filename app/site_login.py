@@ -46,6 +46,7 @@ SITES = [Site(key, login_check.SITES[key][0], url, *login_check.SITES[key][1:], 
     ('facebook.com', 'https://www.facebook.com/login', ''),
     ('twitch.tv', 'https://www.twitch.tv/login', ''),
     ('nicovideo.jp', 'https://account.nicovideo.jp/login', ''),
+    ('pixiv.net', 'https://accounts.pixiv.net/login', ''),
     ('weibo.com', 'https://weibo.com/login.php', ''),
     ('xiaohongshu.com', 'https://www.xiaohongshu.com/explore', ''),
     ('douyin.com', 'https://www.douyin.com/', ''),
@@ -171,6 +172,22 @@ def has_login(site, cookies):
     return any(c.get('name') in site.names and c.get('value') and _match(c.get('domain'), site.key) for c in cookies)
 
 
+def validate_pixiv_login(site, cookies, settings):
+    """Pixiv 未登录也会发会话 Cookie。只把本次登录窗口的候选交给网站验证。"""
+    from . import core, pixiv
+    opts = {'quiet': True, 'logger': core._Logger()}
+    if settings.proxy.strip():
+        opts['proxy'] = settings.proxy.strip()
+    with core.yt().YoutubeDL(opts, auto_init=False) as ydl:
+        for cookie in of_site(site, cookies):
+            ydl.cookiejar.set_cookie(_to_cookie(cookie))
+        try:
+            pixiv.verify_login(ydl)
+        except pixiv.PixivLoginRequired:
+            return False
+    return True
+
+
 def browser_of(key):
     """这个网站是用哪个浏览器登录的（以前的版本没有记：那时只有一个配置目录）。没登录过返回空的。"""
     with _lock:
@@ -227,6 +244,12 @@ def refresh(force=False):
                 new = read.get(name) or ()
                 if not site or not of_site(site, new):
                     continue                        # 浏览器里已经没有这个网站的 Cookie（被清掉了）：保留上次的，不清空
+                if key == 'pixiv.net':
+                    # 浏览器中切换账号或成了游客不能覆盖应用已验证的登录。换账号需主动重新登录。
+                    old = login_check.login_cookies(key, secure_store.load_cookies(path_of(key)))
+                    if not old or {c.value for c in old} != {v.get('value') for v in of_site(site, new)
+                                                            if v.get('name') == 'PHPSESSID'}:
+                        continue
                 if site.names and not has_login(site, new) and login_check.login_cookies(key, secure_store.load_cookies(path_of(key))):
                     continue                        # 只是登录的那一条没了：上次的可能还有效，也留着（真的失效了 login_check 会说）
                 save(site, new, name)

@@ -17,7 +17,7 @@ _FLAGS = ('--disable-sync', '--disable-extensions', '--disable-component-update'
 _folders = Path(DATA) / 'xunlei'
 _lock = threading.Lock()
 _READ_SHARE = ('list', 'link', 'stage')
-_READ_DRIVE = ('account', 'saved', 'trash')
+_READ_DRIVE = ('account', 'saved', 'trash', 'magnetList', 'magnetSave', 'magnetFile')
 
 
 def _path(profile):
@@ -43,7 +43,7 @@ def _script(request):
     # 只允许执行随软件安装的脚本。引擎传来的参数始终作为 JSON 数据。
     js = Path(__file__).with_name('xunlei_web.js').read_text(encoding='utf-8')
     params = {key: request[key] for key in ('op', 'shareId', 'pass', 'folder', 'page', 'fileId', 'owner',
-                                             'digest', 'name', 'bytes', 'dir', 'backup')
+                                             'digest', 'name', 'bytes', 'dir', 'backup', 'infoHash', 'taskId', 'path')
               if key in request}
     return f'({js})({json.dumps(params)})'
 

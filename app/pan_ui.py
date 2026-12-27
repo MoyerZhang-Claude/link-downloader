@@ -7,10 +7,11 @@
 import base64
 import logging
 import os
+import re
 from types import SimpleNamespace
 
 import shiboken6
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QProcess, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -502,6 +503,17 @@ class PanCard(Card):
         super().__init__(radius=16)
         self.win, self.engine, self.link = win, win.pan, link
         self.provider = link.get('provider', '')
+        self.is_magnet = (self.provider == 'torrent' and (link.get('extra') or {}).get('kind') == 'magnet'
+                          and link.get('url', '').lower().startswith('magnet:?')
+                          and not any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in link['url']))
+        if (self.is_magnet and win.settings.extra.get('xunlei_magnet_first') is True
+                and re.search(r'[?&]xt=urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})(?:&|$)', link['url'], re.I)):
+            self.provider = 'xunlei'
+        self.magnet_first = None
+        self.magnet_saving = False
+        self.magnet_retry = False
+        self.magnet_status = ''
+        self._opening = 0
         self.state, self.error = 'opening', ''
         self.result, self.session = None, ''
         self.pwd = link.get('pwd') or ''
@@ -533,7 +545,23 @@ class PanCard(Card):
 
     @property
     def key(self):
-        return self.provider, self.link.get('id', '')
+        # 磁力链接切换解析方式时仍是原来那张卡，复制、去重和移除都按原始链接。
+        return self.link.get('provider', ''), self.link.get('id', '')
+
+    @property
+    def cloud_magnet(self):
+        return self.is_magnet and self.provider == 'xunlei'
+
+    @property
+    def can_download(self):
+        return (self.state == 'list' and not self.adding and not self._stage_blocked
+                and not (self.result or {}).get('downloadNote') and (not self.cloud_magnet or bool(self.magnet_status)))
+
+    @property
+    def can_save_magnet(self):
+        return (self.cloud_magnet and self.state == 'list' and bool(self.session) and not self.adding
+                and not self.magnet_retry and not self.magnet_saving and not self.magnet_status
+                and bool((self.result or {}).get('entries')) and bool((self.result.get('downloadNote') or '').strip()))
 
     @property
     def name(self):
@@ -548,25 +576,38 @@ class PanCard(Card):
 
     # ---- 打开分享
     def open(self, pwd=None):
+        if self.adding or self.magnet_saving:
+            return
+        self.close_share()
+        self.magnet_retry = False
+        self.magnet_status = ''
+        self.tree = self.result = None
+        self._stage_timer.stop()
         self._stage_seq += 1
         self._stage_blocked = False
         if pwd is not None:
             self.pwd = pwd
         self.state, self.error = 'opening', ''
         self.render()
-        if self.session:
-            self.engine.call('closeShare', {'sessionId': self.session})
-            self.session = ''
-        self.req = self.engine.call('openShare', {'link': self.link, 'pwd': self.pwd}, self._on_open)
+        self.win._update_res_label()
+        ticket = self._opening
+        link = dict(self.link, provider='xunlei') if self.cloud_magnet else self.link
+        self.req = self.engine.call('openShare', {'link': link, 'pwd': self.pwd},
+                                    lambda res, err: self._on_open(res, err, ticket))
 
-    def _on_open(self, res, err):
-        self.req = None
-        if not shiboken6.isValid(self):
+    def _on_open(self, res, err, ticket):
+        if not shiboken6.isValid(self) or ticket != self._opening:
             if res and res.get('sessionId'):
                 self.engine.call('closeShare', {'sessionId': res['sessionId']})
             return
-        if err:
-            self.state, self.error = 'error', err
+        self.req = None
+        if err or (self.cloud_magnet and error_code(err)):
+            self.state, self.error = 'error', err or '迅雷云盘解析失败，请重新解析'
+        elif self.cloud_magnet and (not res or not (res.get('sessionId') or '').strip()
+                                    or not (res.get('downloadNote') or '').strip() or not res.get('entries')):
+            if res and res.get('sessionId'):
+                self.engine.call('closeShare', {'sessionId': res['sessionId']})
+            self.state, self.error = 'error', '迅雷云盘没有返回完整的磁链预览，请重新解析'
         elif res.get('needPassword'):
             self.state = 'password'
             self.pwd_label = res.get('passwordLabel') or '提取码'
@@ -578,6 +619,10 @@ class PanCard(Card):
         self.win._update_res_label()
 
     def close_share(self):
+        self._opening += 1
+        if self._tree_req:
+            self.engine.cancel(self._tree_req)
+            self._tree_req = None
         if self.req:
             self.engine.cancel(self.req)
             self.req = None
@@ -585,8 +630,129 @@ class PanCard(Card):
             self.engine.call('closeShare', {'sessionId': self.session})
             self.session = ''
 
+    def _other_app(self, choose=False):
+        raw = self.link.get('url', '')
+        url = QUrl(raw)
+        if not self.is_magnet or not url.isValid() or url.scheme() != 'magnet':
+            return
+        if not choose:
+            if not QDesktopServices.openUrl(url):
+                self.win.notify('系统没有默认的磁链应用，可点「其他应用打开」选择磁链工具', 'error')
+            return
+        # 磁链作为一个参数，不经过命令解释器，不修改系统关联。
+        exe, _ = QFileDialog.getOpenFileName(self.win, '选择已安装的磁链工具', os.environ.get('ProgramFiles', ''),
+                                             '应用程序 (*.exe)')
+        if not exe:
+            return
+        if not (os.path.isabs(exe) and exe.lower().endswith('.exe') and os.path.isfile(exe)):
+            self.win.notify('请选择磁链工具的 .exe 程序', 'error')
+            return
+        started, _ = QProcess.startDetached(exe, [raw], os.path.dirname(exe))
+        if not started:
+            self.win.notify('无法打开这个程序，请检查所选的磁链工具', 'error')
+
+    def _magnet_actions(self, menu):
+        menu.addAction(icons.icon('external', c('text2')), '用默认应用打开', lambda: self._other_app())
+        menu.addAction(icons.icon('folder', c('text2')), '选择磁链工具…', lambda: self._other_app(choose=True))
+        menu.addAction(icons.icon('copy', c('text2')), '复制磁力链接',
+                       lambda: QGuiApplication.clipboard().setText(self.link['url']))
+
+    def _magnet_menu(self, button):
+        menu = ui.popup_menu(self.win)
+        self._magnet_actions(menu)
+        menu.exec(button.mapToGlobal(QPoint(0, button.height() + 4)))
+        menu.deleteLater()
+
+    def _switch_magnet(self):
+        if not self.is_magnet or self.adding or self.magnet_saving:
+            return
+        use_default = self.save_dir == self.win.pan_save_dir(self.provider)
+        self.provider = 'torrent' if self.cloud_magnet else 'xunlei'
+        if use_default:
+            self.save_dir = self.win.pan_save_dir(self.provider)
+        self.open()
+
+    def _magnet_routes(self, layout):
+        if not self.is_magnet:
+            return
+        self.route_btn = _button('本机 BT 解析' if self.cloud_magnet else '迅雷云盘解析', self._switch_magnet,
+                                 icon='magnet' if self.cloud_magnet else 'drive_xunlei')
+        layout.addWidget(self.route_btn)
+        other = _button('其他应用打开', icon='external')
+        other.clicked.connect(lambda: self._magnet_menu(other))
+        layout.addWidget(other)
+
+    def _magnet_preference(self, layout):
+        if not self.cloud_magnet:
+            return
+        row = QHBoxLayout()
+        self.magnet_first = QCheckBox('以后优先用迅雷云盘解析磁链')
+        self.magnet_first.setChecked(self.win.settings.extra.get('xunlei_magnet_first') is True)
+        self.magnet_first.clicked.connect(self._set_magnet_first)
+        row.addWidget(self.magnet_first)
+        row.addWidget(_label('只发送磁链特征码，不自动保存', 'meta', wrap=True), 1)
+        layout.addLayout(row)
+
+    def _set_magnet_first(self, enabled):
+        self.win.settings.extra['xunlei_magnet_first'] = enabled
+        self.win._save_settings()
+        for card in self.win.pan_cards.values():
+            if card.magnet_first is not None and shiboken6.isValid(card.magnet_first):
+                card.magnet_first.setChecked(enabled)
+
+    def _save_magnet(self, *, local=None):
+        if not self.cloud_magnet or not self.session or self.magnet_saving or self.magnet_status:
+            return
+        if self.magnet_retry:
+            # 上次可能已经接单。先读清单，只有再次明确点「存到迅雷云盘」才允许写入。
+            self.open()
+            return
+        if not self.can_save_magnet:
+            return
+        session = self.session
+        ticket = self._opening
+        self.magnet_saving = True
+        self.magnet_btn.setEnabled(False)
+        self.dl_btn.setEnabled(False)
+        self.magnet_btn.setText('正在提交…')
+        self.route_btn.setEnabled(False)
+
+        def done(status, err):
+            if not shiboken6.isValid(self) or self._opening != ticket or self.session != session or not self.magnet_saving:
+                return
+            self.req = None
+            self.magnet_saving = False
+            self.route_btn.setEnabled(True)
+            if error_code(err) or status not in ('OK', 'PENDING'):
+                self.magnet_retry = True
+                self.magnet_btn.setText('重新解析')
+                self.magnet_btn.setEnabled(True)
+                self.magnet_note.setText(err or '请先在迅雷云盘核对任务状态，再重新解析')
+                self.win.notify(self.magnet_note.text(), 'error')
+                if error_code(err) in ('login_required', 'login_expired'):
+                    self.win.pan_login('xunlei')  # 登录成功会重新打开所有已显示清单的迅雷卡片
+                elif error_code(err) == 'session_expired':
+                    self.open()
+                return
+            self.magnet_status = status
+            self.magnet_btn.hide()
+            self.magnet_note.setText('已交给迅雷云盘，云端保留整份种子。可以勾选文件下载到本机。')
+            self.result['downloadNote'] = ''
+            self.dl_btn.setText('下载到本机')
+            self.dl_btn.setToolTip('')
+            self._update_summary()
+            self.win._update_res_label()
+            if local is not None:
+                if local == (self.tree.picked(), self.save_dir):
+                    self.download()
+                else:
+                    self.win.notify('已交给迅雷云盘。勾选或保存位置有变化，请确认后再下载到本机')
+
+        self.req = self.engine.call('saveMagnet', {'sessionId': session}, done)
+
     # ---- 界面
     def render(self):
+        self.magnet_first = None
         body = _clear()
         v = QVBoxLayout(body)
         v.setContentsMargins(0, 0, 0, 0)
@@ -611,10 +777,13 @@ class PanCard(Card):
             line.addWidget(PlatformTag(self.name))
             act = QHBoxLayout()
             act.setSpacing(6)
+            self._magnet_routes(act)
             act.addStretch(1)
             if self.state == 'opening':
                 tile.set_busy(True)
-                line.addWidget(_label('正在找种子信息，一般几秒，最多等 3 分钟…' if self.provider == 'torrent' else '正在打开分享…', 'meta'))
+                msg = ('正在用迅雷云盘解析磁力链接…' if self.cloud_magnet else
+                       '正在找种子信息，最多等 3 分钟…' if self.provider == 'torrent' else '正在打开分享…')
+                line.addWidget(_label(msg, 'meta'))
                 line.addStretch(1)
                 col.addLayout(line)
                 col.addStretch(1)
@@ -656,8 +825,13 @@ class PanCard(Card):
                 act.addWidget(_button('移除', self.remove, 'ghost'))
                 if error_code(self.error) == 'proxy':           # 连不上 Mega、PikPak：要开代理
                     act.addWidget(_button('代理设置', lambda: self.win._open_settings('network'), icon='globe'))
-                act.addWidget(_button('重试', lambda: self.open(), icon='refresh'))
-            col.addLayout(act)
+                if self.cloud_magnet and error_code(self.error) in ('login_required', 'login_expired'):
+                    act.addWidget(_button('登录迅雷云盘', lambda: self.win.pan_login('xunlei', self.open), icon='user'))
+                else:
+                    act.addWidget(_button('重试', lambda: self.open(), icon='refresh'))
+            (v if self.is_magnet else col).addLayout(act)
+            if self.state == 'error':
+                self._magnet_preference(v)
         self._set_body(body)
 
     def _render_list(self, v, col):
@@ -681,7 +855,21 @@ class PanCard(Card):
         line.addWidget(ElidedLabel(' · '.join(bits) or '分享是空的', 'meta'), 1)
         col.addLayout(line)
         note = res.get('downloadNote') or ''
-        if note:
+        if self.is_magnet:
+            routes = QHBoxLayout()
+            routes.setSpacing(8)
+            self._magnet_routes(routes)
+            routes.addStretch(1)
+            if self.cloud_magnet:
+                self.magnet_btn = _button('存到迅雷云盘', self._save_magnet, 'primary', icon='cloud')
+                self.magnet_btn.setVisible(bool(note))
+                routes.addWidget(self.magnet_btn)
+                self.magnet_note = _label(note or '已交给迅雷云盘，云端保留整份种子。可以勾选文件下载到本机。', 'meta', wrap=True)
+                v.addWidget(self.magnet_note)
+            v.addLayout(routes)
+            self._magnet_preference(v)
+            col.addStretch(1)
+        elif note:
             nl = QHBoxLayout()
             nl.setSpacing(8)
             ic = QLabel()
@@ -769,13 +957,15 @@ class PanCard(Card):
         more = IconButton('more', '更多', size=34, icon_size=18)
         more.clicked.connect(lambda: self._menu(more.mapToGlobal(QPoint(0, more.height() + 4))))
         foot.addWidget(more)
-        self.dl_btn = _button('下载', self.download, 'primary', icon='download')
+        if self.cloud_magnet and note:
+            self.dl_btn = _button('存云盘并下载', lambda: self.download(save_cloud=True), 'primary', icon='download')
+        else:
+            self.dl_btn = _button('下载到本机' if self.cloud_magnet else '下载', self.download, 'primary', icon='download')
         foot.addWidget(self.dl_btn)
         v.addLayout(foot)
         self._update_folder_btn()
         self._update_summary()
         if note:
-            self.dl_btn.setEnabled(False)
             self.dl_btn.setToolTip(note)
 
     def _fit_tree(self):
@@ -855,8 +1045,10 @@ class PanCard(Card):
         self.sum_label.setText(('已选 ' + '、'.join(parts)) if parts else '还没有选择')
         self.all_box.setChecked(self.tree.all_checked())
         note = (self.result or {}).get('downloadNote')
-        self.dl_btn.setEnabled(bool(picked) and not self.adding and not note and not self._stage_blocked)
-        if self.provider in STAGE_PROVIDERS and not note:
+        self.dl_btn.setEnabled(bool(picked) and (self.can_download or self.can_save_magnet))
+        if self.is_magnet:
+            self.route_btn.setEnabled(not self.adding and not self.magnet_saving)
+        if self.provider in STAGE_PROVIDERS and not note and not self.cloud_magnet:
             self._stage_timer.start()       # 连着勾好几个时只问最后一次
 
     def _ask_stage(self):
@@ -920,8 +1112,11 @@ class PanCard(Card):
         m = ui.popup_menu(self.win)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         url = self.link.get('url', '')
-        m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(self.share_url()))
-        m.addAction(ic('external'), '在浏览器里打开', lambda: os.startfile(url) if url else None)
+        if self.is_magnet:
+            self._magnet_actions(m)
+        else:
+            m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(self.share_url()))
+            m.addAction(ic('external'), '在浏览器里打开', lambda: os.startfile(url) if url else None)
         if self.state == 'list':
             m.addAction(ic('refresh'), '重新读取', lambda: self.open())
         m.addSeparator()
@@ -930,6 +1125,9 @@ class PanCard(Card):
 
     # ---- 登录后重新检查
     def recheck(self):
+        if self.cloud_magnet:
+            self.open()
+            return
         if not self.session:
             self.open()
             return
@@ -949,8 +1147,8 @@ class PanCard(Card):
         self.engine.call('downloadNote', {'sessionId': self.session}, done)
 
     # ---- 下载
-    def download(self, *, repeat=''):
-        if self.tree is None or self.adding or self._stage_blocked:
+    def download(self, *, repeat='', save_cloud=False):
+        if self.tree is None or not (self.can_download or (save_cloud and self.can_save_magnet)):
             return
         picked = self.tree.picked()
         if not picked:
@@ -962,7 +1160,13 @@ class PanCard(Card):
         if self.tree.loading_partly_picked():
             self.win.notify('文件夹还在读取，读完再点下载（只勾了里面一部分时，要读完才知道勾了哪些）', 'error')
             return
+        if save_cloud and self.can_save_magnet:
+            # 只有当前卡片的「存云盘并下载」能写云盘。全局下载和重试均不经过此分支。
+            self._save_magnet(local=(picked, self.save_dir))
+            return
         self.adding = True
+        if self.is_magnet:
+            self.route_btn.setEnabled(False)
         self.dl_btn.setEnabled(False)
         self.add_label.setText('正在添加…')
         res = self.result or {}
@@ -1774,6 +1978,7 @@ class PanMixin:
         self.pan_views = {}          # 批次 ID → 下载页卡片
         self.pan_lines = {}          # 批次 ID → 解析页卡片里的进度行
         self._pan_captchas = set()
+        self._pan_kept_told = set()  # 已经说过「临时文件留在网盘里」的平台，每次打开软件最多各说一次
         self._pan_captcha_open = False
         self.pan.tasks_changed.connect(self._pan_on_tasks)
         self.pan.progress.connect(lambda _: self._pan_refresh_views())
@@ -1797,26 +2002,24 @@ class PanMixin:
         self._pan_refresh_views()
 
     def _pan_cleanup_warning(self, data):
-        name = PROVIDERS.get(data.get('provider'), '网盘')
-        pending, kept = data.get('pending', 0), data.get('retained', 0)
-        hints = []
-        if pending:
-            hints.append(f'{pending} 项暂未清理，稍后自动重试')
-        if kept:
-            hints.append(f'有 {kept} 项无法确认归属，已保留，请在网盘核对')
+        """临时转存的副本这次没清理掉、或者留在了用户的网盘里。发生时说一次，以后不再翻出来：用户自己删了没有，软件不去查"""
+        key = data.get('provider')
+        name, hints = PROVIDERS.get(key, '网盘'), []
+        if data.get('pending'):
+            hints.append(f'{name}有 {data["pending"]} 份临时文件还没清理掉，稍后会自动再试。')
+        if data.get('retained') and key not in self._pan_kept_told:       # 一批文件一个一个下完，每个都会报一次
+            self._pan_kept_told.add(key)
+            other = '或者它默认的保存文件夹' if key == 'pikpak' else ''        # 没转存完就移除的，还没挪过去
+            hints.append(f'下载时用到的临时文件留在{name}的「PanDL临时转存（可删除）」文件夹{other}里，软件不会自动删。不要了可以自己去删，已经删了就不用管。')
         if hints:
-            self.notice.show_notice(f'{name}临时转存' + '。'.join(hints) + '。')
+            self.notice.show_notice(''.join(hints))
 
     def _pan_on_ready(self, data):
         self._pan_receipts.clear()
         if self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
-        warnings = [data.get('loginWarning')]
-        cleanup = data.get('cleanup') or {}
-        if cleanup.get('pending') or cleanup.get('retained'):
-            warnings.append(f'网盘临时转存待清理 {cleanup.get("pending", 0)} 项，累计保留 {cleanup.get("retained", 0)} 项。请在网盘核对。')
-        if any(warnings):
-            self.notice.show_notice('  '.join(filter(None, warnings)))
+        if data.get('loginWarning'):
+            self.notice.show_notice(data['loginWarning'])
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False) and str(b.id) not in self._cloud_flags:
@@ -1852,7 +2055,7 @@ class PanMixin:
         size = sum(max(0, e.get('size') or 0) for e in files)
         bits = [f'{dirs} 个文件夹' if dirs else '', f'{len(files)} 个文件' if files else '', fmt_bytes(size) if size else '']
         title = res.get('title') or (entries[0]['name'] if entries else card.link.get('url', ''))
-        self._record_parse(PAN, f'pan:{card.provider}:{card.link.get("id", "")}', title, card.name, '', card.share_url(),
+        self._record_parse(PAN, f'pan:{card.key[0]}:{card.key[1]}', title, card.name, '', card.share_url(),
                            ' · '.join(b for b in bits if b), len(entries), size)
 
     # ---- 解析页

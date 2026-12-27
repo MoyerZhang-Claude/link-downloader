@@ -26,6 +26,7 @@ SITES = {
     'facebook.com': ('Facebook', ('facebook.com',), ('c_user',)),
     'twitch.tv': ('Twitch', ('twitch.tv',), ('auth-token',)),
     'nicovideo.jp': ('niconico', ('nicovideo.jp',), ('user_session',)),
+    'pixiv.net': ('Pixiv', ('pixiv.net',), ('PHPSESSID',)),
     'weibo.com': ('微博', ('weibo.com', 'weibo.cn', 'sina.com.cn'), ('SUB',)),
     'xiaohongshu.com': ('小红书', ('xiaohongshu.com',), ('web_session',)),
     'douyin.com': ('抖音', ('douyin.com',), ('sessionid',)),
@@ -36,7 +37,7 @@ SITES = {
 }
 # 不用登录、或者没有单独处理登录的网站：只是为了说话时用它的名字
 _NAMES = {'kuaishou.com': '快手', 'pinterest.com': 'Pinterest', 'threads.net': 'Threads', 'threads.com': 'Threads', 'zhihu.com': '知乎',
-          'baidu.com': '百度', 'ixigua.com': '西瓜视频', 'acfun.cn': 'AcFun', 'dailymotion.com': 'Dailymotion', 'pixiv.net': 'pixiv',
+          'baidu.com': '百度', 'ixigua.com': '西瓜视频', 'acfun.cn': 'AcFun', 'dailymotion.com': 'Dailymotion',
           'soundcloud.com': 'SoundCloud', 'google.com': '谷歌', 'bsky.app': 'Bluesky', 'tumblr.com': 'Tumblr', 'qq.com': 'QQ'}
 _SHORT = {'youtu.be': 'youtube.com', 'b23.tv': 'bilibili.com', 'bili2233.cn': 'bilibili.com', 'bilibili.tv': 'bilibili.com',
           'fb.watch': 'facebook.com', 'redd.it': 'reddit.com', 't.co': 'x.com', 't.cn': 'weibo.com',
@@ -241,6 +242,15 @@ def _yuanbao(net):
     return BAD if code == 401 and d.get('error') else OK if code == 200 and d and not d.get('error') else SAVED
 
 
+def _pixiv(net):
+    from .pixiv import PixivLoginRequired, verify_login
+    try:
+        verify_login(net.ydl)
+    except PixivLoginRequired:
+        return BAD
+    return OK
+
+
 def _bilibili(_net):
     from . import bilibili
     info = bilibili.account_info(TIMEOUT)
@@ -249,7 +259,7 @@ def _bilibili(_net):
 
 _ASK = {'youtube.com': _youtube, 'x.com': _x, 'tiktok.com': _tiktok, 'instagram.com': _instagram, 'vimeo.com': _vimeo,
         'facebook.com': _facebook, 'twitch.tv': _twitch, 'weibo.com': _weibo, 'xiaohongshu.com': _xiaohongshu,
-        'tencent.com': _yuanbao, 'bilibili.com': _bilibili}
+        'tencent.com': _yuanbao, 'bilibili.com': _bilibili, 'pixiv.net': _pixiv}
 
 _cache = {}             # 主域名 -> (登录信息的指纹, Login)
 _locks = {}

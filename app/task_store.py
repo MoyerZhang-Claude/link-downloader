@@ -35,6 +35,7 @@ _INFO = _MEDIA | set(core._IDENTITY_KEYS) | set("""
     season_number episode_number track artist album chapter_number section_start section_end
 """.split())
 _HEADERS = {'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'accept-encoding', 'range', 'connection'}
+_BOOK = {'kind', 'id', 'count', 'total', 'series_id', 'series_title', 'is_concluded'}
 
 
 def _clean(value, allowed=_MEDIA):
@@ -61,6 +62,12 @@ def _clean(value, allowed=_MEDIA):
 def slim_info(info, option):
     """这个任务续传需要的视频信息（不含 Cookie）。"""
     out = _clean({k: v for k, v in info.items() if k != 'automatic_captions'}, _INFO)
+    if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
+        # 重启后仍须核对解析时的账号。只保留重读书目需要的字段，不保存正文或登录凭据。
+        if isinstance(info.get('vd_pixiv_uid'), str):
+            out['vd_pixiv_uid'] = info['vd_pixiv_uid']
+        if core.is_novel(info):
+            out['vd_novel'] = _clean(info['vd_novel'], _BOOK)
     ids = {fid for fid, _ in option.streams or []}
     formats = info.get('formats') or []
     keep = [f for f in formats if f.get('format_id') in ids] or formats
@@ -89,7 +96,7 @@ def _snapshot(tasks):
         failed = t.status == core.FAILED
         info = slim[1]
         refresh = t.refresh_source
-        if failed and t.option.kind != 'gallery' and info.get('webpage_url') and not core._sniffed(info):
+        if failed and t.option.kind not in ('gallery', 'text') and info.get('webpage_url') and not core._sniffed(info):
             # 网站的临时地址可能过期。重试才请求原页，直链仍可按原地址续传。
             if info['webpage_url'] != info.get('url') and not any(
                     f.get('url') == info['webpage_url'] for f in info.get('formats', ())):

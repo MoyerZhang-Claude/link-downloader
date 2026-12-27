@@ -8,6 +8,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #define AppName "链接解析下载器"
 ; exe 用英文名：exe 文件名是中文时，部分电脑一启动约 5 秒就闪退（GitHub #5、#21），改成英文就好。
 ; 快捷方式、开始菜单、卸载列表里显示的名字照旧是 AppName（中文）
@@ -63,7 +66,9 @@ MinVersion=10.0
 ; 由发起更新的程序自己保存任务、退出。不能按文件名终止其他副本或播放器。
 CloseApplications=no
 RestartApplications=no
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoProductName={#AppName}
 #ifdef BuildStamp
 VersionInfoDescription={#AppName} {#BuildStamp}

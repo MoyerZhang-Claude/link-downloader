@@ -90,7 +90,7 @@ func main() {
 	c.Start()
 	s := &server{core: c, out: out, inflight: map[int64]context.CancelFunc{}}
 	s.base, s.stop = context.WithCancel(context.Background())
-	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning, "cleanup": c.Queue.CleanupCounts()}})
+	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning}})
 
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	for {
@@ -322,6 +322,9 @@ var methods = map[string]method{
 	}},
 	"openShare": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.OpenShare(ctx, p.Link, p.Pwd)
+	}},
+	"saveMagnet": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+		return s.core.SaveMagnet(ctx, p.SessionID)
 	}},
 	"listDir": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.ListShareDir(ctx, p.SessionID, p.DirID)
@@ -562,6 +565,7 @@ type bridge struct {
 	listProg map[string]core.ListProgress     // 文件夹 → 读取进度（只留最新的）
 	scanProg map[string]telegram.ScanProgress // Telegram 频道的分类 → 扫描进度（只留最新的）
 	captcha  bool
+	cleanup  []queue.CleanupWarning // 跟在这一批任务后面发：手机上新的提示直接换掉旧的，先发就被「下载完成」盖掉了
 	wake     chan struct{}
 	quit     chan struct{}
 	done     chan struct{}
@@ -603,9 +607,9 @@ func (b *bridge) signal() {
 func (b *bridge) flush() {
 	b.mu.Lock()
 	changed := tasksChanged{Updated: b.updated, Removed: b.removed}
-	progress, addProg, listProg, scanProg, captcha := b.progress, b.addProg, b.listProg, b.scanProg, b.captcha
+	progress, addProg, listProg, scanProg, captcha, cleanup := b.progress, b.addProg, b.listProg, b.scanProg, b.captcha, b.cleanup
 	b.index, b.gone = map[string]int{}, map[string]bool{}
-	b.updated, b.removed, b.progress, b.addProg, b.listProg, b.scanProg, b.captcha = nil, nil, nil, nil, nil, nil, false
+	b.updated, b.removed, b.progress, b.addProg, b.listProg, b.scanProg, b.captcha, b.cleanup = nil, nil, nil, nil, nil, nil, false, nil
 	b.mu.Unlock()
 	if len(changed.Updated) > 0 || len(changed.Removed) > 0 {
 		if changed.Updated == nil {
@@ -630,6 +634,9 @@ func (b *bridge) flush() {
 	}
 	if captcha {
 		b.out.send(event{Event: "captcha"})
+	}
+	for _, w := range cleanup {
+		b.out.send(event{Event: "cleanupWarning", Data: w})
 	}
 }
 
@@ -716,7 +723,10 @@ func (b *bridge) XunleiWeb(q xunlei.Request) {
 }
 
 func (b *bridge) CleanupWarning(w queue.CleanupWarning) {
-	b.out.send(event{Event: "cleanupWarning", Data: w})
+	b.mu.Lock()
+	b.cleanup = append(b.cleanup, w)
+	b.mu.Unlock()
+	b.signal()
 }
 
 func (b *bridge) CaptchaAsked() {

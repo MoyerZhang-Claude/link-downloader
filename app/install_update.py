@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import fsutil, proc_job
+from . import VERSION_PATTERN, fsutil, proc_job, version_key
 
 APP_ID = '{6F1E3C5A-8B2D-4C7E-9A41-2D5B7E0C9F13}'
 _HEADER = b'Inno Setup Uninstall Log (b) 64-bit'
@@ -76,13 +76,9 @@ def launch(path, digest):
 
 
 # 各版自己的运行库、换入口时留的旧程序。版本号后面那几位是指纹，.old 是正在删的
-_RUNTIME = re.compile(r'_internal-(\d+(?:\.\d+)*)(?:\.old)?')
-_ENTRY = re.compile(r'LinkDownloader\.previous-(\d+(?:\.\d+)*)(?:-[0-9a-f]{8})?\.exe', re.I)
+_RUNTIME = re.compile(rf'_internal-({VERSION_PATTERN})(?:\.old)?')
+_ENTRY = re.compile(rf'LinkDownloader\.previous-({VERSION_PATTERN})(?:-[0-9a-f]{{8}})?\.exe', re.I)
 _OURS = ('linkdownloader.exe', 'linkdownloadermcp.exe', '链接解析下载器.exe')
-
-
-def _number(version):
-    return tuple(map(int, version.split('.')))
 
 
 def _writable(func, path, _exc):
@@ -154,7 +150,7 @@ def drop_old():
     if root is None:
         return 0
     from . import APP_VERSION
-    now, count, runtime = _number(APP_VERSION), 0, root / f'_internal-{APP_VERSION}'
+    now, count, runtime = version_key(APP_VERSION), 0, root / f'_internal-{APP_VERSION}'
     try:
         if not os.path.samefile(runtime, sys._MEIPASS) or not _helper_moved_on(root, runtime):
             return 0
@@ -162,13 +158,13 @@ def drop_old():
         return 0
     for path in root.glob('LinkDownloader.previous-*.exe'):
         found = _ENTRY.fullmatch(path.name)
-        if found and _number(found[1]) <= now and not _link(path):
+        if found and version_key(found[1]) <= now and not _link(path):
             with contextlib.suppress(OSError):
                 path.chmod(stat.S_IWRITE)
                 path.unlink()
     for path in root.glob('_internal-*'):
         found = _RUNTIME.fullmatch(path.name)
-        if found and _number(found[1]) < now and path.is_dir() and not _link(path):
+        if found and version_key(found[1]) < now and path.is_dir() and not _link(path):
             with contextlib.suppress(OSError):
                 _drop(path, path if path.suffix == '.old' else path.with_name(path.name + '.old'))
                 count += 1

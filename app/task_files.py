@@ -24,7 +24,9 @@ def _move_new(source, dest):
 
 def output_template(task, s, now_name):
     """输出文件名模板（完整路径，yt-dlp 格式）：下载目录 [/平台[/作者]]/文件名模板"""
-    tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', task.tag.replace('%', '%%'))
+    # Pixiv 的「选页 · 1/3 张」只用于显示。斜杠不能进入路径，选页和整部也要使用同一作品目录。
+    tag = task.option.tag if task.video.info.get('extractor_key') == 'Pixiv' and task.option.kind == 'gallery' else task.tag
+    tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', tag.replace('%', '%%'))
     if task.live:
         # yt-dlp 会在标题后面加上现在的时间，但是只到分钟，标题太长时还会被截掉，再录一次就和上次的重名：自己加
         tmpl = re.sub(r'%\(title\)(\.\d+s)', lambda m: f'%(vd_title){m.group(1)} {task.began or now_name()}', tmpl)
@@ -287,8 +289,8 @@ class TaskFiles:
             os.mkdir(folder)
             self._subdirs[folder] = signature(folder, True)
 
-    def publish(self, task, original):
-        """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。"""
+    def publish(self, task, original, rename=''):
+        """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。rename：成品换成这个名字（不带扩展名）"""
         folder, name = os.path.split(original)
         stem = os.path.splitext(name)[0]
         root = os.path.dirname(folder)
@@ -307,7 +309,7 @@ class TaskFiles:
             if dest != root:
                 os.makedirs(dest, exist_ok=True)
             self.check(p)
-            parts[p] = (os.path.join(dest, stem), leaf[len(stem):], self._files[p])
+            parts[p] = (os.path.join(dest, rename or stem), leaf[len(stem):], self._files[p])
         if task.filepath not in parts:
             raise OSError('没有找到本次下载的成品')
         with _publish_lock:

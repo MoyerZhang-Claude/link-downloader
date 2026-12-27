@@ -3,11 +3,14 @@
 async function readXunlei(request) {
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (location.origin !== "https://pan.xunlei.com") return {error: "origin"};
-    const {op, shareId, pass, folder, page, fileId, owner, name, bytes, digest, dir, backup} = request;
+    const {op, shareId, pass, folder, page, fileId, owner, name, bytes, digest, dir, backup, infoHash, taskId, path} = request;
+    const magnet = ["magnetList", "magnetSave", "magnetFile"].includes(op);
+    if (magnet && location.pathname !== "/") return {error:"origin"};
     const sharePage = ["list", "link", "stage"].includes(op);
     if (sharePage && location.pathname.replace(/\/$/, "") !== "/s/" + shareId)
         return {error: "origin"};
-    if (!sharePage && !["account", "saved", "trash"].includes(op)) return {error: "operation"};
+    if (magnet && (typeof infoHash !== "string" || !/^[0-9a-f]{40}$/.test(infoHash))) return {error:"operation"};
+    if (!sharePage && !magnet && !["account", "saved", "trash"].includes(op)) return {error: "operation"};
     let store;
     for (let n = 0; n < 100; n++) {
         store = window.$nuxt?.$store;
@@ -115,6 +118,207 @@ async function readXunlei(request) {
         return {status:"OK"};
     }
 
+    // 磁力链接只传 BTIH。用官网的解析、云添加和传输列表，不把 Tracker、站点密钥交给云盘。
+    const magnetURL = "magnet:?xt=urn:btih:" + infoHash;
+    const magnetDir = "PanDL磁力下载";
+    const validPart = s => typeof s === "string" && s.length <= 1024 && !!s.trim() &&
+        s !== "." && s !== ".." && !/[\\/\x00-\x1f\x7f]/.test(s);
+    const validHash = s => typeof s === "string" && /^[a-f0-9]{40}$/i.test(s);
+    const owned = f => validID(f?.id) && String(f.user_id) === owner && !f.trashed && !f.space;
+    async function previewMagnet() {
+        const data = await store.dispatch("drive/getFilesFromUrls", {urls:magnetURL, with:["file_category"]});
+        const top = data?.list?.resources;
+        if (!signedIn()) return {error:"login"};
+        if (data?.list?.next_page_token || !Array.isArray(top) || top.length !== 1 ||
+            top[0]?.meta?.bt_infohash?.toLowerCase() !== infoHash) return {error:"magnet"};
+        const files = [];
+        let total = 0;
+        function walk(item, parent, depth) {
+            if (!validPart(item?.name) || depth > 64 || files.length >= 10000) return false;
+            const full = parent ? parent + "/" + item.name : item.name;
+            if (full.length > 4096) return false;
+            if (item.is_dir) {
+                const sub = item.dir?.resources;
+                return !item.dir?.next_page_token && Array.isArray(sub) && sub.length &&
+                    sub.every(child => walk(child, full, depth+1));
+            }
+            const size = String(item.file_size ?? "");
+            if (!/^\d{1,19}$/.test(size) || !Number.isSafeInteger(Number(size))) return false;
+            files.push({path:full, size, digest:validHash(item.meta?.hash) ? item.meta.hash : ""});
+            total += Number(size);
+            return true;
+        }
+        const root = top[0];
+        if (!walk(root, "", 1) || !files.length || !Number.isSafeInteger(total) ||
+            Number(root.file_count) !== files.length || Number(root.file_size) !== total) return {error:"magnet"};
+        return {status:"OK", title:root.name, files};
+    }
+
+    // 云下载是用户主动保留的文件。只在专用目录操作，绝不使用临时转存和回收接口。
+    async function magnetFolder(create) {
+        const dirs = (await children("", true)).filter(f => f.name === magnetDir);
+        if (!dirs.length && !create) return null;
+        let folder = dirs[0];
+        if (!dirs.length && create && signedIn()) {
+            const made = await store.dispatch("drive/addNewFolder", {parentId:"", name:magnetDir, space:""});
+            folder = made?.file;
+        }
+        return dirs.length <= 1 && owned(folder) && folder.kind === "drive#folder" && folder.name === magnetDir &&
+            (!folder.parent_id || folder.parent_id === "0") && signedIn() ? folder.id : "";
+    }
+
+    const sameTask = t => owned(t) && t.type === "offline" && t.params?.url?.toLowerCase() === magnetURL;
+    const running = t => t.phase === "PHASE_TYPE_PENDING" || t.phase === "PHASE_TYPE_RUNNING";
+
+    // 官网 getTasks 返回本页未完成的任务，把所有分页累加到 drive.tasks.list。
+    // 中途刷新、游标卡住、任务缺失时都不能把不完整的列表当成“从没交过”。
+    async function existingMagnet(parent, entries) {
+        const incomplete = {error:"magnetHistory"};
+        const conflict = {error:"magnetConflict"};
+        const drive = store.state.drive, tokens = new Set(), ids = [];
+        if (entries.length > 1) return conflict;
+        for (let i=0; i<100; i++) {
+            const before = drive.tasks;
+            const active = await store.dispatch("drive/getTasks", {refresh:i===0, limit:100, phaseCheck:false});
+            const page = drive.tasks;
+            if (!signedIn()) return {error:"login"};
+            if (!Array.isArray(active) || !Array.isArray(page?.list) || before === page ||
+                typeof page.pageToken !== "string" || page.list.length < ids.length ||
+                page.pageToken && page.list.length === ids.length) return incomplete;
+            const tasks = page.list.map(x => typeof x === "string" ? drive.all[x] : x);
+            if (ids.some((id,j) => id !== tasks[j]?.id)) return incomplete;
+            for (const t of tasks.slice(ids.length)) {
+                if (!validID(t?.id) || !t.phase || !t.type) return incomplete;
+                ids.push(t.id);
+                if (t.type === "offline" && running(t) && (!t.params?.url || !owned(t))) return incomplete;
+                if (!sameTask(t)) continue;
+                const root = entries[0];
+                if (owned(root) && root.id === t.file_id && root.parent_id === parent) {
+                    if (t.phase === "PHASE_TYPE_COMPLETE") return {status:"OK", taskId:t.id};
+                    if (running(t)) return {status:"PENDING", taskId:t.id};
+                }
+                if (running(t)) return conflict;
+            }
+            if (!page.pageToken) return entries.length ? conflict : null;
+            if (tokens.has(page.pageToken)) return incomplete;
+            tokens.add(page.pageToken);
+        }
+        return incomplete;
+    }
+    function urlDialog(v) {
+        const tag = v?.$options?._componentTag;
+        if (tag === "FileUrlDialog") return {desktop:v};
+        if (tag === "HomeTransferActions" && typeof v.openAdd === "function") return {mobile:v};
+        for (const child of v?.$children || []) {
+            const box = urlDialog(child);
+            if (box) return box;
+        }
+    }
+    // 移动版只有点开云添加才会加载表单。它从当前目录读取保存位置，完成事件也不同。
+    async function submitMobile(actions, parent) {
+        if (actions.$store !== store || actions.selecting || actions.addLoading ||
+            !await actions.openAdd() || !signedIn()) return {error:"operation"};
+        const form = actions.$refs?.urlUploadButton;
+        if (!form || form.$store !== store || typeof form.onUpload !== "function" || typeof form.$once !== "function" ||
+            form.isInSafebox || form.isLoading || form.uploadUrls || form.unionId) return {error:"operation"};
+        const result = await store.dispatch("drive/getFiles", {parent_id:parent, page_token:"", limit:20});
+        if (result !== "success" || store.state.drive.parentId !== parent || !signedIn()) return {error:"operation"};
+        form.uploadUrls = magnetURL;
+        if (form.uploadUrls !== magnetURL || actions.$refs.urlUploadButton !== form ||
+            form.isInSafebox || form.isLoading || form.unionId || !signedIn()) return {error:"operation"};
+        let done = false, job;
+        form.$once("upload", (results, ok) => {
+            if (ok && results?.length === 1 && results[0]?.upload_type === "UPLOAD_TYPE_URL") job = results[0].task;
+            done = true;
+        });
+        submitted = true;
+        await form.onUpload();
+        for (let n=0; !done && n<100 && signedIn(); ++n) await wait(200);
+        return {job};
+    }
+    async function submitDesktop(dialog, parent) {
+        let job;
+        dialog.$once("ok", (links, results) => {
+            if (links?.length === 1 && links[0] === magnetURL && results?.length === 1 &&
+                results[0]?.upload_type === "UPLOAD_TYPE_URL") job = results[0].task;
+        });
+        dialog.parentId = parent;
+        dialog.val = magnetURL;
+        if (!signedIn() || dialog.parentId !== parent || dialog.val !== magnetURL) return {error:"operation"};
+        submitted = true;
+        await dialog.handleOk();
+        return {job};
+    }
+    async function addMagnet() {
+        if (!validPart(name)) return {error:"operation"};
+        // 先查再写。回执丢失、切换设备或网页表单暂时不可用时也能复用已核对的同一份任务。
+        let parent = await magnetFolder(false);
+        if (parent === "") return {error:"magnetConflict"};
+        const entries = parent ? (await children(parent)).filter(f => f.name === name) : [];
+        const existing = await existingMagnet(parent, entries);
+        if (existing) return existing;
+        // 调用官网自身的「新建离线链接任务」，由网页检查账号、权限和额度。登录页不接收数据。
+        let entry;
+        for (let i=0; i<60 && !entry; i++) {
+            entry = urlDialog(window.$nuxt);
+            if (!entry) await wait(100);
+        }
+        const dialog = entry?.desktop;
+        if (!entry || !signedIn() || dialog && (dialog.filetype === "link" || dialog.isInSafebox ||
+            typeof dialog.handleOk !== "function" || typeof dialog.$once !== "function")) return {error:"operation"};
+        if (!parent) parent = await magnetFolder(true);
+        if (!parent || (await children(parent)).some(f => f.name === name)) return {error:"magnetConflict"};
+        const {job,error} = dialog ? await submitDesktop(dialog, parent) : await submitMobile(entry.mobile, parent);
+        if (error) return {error};
+        if (!signedIn() || !owned(job) || job.type !== "offline") return {error:"magnetPending"};
+        // 官网最初回执中可能没有 file_id、url。只对照本次任务编号查询，等网址和账号均可核实。
+        for (let n=0; n<6; n++) {
+            if (n) await wait(700);
+            if (!signedIn()) break;
+            const t = await store.dispatch("drive/getTaskInfo", job.id);
+            if (t?.id !== job.id || !owned(t) || !signedIn()) break;
+            if (t.phase === "PHASE_TYPE_ERROR") return {error:"magnetFailed"};
+            if (sameTask(t)) {
+                if (running(t)) return {status:"PENDING",taskId:t.id};
+                if (t.phase === "PHASE_TYPE_COMPLETE") return {status:"OK",taskId:t.id};
+            }
+        }
+        return {error:"magnetPending"};
+    }
+
+    async function readMagnetFile() {
+        const parts = typeof path === "string" ? path.split("/") : [];
+        if (!validID(taskId) || !parts.length || parts.length > 64 || !parts.every(validPart) ||
+            !/^\d{1,19}$/.test(bytes) || (digest && !validHash(digest))) return {error:"operation"};
+        const task = await store.dispatch("drive/getTaskInfo", taskId);
+        if (!signedIn() || task?.id !== taskId || !sameTask(task)) return {error:"changed"};
+        if (running(task)) return {status:"PENDING"};
+        if (task.phase !== "PHASE_TYPE_COMPLETE" || !validID(task.file_id)) return {error:"magnetFailed"};
+        let parent = await magnetFolder(false);
+        if (!parent) return {error:"changed"};
+        for (let i=0; i<parts.length; ++i) {
+            const found = (await children(parent)).filter(f => f.name === parts[i]);
+            const f = found[0];
+            if (found.length !== 1 || !owned(f) || f.parent_id !== parent ||
+                (!i && f.id !== task.file_id) || !signedIn()) return {error:"changed"};
+            if (i !== parts.length-1) {
+                if (f.kind !== "drive#folder" || f.id === parent) return {error:"changed"};
+                parent = f.id;
+                continue;
+            }
+            if (f.kind !== "drive#file" || String(f.size) !== bytes) return {error:"changed"};
+            const own = await ownFile(f.id);
+            const file = own?.file;
+            if (!own || ![own.entry,file].every(v => v.parent_id === parent && v.name === f.name &&
+                v.kind === "drive#file" && String(v.size) === bytes) ||
+                file.params?.task_id !== taskId || !validHash(file.hash) || (digest && !sameHash(file)) ||
+                !signedIn()) return {error:"changed"};
+            if (!file.web_content_link) return {error:"noLink"};
+            return {status:"OK",url:file.web_content_link,digest:file.hash};
+        }
+        return {error:"changed"};
+    }
+
     let submitted = false;
     async function stageCopy(file, root) {
         if (file.id !== fileId || !matches(file) || !sameHash(file)) return {error:"changed"};
@@ -159,6 +363,9 @@ async function readXunlei(request) {
     }
 
     try {
+        if (op === "magnetList") return await previewMagnet();
+        if (op === "magnetSave") return await addMagnet();
+        if (op === "magnetFile") return await readMagnetFile();
         if (op === "saved" || op === "trash") return await useCopy();
         const common = {share_id: shareId, limit: 100, scene: "NORMAL"};
         const root = await store.dispatch("share/getShare", {params: {
@@ -190,6 +397,11 @@ async function readXunlei(request) {
         return {status: "OK", file: project(f), digest: f.hash || "", url};
     } catch (e) {
         const kind = e?.error || e?.response?.data?.error;
+        if (op === "magnetSave" && submitted) {
+            if (kind === "task_create_count_limit") return {error:"quota"};
+            if (kind === "file_space_not_enough") return {error:"space"};
+            return {error:"magnetPending"};
+        }
         if (submitted && !(typeof kind === "string" && /space_not_enough|quota_exceeded|space_insufficient/.test(kind)))
             return {error: "restore"};
         if (kind === "unauthenticated" || kind === "invalid_token") return {error: "login"};
