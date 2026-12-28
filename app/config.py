@@ -98,7 +98,39 @@ def data_root():
 ROOT = app_root()
 DATA = data_root()
 CONFIG_PATH = os.path.join(DATA, 'config.json')
-DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser('~'), 'Downloads', '链接解析下载器')
+
+
+def downloads_folder():
+    fallback = os.path.join(os.path.expanduser('~'), 'Downloads')
+    if sys.platform != 'win32':
+        return fallback
+
+    import ctypes
+    from uuid import UUID
+
+    # FOLDERID_Downloads。flags 为 0 时读取当前用户重定向后的目录。
+    folder_id = UUID('374DE290-123F-4565-9164-39C4925E467B').bytes_le
+    path = ctypes.c_wchar_p()
+    try:
+        get_path = ctypes.WinDLL('shell32').SHGetKnownFolderPath
+        get_path.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_wchar_p))
+        get_path.restype = ctypes.c_long
+        free = ctypes.WinDLL('ole32').CoTaskMemFree
+        free.argtypes = (ctypes.c_void_p,)
+        free.restype = None
+        try:
+            if get_path(folder_id, 0, None, ctypes.byref(path)) == 0 and path.value:
+                return path.value
+        finally:
+            free(path)
+    except (AttributeError, OSError):
+        pass
+    return fallback
+
+
+_LEGACY_DOWNLOAD_DIR = os.path.join(os.path.expanduser('~'), 'Downloads', '链接解析下载器')
+DEFAULT_DOWNLOAD_DIR = os.path.join(downloads_folder(), '链接解析下载器')
 
 # 2.1 之前这些数据放在程序文件夹里
 LEGACY_ITEMS = ('config.json', 'history.db', 'history.db-wal', 'history.db-shm', 'tasks.json', 'cookies', 'avatar')
@@ -317,6 +349,12 @@ class Settings:
             setattr(s, k, v)
         if broken:
             preserve_broken(CONFIG_PATH)
+        # 旧版保存了默认路径。只跟随上次的默认值，保留用户另选的目录。
+        if sys.platform == 'win32':
+            previous = s.extra.get('default_download_dir', _LEGACY_DOWNLOAD_DIR)
+            if s.download_dir == previous:
+                s.download_dir = DEFAULT_DOWNLOAD_DIR
+            s.extra['default_download_dir'] = DEFAULT_DOWNLOAD_DIR
         s.recent_dirs = recent_folders(s.recent_dirs)
         if data and 'tour_shown' not in data:     # 从旧版升级的老用户：不弹新手引导
             s.tour_shown = True
