@@ -780,6 +780,7 @@ class FastDownloader:
         self._pace = Pace()
         self._best = self._try_at = 0.0         # 平常最快的时候一条一秒多少；都慢下来以后，下次什么时候换一遍试试
         self._gap, self._tried, self._try_done = TRY_GAP, 0.0, 0        # 隔多久；上次是什么时候换的、那时一共下了多少
+        self._try_before = 0.0         # 这一轮只换在这个时间点或更早开始的连接
         self._samples = collections.deque()   # (时间, 累计字节) 用来算速度
         self._last_report = 0.0
         self._last_save = 0.0
@@ -1266,11 +1267,14 @@ class FastDownloader:
             self._best, self._gap = max(usual, self._best), TRY_GAP
         elif not slow and not warming and speed < self.slow_bps and self._pace.crawling(speed, left, age, self._best):
             # 大家都比以前慢得多：也许是网慢了，也许是每条都被卡住了。隔一阵子每条都换一次试试；换完一下子多了很多，说明新开的能快，接着换
-            if self.done - self._try_done >= max(self._best / 2, 4 * speed * self._live * (now - self._tried)):
+            improved = self.done - self._try_done >= max(self._best / 2, 4 * speed * self._live * (now - self._tried))
+            if improved:
                 self._try_at, self._gap = now, TRY_GAP
             if now >= self._try_at:
                 self._tried, self._try_done, self._try_at, self._gap = now, self.done, now + self._gap, min(2 * self._gap, 6 * TRY_GAP)
-            slow = s.fetch_start < self._tried
+                # 各条连接不是同时量完的：这次测速期间已经换过的，就算这轮试过了。换完确实变快时，立刻接着试其余的。
+                self._try_before = now if improved else s.mark
+            slow = s.fetch_start <= self._try_before
         self._pace.add(size, now - s.mark, 4 if s.hold > SPARE_WAIT and not s.seen else 1)      # 刚换过来的还这么慢：现在就是这个速度，记重一点，别的不用再试
         if not slow:
             s.hold = SPARE_WAIT         # 换好了，以后照常看。不还原的话越换越迟钝，要看一分多钟才下结论

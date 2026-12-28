@@ -208,6 +208,34 @@ class StallDirectTest(unittest.TestCase):
         self.assertTrue(got == self.DATA)
         self.assertGreater(dl.switches, 0)
 
+    def test_staggered_reconnect_counts_toward_network_retry(self):
+        """前几条在最后一条测速期间已经换过：等到下一轮再试，除非换完以后确实快起来了。"""
+        def segment(started, hold):
+            seg = fastdl._Seg(0, len(self.DATA))
+            seg.busy = True
+            seg.fetch_start = seg.first = seg.mark = started
+            seg.hold = hold
+            return seg
+
+        def check(dl, seg, now):
+            seg.recv += round(20 * KB * (now - seg.mark))
+            return dl._crawls(seg, now)
+
+        with mock.patch.object(fastdl, 'SPARE_WAIT', 0.4):
+            for improved in (False, True):
+                with self.subTest(improved=improved):
+                    dl = fastdl.FastDownloader(['http://127.0.0.1/'], {}, None, _urlopen, connections=4)
+                    dl._best, dl._live = 1024 * KB, 4
+                    dl._pace.add(20 * KB, 1, 16)
+                    # 11 秒开始整轮试探：10 秒开始测速的这条、之前就开着的要换；10.8 秒已经换过的不要再换。
+                    self.assertTrue(check(dl, segment(10, 0.8), 11))
+                    self.assertTrue(check(dl, segment(9, 0.8), 11))
+                    recent = segment(10.8, 1.6)
+                    self.assertFalse(check(dl, recent, 12.5))
+                    if improved:
+                        dl.done += 4 * KB * KB
+                    self.assertTrue(check(dl, recent, 14 if improved else 22))
+
     def test_whole_network_becomes_slow(self):
         """换了还是慢：就是网络慢，每条最多换两回，不能反复重连"""
         dl, got, late = self.run_direct(True, 5)
