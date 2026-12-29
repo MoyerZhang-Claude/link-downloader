@@ -9,7 +9,7 @@ import os
 from ctypes import wintypes
 from pathlib import Path
 
-from app import secure_store
+from app import fsutil, secure_store
 
 from .runtime import FROZEN, Problem, check_local, media_digest, read_regular, real
 
@@ -46,7 +46,10 @@ def shares_login(folder):
 def downloads(runtime):
     """保存位置：软件下载文件夹里的「AI 下载」。那里不是本机固定磁盘时，用系统的下载文件夹。
     用户把下载文件夹搬到别的盘、原地留了个链接的，直接用搬过去的位置。"""
-    chosen = settings(runtime.desktop).get('download_dir')
+    data = settings(runtime.desktop)
+    chosen = data.get('download_dir')
+    if fsutil.uses_default_download_dir(chosen, data.get('extra')):
+        chosen = None
     if isinstance(chosen, str) and os.path.isabs(chosen):
         try:
             return check_local(Path(chosen).resolve()) / FOLDER

@@ -98,7 +98,7 @@ def data_root():
 ROOT = app_root()
 DATA = data_root()
 CONFIG_PATH = os.path.join(DATA, 'config.json')
-DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser('~'), 'Downloads', '链接解析下载器')
+DEFAULT_DOWNLOAD_DIR = fsutil.default_download_dir()
 
 # 2.1 之前这些数据放在程序文件夹里
 LEGACY_ITEMS = ('config.json', 'history.db', 'history.db-wal', 'history.db-shm', 'tasks.json', 'cookies', 'avatar')
@@ -317,6 +317,11 @@ class Settings:
             setattr(s, k, v)
         if broken:
             preserve_broken(CONFIG_PATH)
+        # 旧版保存了默认路径。只跟随上次的默认值，保留用户另选的目录。
+        if sys.platform == 'win32':
+            if fsutil.uses_default_download_dir(s.download_dir, s.extra):
+                s.download_dir = DEFAULT_DOWNLOAD_DIR
+            s.extra['default_download_dir'] = DEFAULT_DOWNLOAD_DIR
         s.recent_dirs = recent_folders(s.recent_dirs)
         if data and 'tour_shown' not in data:     # 从旧版升级的老用户：不弹新手引导
             s.tour_shown = True

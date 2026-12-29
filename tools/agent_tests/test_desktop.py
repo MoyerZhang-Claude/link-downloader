@@ -39,6 +39,19 @@ class Bridge(TestCase):
     def config(self, **fields):
         (self.folder / 'config.json').write_text(json.dumps(fields, ensure_ascii=False), 'utf-8')
 
+    def test_redirected_downloads(self):
+        moved = self.root / '系统下载' / '链接解析下载器'
+        with mock.patch('app.fsutil.default_download_dir', return_value=str(moved)):
+            runtime = default_runtime_at(self.folder)
+        expected = moved.resolve() / 'AI 下载'
+        self.assertEqual(desktop.downloads(runtime), expected)
+        old = str(Path.home() / 'Downloads' / '链接解析下载器')
+        self.config(download_dir=old)
+        self.assertEqual(desktop.downloads(runtime), expected)
+        self.assertEqual(desktop.settings(self.folder), {'download_dir': old})
+        self.config(download_dir=old, extra={'default_download_dir': str(moved)})
+        self.assertEqual(desktop.downloads(runtime), Path(old).resolve() / 'AI 下载')
+
     def test_downloads_follow_the_app(self):
         self.assertEqual(desktop.downloads(self.runtime), self.root / 'fallback')
         self.assertEqual(desktop.downloads(Runtime(self.root, self.root / 'fallback', ())), self.root / 'fallback')

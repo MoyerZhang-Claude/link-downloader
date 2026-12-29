@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app import bili_lists, config, gdrive, task_store
+from app import bili_lists, config, fsutil, gdrive, task_store
 from testkit import BRIDGE, needs
 from . import _TMP
 
@@ -631,3 +631,34 @@ class UploadBoundaryTest(unittest.TestCase):
             uploader.retry.assert_not_called()
             bridge.retry('group', 'a')
             uploader.retry.assert_called_once_with(1)
+
+
+class DownloadFolderTests(unittest.TestCase):
+    def test_redirected_downloads(self):
+        with patch.object(config.sys, 'platform', 'win32'), patch.object(fsutil, '_known_folder') as lookup:
+            lookup.side_effect = [str(Path.home()), 'moved']
+            self.assertEqual(fsutil.default_download_dir(), str(Path('moved') / '链接解析下载器'))
+            lookup.side_effect = ['isolated']
+            self.assertEqual(fsutil.default_download_dir(), str(Path.home() / 'Downloads' / '链接解析下载器'))
+
+    def test_missing_windows_api(self):
+        with patch.object(config.sys, 'platform', 'win32'), patch.object(fsutil, '_known_folder', side_effect=OSError):
+            self.assertEqual(fsutil.default_download_dir(), str(Path.home() / 'Downloads' / '链接解析下载器'))
+
+    def test_follow_default_only(self):
+        old = str(Path.home() / 'Downloads' / '链接解析下载器')
+        moved = r'D:\下载\链接解析下载器'
+        custom = r'E:\视频'
+        with patch.object(config.sys, 'platform', 'win32'), \
+                patch.object(config, 'DEFAULT_DOWNLOAD_DIR', moved), \
+                patch.object(config, 'read_json') as read:
+            read.return_value = dict(download_dir=old)
+            settings = config.Settings.load()
+            self.assertEqual(settings.download_dir, moved)
+            read.return_value = dict(download_dir=custom)
+            self.assertEqual(config.Settings.load().download_dir, custom)
+            with patch.object(config, 'DEFAULT_DOWNLOAD_DIR', r'F:\下载\链接解析下载器'):
+                read.return_value = dict(download_dir=moved, extra=settings.extra.copy())
+                self.assertEqual(config.Settings.load().download_dir, config.DEFAULT_DOWNLOAD_DIR)
+                read.return_value = dict(download_dir=old, extra=settings.extra.copy())
+                self.assertEqual(config.Settings.load().download_dir, old)
