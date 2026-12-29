@@ -93,6 +93,11 @@ class StorageTest {
             "$clip.mp4", "$clip (1).xml", "$title [封面] (1).jpg"))
             for (n in listOf(name, name.replace("(1)", "(99)")))            // 重名超过 32 个的，号是自己编的，多一位
                 assertTrue("$n 太长", ".pending-1799999999-$n".toByteArray().size <= 255)
+        for (base in listOf(whole, clip, clip.replace("(1)", "(99)"))) {
+            val cover = Storage.coverName(base)
+            assertTrue(cover.startsWith(base))
+            assertTrue("$cover 太长", ".pending-1799999999-$cover (99).jpg".toByteArray().size <= 255)
+        }
     }
 
     @Test
@@ -104,10 +109,44 @@ class StorageTest {
     }
 
     @Test
+    fun coverFollowsSavedName() {
+        assertEquals("课程 [720P] (1) [封面]", Storage.coverName("课程 [720P] (1)"))
+        val longName = "字".repeat(72) + " (99)"
+        assertEquals(longName, Storage.coverName(longName))
+    }
+
+    @Test
     fun whereFilesGo() {
-        assertEquals("影片/链接解析下载器", Storage.folder("movies", true))
-        assertEquals("下载/链接解析下载器", Storage.folder("movies", false))         // 选了「影片」，声音还是在「下载」
-        assertEquals("下载/链接解析下载器", Storage.folder("download", true))
+        for (location in listOf("download", "movies", "tree")) {
+            val tree = if (location == "tree") "内部存储/收藏" else null
+            val root = tree ?: "下载/链接解析下载器"
+            val video = Storage.mediaTarget(location, "video", "webm")
+            assertEquals("video/webm", video.mime)
+            assertEquals(location == "movies", video.movies)
+            assertEquals(if (video.movies) "影片/链接解析下载器" else root, video.describe(tree))
+            val audio = Storage.mediaTarget(location, "audio", "WebM")
+            assertEquals("audio/webm", audio.mime)
+            assertTrue(!audio.movies)
+            assertEquals("音频", audio.subfolder)
+            assertEquals("$root/音频", audio.describe(tree))
+            assertEquals("$root/音频", Storage.mediaTarget(location, "audio", "m4a").describe(tree))
+            for (ext in listOf("txt", "epub")) {
+                val novel = Storage.mediaTarget(location, "text", ext)
+                assertEquals("小说", novel.subfolder)
+                assertEquals("$root/小说", novel.describe(tree))
+            }
+        }
+    }
+
+    @Test
+    fun mediaKindsAndFallbacks() {
+        assertEquals("audio/mp4", Storage.mediaTarget("movies", "audio", "mp4").mime)
+        assertEquals("application/epub+zip", Storage.mediaTarget("tree", "text", "EPUB").mime)
+        assertEquals("下载/链接解析下载器/音频", Storage.mediaTarget("tree", "audio", "mp3").describe(null))
+        assertEquals("下载/链接解析下载器/小说", Storage.mediaTarget("tree", "text", "txt").describe(null))
+        assertEquals("下载/链接解析下载器/音频", Storage.mediaTarget("movies", "", "m4a").describe(null))
+        assertEquals("相册「链接解析下载器」", Storage.mediaTarget("movies", "video", "gif").describe(null))
+        assertEquals("内部存储/收藏", Storage.mediaTarget("tree", "video", "gif").describe("内部存储/收藏"))
     }
 
     @Test

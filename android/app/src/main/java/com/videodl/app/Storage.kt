@@ -21,9 +21,9 @@ import java.io.File
  * 保存到手机的「下载/链接解析下载器」文件夹（Android 10+ 不需要存储权限）。网盘文件在里面的「网盘」文件夹。
  *
  * 保存位置（设置 → 下载 →「保存位置」，存在 settings 的 save_location / save_tree / save_hide）：
- *  - download（默认）：「下载/链接解析下载器」，图文在相册「图片/链接解析下载器」；
+ *  - download（默认）：「下载/链接解析下载器」，音频和小说各放在同名子目录，图文在相册「图片/链接解析下载器」；
  *  - movies：视频存「影片/链接解析下载器」（个别手机的相册不显示「下载」里的视频），其余同默认；
- *  - tree：用户自己选的文件夹（系统文件夹授权，可以选「.」开头的隐藏文件夹），视频、字幕、图文、封面都放这里；
+ *  - tree：用户自己选的文件夹（系统文件夹授权，可以选「.」开头的隐藏文件夹），音频和小说也分子目录；
  *    save_hide 开着时文件夹里放 .nomedia，相册不显示。
  * 网盘、磁力、Telegram 是 Go 引擎直接写文件，还在「下载/链接解析下载器」里（帮助里写明了）。
  */
@@ -40,6 +40,12 @@ object Storage {
     /** 字幕文件的 (名字, 类型)：「标题.zh-CN.srt」。歌词和歌曲同名，播放器才认。有的网站只给 VTT，类型要跟着扩展名走（见 mimeOf） */
     internal fun subtitleFile(base: String, lang: String, ext: String) =
         (if (ext == "lrc") "$base.lrc" else "$base.$lang.$ext") to mimeOf(ext)
+
+    /** 给临时文件名和重名编号留出空间。很长的片段名优先保留主文件实际的名字和编号。 */
+    internal fun coverName(base: String): String {
+        val name = "$base [封面]"
+        return if (".pending-1799999999-$name (99).jpg".toByteArray().size <= 255) name else base
+    }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
     fun location(ctx: Context): String = prefs(ctx).getString("save_location", "download") ?: "download"
@@ -77,10 +83,33 @@ object Storage {
     }
 
     /** 视频现在存在哪（给用户看）：「下载/链接解析下载器」「影片/链接解析下载器」「内部存储/Movies/.私密」 */
-    fun describe(ctx: Context, video: Boolean = true): String = tree(ctx)?.let { treeLabel(it) } ?: folder(location(ctx), video)
+    fun describe(ctx: Context): String = tree(ctx)?.let { treeLabel(it) } ?: folder(location(ctx) == "movies")
 
-    /** 选了「影片」的，只有视频放那里，声音还在「下载」（见 saveMedia） */
-    internal fun folder(location: String, video: Boolean) = (if (location == "movies" && video) "影片" else "下载") + "/$FOLDER"
+    private fun folder(movies: Boolean) = (if (movies) "影片" else "下载") + "/$FOLDER"
+
+    /** 保存和完成提示共用同一次判断。自选目录失去授权时，两处一起回落到默认位置。 */
+    internal data class MediaTarget(val mime: String, val subfolder: String = "", val movies: Boolean = false) {
+        fun describe(treeLabel: String?): String {
+            if (treeLabel == null && mime.startsWith("image/")) return "相册「$FOLDER」"
+            val root = treeLabel ?: folder(movies)
+            return if (subfolder.isEmpty()) root else "$root/$subfolder"
+        }
+    }
+
+    internal fun mediaTarget(location: String, kind: String, ext: String): MediaTarget {
+        // WebM、MP4 可以只有音轨，单看扩展名会把它们分到「影片」。
+        val mime = when {
+            kind == "audio" && ext.equals("webm", true) -> "audio/webm"
+            kind == "audio" && ext.equals("mp4", true) -> "audio/mp4"
+            else -> mimeOf(ext)
+        }
+        return when {
+            mime.startsWith("image/") -> MediaTarget(mime)      // 视频转 GIF 仍进相册
+            kind == "text" || mime == "text/plain" || mime == "application/epub+zip" -> MediaTarget(mime, "小说")
+            kind == "audio" || mime.startsWith("audio/") -> MediaTarget(mime, "音频")
+            else -> MediaTarget(mime, movies = location == "movies" && mime.startsWith("video/"))
+        }
+    }
 
     /** 字幕、弹幕数据存在哪（给用户看，见 saveExtra） */
     fun describeExtra(ctx: Context, subfolder: String): String = (tree(ctx)?.let { treeLabel(it) } ?: "下载/$FOLDER") + "/$subfolder"
@@ -140,15 +169,16 @@ object Storage {
     private fun sha256(hash: java.security.MessageDigest) =
         "sha256:" + hash.digest().joinToString("") { "%02x".format(it) }
 
-    /** 下载好的视频、音频（主文件）：按保存位置存；GIF 是图片，存到相册（「图片/链接解析下载器」） */
-    fun saveMedia(ctx: Context, src: File, displayName: String, mime: String, tree: Uri?, isCancelled: () -> Boolean): Written {
+    /** 主文件按任务类型和保存位置写入。GIF 是图片，存到相册。 */
+    internal fun saveMedia(ctx: Context, src: File, displayName: String, target: MediaTarget, tree: Uri?, isCancelled: () -> Boolean): Written {
+        val mime = target.mime
         if (mime.startsWith("image/")) return saveToPictures(ctx, src, "", displayName, mime, tree, isCancelled)
-        tree?.let { return writeToTree(ctx, it, "", displayName, mime) { out -> copy(src, out, isCancelled) } }
-        if (location(ctx) == "movies" && mime.startsWith("video/")) {
+        tree?.let { return writeToTree(ctx, it, target.subfolder, displayName, mime) { out -> copy(src, out, isCancelled) } }
+        if (target.movies) {
             return Written(save(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_MOVIES}/$FOLDER",
                 displayName, mime) { out -> copy(src, out, isCancelled) })
         }
-        return Written(saveToDownloads(ctx, src, displayName, mime, isCancelled = isCancelled))
+        return Written(saveToDownloads(ctx, src, displayName, mime, target.subfolder, isCancelled))
     }
 
     // 写入前才判断实际目标。未获授权而回落到本机的文件不需要访问云端。
@@ -377,8 +407,10 @@ object Storage {
                   isCancelled: () -> Boolean): Written {
         if (isCancelled()) throw java.util.concurrent.CancellationException("已跳过封面")
         val dir = "${Environment.DIRECTORY_PICTURES}/$FOLDER"
-        val isJpeg = src.extension.lowercase() in setOf("jpg", "jpeg")
-        val bmp = if (isJpeg) null else BitmapFactory.decodeFile(src.absolutePath)
+        val isJpeg = src.inputStream().use { it.read() == 0xff && it.read() == 0xd8 && it.read() == 0xff }
+        val bmp = if (isJpeg) null else checkNotNull(BitmapFactory.decodeFile(src.absolutePath)) {
+            "封面解码失败"
+        }
         val write: (java.io.OutputStream) -> Unit = { out ->
             if (bmp != null) {
                 if (isCancelled()) throw java.util.concurrent.CancellationException("已跳过封面")
@@ -460,6 +492,7 @@ object Storage {
         "mov" -> "video/quicktime"
         "xml" -> "text/xml"
         "txt" -> "text/plain"
+        "epub" -> "application/epub+zip"
         "srt" -> "application/x-subrip"
         else -> systemMime(ext) ?: "application/octet-stream"
     }

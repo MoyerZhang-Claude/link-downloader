@@ -636,9 +636,10 @@ object DownloadRepo {
                     val tree = Storage.tree(app)
                     beforeSaving(tree != null, stop)
                     setStatus(task, TaskStatus.SAVING)
-                    task.mime = Storage.mimeOf(ext)
+                    val target = Storage.mediaTarget(Storage.location(app), task.option.kind, ext)
+                    task.mime = target.mime
                     if (tree != null) checkTreeRequest(task)
-                    val file = Storage.saveMedia(app, output, name, task.mime, tree, stop)
+                    val file = Storage.saveMedia(app, output, name, target, tree, stop)
                     val uri = file.uri
                     val subs = r.optJSONArray("subs")
                     val wantCover = task.saveCover && r.optBoolean("cover", true)       // 本来就没有封面的，不算「附件没存下来」
@@ -647,8 +648,7 @@ object DownloadRepo {
                         task.savedUri = uri
                         task.beginFinishing(expected > 0)
                     }
-                    val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
-                                else "「${Storage.describe(app, task.mime.startsWith("video/"))}」"
+                    val where = target.describe(tree?.let(Storage::treeLabel)).let { if ('「' in it) it else "「$it」" }
                     // 附件和它同名才配得上：同一个再下一次时系统会改名，用改过的
                     val savedBase = (Storage.nameOf(app, uri) ?: name).substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
@@ -684,7 +684,7 @@ object DownloadRepo {
                     val cover = if (wantCover && beforeCover(stop) && withContext(Dispatchers.Main) {
                         // 下载封面需要网络，即使最终写的是本机相册。
                         allowWrite(true)
-                    }) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb, allowWrite) else null
+                    }) saveCover(task.parseKey, savedBase, work, cb, allowWrite) else null
                     if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
                     release()
                     withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected, skippedByNet) }
@@ -884,7 +884,7 @@ object DownloadRepo {
                   allowWrite: (Boolean) -> Boolean = { true }): Storage.Written? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath, cb)
         if (r.has("error")) error(r.getString("error"))
-        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]", allowWrite) { cb?.cancelled == true }
+        Storage.saveCover(app, File(r.getString("path")), Storage.coverName(safeTitle), allowWrite) { cb?.cancelled == true }
     }.getOrNull()
 
     /**

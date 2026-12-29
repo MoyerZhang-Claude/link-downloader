@@ -33,6 +33,30 @@ def _completed(prefix):
 
 # ---------------------------------------------------------------- 封面
 
+def _cover_ext(data):
+    """按文件头识别原图；部分 CDN 不返回 Content-Type，或返回错误的类型。"""
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'jpg'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return 'webp'
+    if data.startswith(b'BM'):
+        return 'bmp'
+    if data[4:8] == b'ftyp' and len(data) >= 16:
+        size = min(int.from_bytes(data[:4], 'big'), len(data), 256)
+        brands = {data[8:12]} | {data[i:i + 4] for i in range(16, size - 3, 4)}
+        if brands & {b'avif', b'avis'}:
+            return 'avif'
+        if brands & {b'heic', b'heix', b'hevc', b'hevx'}:
+            return 'heic'
+        if brands & {b'mif1', b'msf1'}:
+            return 'heif'
+    return None
+
+
 def cover(key, out_dir, callback=None):
     """下载封面原图到 out_dir。返回 {path, ext} 或 {error}（格式转换交给安卓端）。"""
     info, _ = results.video(key)
@@ -48,12 +72,13 @@ def cover(key, out_dir, callback=None):
         with core.new_ydl(opts) as ydl:
             with ydl.urlopen(Request(url, headers=bridge._headers(info))) as resp:
                 data = resp.read()
-                ctype = (resp.headers.get('Content-Type') or '').lower()
         if stopped():
             return json.dumps({'error': '已跳过封面'}, ensure_ascii=False)
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': f'下载封面失败：{core.friendly_error(e)[0]}'}, ensure_ascii=False)
-    ext = 'webp' if 'webp' in ctype else 'png' if 'png' in ctype else 'jpg'
+    ext = _cover_ext(data)
+    if not ext:
+        return json.dumps({'error': '无法识别封面图片格式'}, ensure_ascii=False)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f'cover.{ext}')
     with open(path, 'wb') as fp:

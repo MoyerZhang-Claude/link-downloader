@@ -152,7 +152,8 @@ private fun SaveLocationRows(vm: MainViewModel) {
             Switch(vm.saveHide, { vm.toggleSaveHide(it) })
         }
     }
-    Text("网盘、磁力和 Telegram 下载的文件还在「下载/${Storage.FOLDER}」里；改保存位置只影响以后的下载",
+    Text("音频和小说分别存进「音频」「小说」子文件夹。选「影片」时只有视频进影片，音频和小说仍在下载里。\n" +
+            "网盘、磁力和 Telegram 下载的文件还在「下载/${Storage.FOLDER}」里。改保存位置只影响以后的下载",
         fontSize = 12.sp, color = P.text3, lineHeight = 17.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
 }
 

@@ -314,6 +314,37 @@ class PhoneFinishTest(unittest.TestCase):
         with open(video, 'rb') as f:
             self.assertEqual(f.read(), b'video')
 
+    def test_cover_extension_follows_bytes_instead_of_http_header(self):
+        for data, content_type, ext in (
+            (b'\xff\xd8\xff\xe0', 'image/png', 'jpg'),
+            (b'\x89PNG\r\n\x1a\n', None, 'png'),
+            (b'RIFF\x10\x00\x00\x00WEBP', 'application/octet-stream', 'webp'),
+            (b'GIF89a', 'image/jpeg', 'gif'),
+            (b'\x00\x00\x00\x10ftypavif\x00\x00\x00\x00', 'image/avif', 'avif'),
+            (b'\x00\x00\x00\x14ftypmif1\x00\x00\x00\x00heic', None, 'heic'),
+        ):
+            with self.subTest(ext=ext), mock.patch.object(core, 'new_ydl') as new_ydl:
+                ydl = new_ydl.return_value.__enter__.return_value
+                response = ydl.urlopen.return_value.__enter__.return_value
+                response.headers = {'Content-Type': content_type} if content_type else {}
+                response.read.return_value = data
+                result = json.loads(self.extras.cover('test', self.tmp))
+                self.assertEqual(result['ext'], ext)
+                self.assertEqual(os.path.basename(result['path']), 'cover.' + ext)
+                with open(result['path'], 'rb') as fp:
+                    self.assertEqual(fp.read(), data)
+
+    def test_invalid_cover_does_not_leave_fake_jpeg(self):
+        for data in (b'', b'<html>not found</html>', b'RIFF\x10\x00\x00\x00WAVE'):
+            with self.subTest(data=data), mock.patch.object(core, 'new_ydl') as new_ydl:
+                ydl = new_ydl.return_value.__enter__.return_value
+                response = ydl.urlopen.return_value.__enter__.return_value
+                response.headers = {'Content-Type': 'image/jpeg'}
+                response.read.return_value = data
+                result = json.loads(self.extras.cover('test', self.tmp))
+                self.assertIn('error', result)
+                self.assertEqual(os.listdir(self.tmp), [])
+
     def test_cover_timeout_never_writes_late(self):
         with mock.patch.object(self.extras, '_EXTRA_TIMEOUT', 0.15, create=True):
             result = self.stalled(lambda: self.extras.cover('test', self.tmp), cancel=False)
