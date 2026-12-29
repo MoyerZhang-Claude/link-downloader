@@ -28,7 +28,7 @@ The Windows editions share settings and sign-ins for the current Windows user. W
 
 | Where to look | Default location |
 | --- | --- |
-| Windows | `%USERPROFILE%\Downloads\链接解析下载器`. The folder button below the input box opens the current location. |
+| Windows | The `链接解析下载器` subfolder of your Windows Downloads folder, even if you moved it to another drive. The folder button below the input box opens the current location. |
 | Android videos and files | `Download/链接解析下载器` in the Files app. Look inside `网盘` for cloud shares, `BT 种子` for torrents and `Telegram` for Telegram downloads. |
 | Android photo posts | Open Gallery and find the album under **链接解析下载器**. |
 

@@ -161,6 +161,7 @@ def default_runtime():
     所以任务记录放在用户文件夹里。"""
     if os.name != 'nt':
         raise Problem('platform', 'AI 助手目前只支持 Windows。')
+    from app.fsutil import default_download_dir
     from app.single_instance import is_standard
 
     exe, user = Path(sys.executable), real(Path.home())
@@ -171,4 +172,4 @@ def default_runtime():
     home, chat = user / '.link-downloader', user / '链接解析下载器 AI'
     if not is_standard(desktop):
         home, chat = real(desktop) / 'ai', real(desktop) / 'ai-chat'
-    return Runtime(home, user / 'Downloads' / '链接解析下载器' / 'AI 下载', command, desktop=desktop, chat=chat)
+    return Runtime(home, Path(default_download_dir()) / 'AI 下载', command, desktop=desktop, chat=chat)
