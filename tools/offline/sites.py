@@ -2865,6 +2865,28 @@ class AndroidMultiVideoTest(unittest.TestCase):
     """手机版：一个链接里有好几个完整的视频（一条推文里的几个视频 / 动图）要直接变成几个解析结果，
     不能再弹出一个点了也解析不出来的选集；YouTube 播放列表这种只有地址的照旧弹选集"""
 
+    def test_playlist_keeps_source_positions(self):
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        url = 'https://example.invalid/list'
+        entries = [None] + [dict(_type='url', url=f'{url}/{i}', id=str(i)) for i in range(2, 101)]
+        entries[1]['playlist_index'] = 1
+        playlist = dict(_type='playlist', entries=entries)
+        original = json.dumps(playlist)
+        parser = core.Parser(core_settings, lambda *a: None)
+        desktop = []
+        with mock.patch.multiple(core, extract=lambda *_a: playlist, ensure_js_runtime=lambda *_a: None):
+            parser._run(url, None, None, lambda _u, col: desktop.append(col))
+        with mock.patch.object(b, '_core', core):
+            phone = b._playlist_result(playlist, url, None, None)['playlist']
+        for device, col in [('desktop', desktop[0]), ('phone', phone)]:
+            with self.subTest(device=device):
+                labels = [e['numbering']['episode'] for e in col['entries']]
+                self.assertEqual(len(labels), 99)
+                self.assertEqual((labels[0], labels[1], labels[-1]), ('第001集', '第003集', '第100集'))
+                self.assertEqual(labels, sorted(labels))
+        self.assertEqual(json.dumps(playlist), original)
+
     def test_full_entries_become_videos(self):
         sys.path.insert(0, BRIDGE)
         import android_bridge as b

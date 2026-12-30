@@ -1435,6 +1435,23 @@ class FilenameTest(unittest.TestCase):
         self.assertEqual(TaskNaming.restore(dict(template='title', subfolder='none', published='')).episode, '')
         self.assertNotIn('numbering', collection.from_playlist({'vd_kind': '短剧', 'entries': [{'url': 'a'}]})['entries'][0])
 
+    def test_episode_width_in_long_lists(self):
+        from app import collection
+        from app.details import file_episode
+        season = collection._season_entries([dict(bvid=str(i)) for i in range(105)])
+        playlist = collection.from_playlist(dict(entries=[dict(url=str(i)) for i in range(105)]))
+        for entries in (season, playlist['entries']):
+            labels = [entry['numbering']['episode'] for entry in entries]
+            self.assertEqual(labels, sorted(labels))
+            self.assertEqual((labels[2], labels[-1]), ('第003集', '第105集'))
+        partial = collection.from_playlist(dict(entries=[dict(url='a', playlist_index=3)], playlist_count=105))
+        self.assertEqual(partial['entries'][0]['numbering']['episode'], '第003集')
+        self.assertEqual(file_episode({}, dict(kind='合集', no=3, episodes=105)), '第003集')
+        self.assertEqual(file_episode(dict(playlist_index=3, playlist_count=105)), '第003集')
+        self.assertEqual(file_episode(dict(playlist_index=3)), '第03集')
+        self.assertEqual(file_episode(dict(vd_episode='第003集 P2', title='第03集 P2 旅行')), '第03集 P2')
+        self.assertEqual(file_episode(dict(vd_episode='第003集 P2', title='第03集 P1 旅行')), '第003集 P2')
+
     @needs('yt_dlp')
     def test_playlet_episode_respects_padding_and_video_id(self):
         from app import collection
@@ -1456,6 +1473,8 @@ class FilenameTest(unittest.TestCase):
         for bad in (None, 0, True, -1, 'abc', '4/8'):
             self.assertEqual(self.name(self.task(episode_number=bad), 'custom:episode,title'), '旅行.mp4')
         self.assertEqual(self.name(self.task(episode_number=3, title='第03集 旅行'), 'custom:episode,title'), '第03集 旅行.mp4')
+        named = self.task(episode_number=3, playlist_count=105, title='第03集 旅行')
+        self.assertEqual(self.name(named, 'custom:episode,title'), '第03集 旅行.mp4')
         self.assertEqual(self.name(self.task(), 'custom:episode'), '旅行.mp4')
 
     @needs('yt_dlp')

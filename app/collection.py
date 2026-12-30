@@ -119,7 +119,7 @@ def _season_entries(eps):
         if len(entries) >= MAX_PAGES:
             break
     for entry in entries:
-        entry['numbering'] = {'episode': episode_label(entry['no'], entry.get('p'))}
+        entry['numbering'] = {'episode': episode_label(entry['no'], entry.get('p'), len(eps))}
     return entries[:MAX_PAGES]
 
 
@@ -265,12 +265,27 @@ def apply_playlet(info, selected):
     return True
 
 
-def from_playlist(pl, kind=None):
+def playlist_items(pl):
+    """返回非空项和原列表长度，保留链接位置。完整视频留给调用方分流。"""
+    items, pos = [], 0
+    for pos, entry in enumerate(pl.get('entries') or [], 1):
+        if not entry:
+            continue
+        if entry.get('_type') in ('url', 'url_transparent') and not entry.get('playlist_index'):
+            entry = dict(entry, playlist_index=pos)
+        items.append(entry)
+    return items, pos
+
+
+def from_playlist(pl, kind=None, *, original_count=0):
     """把 yt-dlp 平铺的播放列表 info 转成选集格式。类型默认用提取器给的 vd_kind（抖音的「合集」「短剧」），没有就是「播放列表」；
     每一项带 episode_number 时记成 'no'（选集窗口里显示真正的集数）"""
     kind = kind or (pl or {}).get('vd_kind') or '播放列表'
     entries = []
-    for pos, e in enumerate((pl or {}).get('entries') or [], 1):
+    items = (pl or {}).get('entries') or []
+    # 百集以上的列表按总数补零，避免「第100集」排在「第10集」前。不要为计数耗尽迭代器。
+    total = (pl or {}).get('playlist_count') or original_count or (len(items) if isinstance(items, (list, tuple)) else 0)
+    for pos, e in enumerate(items, 1):
         if not e:
             continue
         u = e.get('url') or e.get('webpage_url')
@@ -287,7 +302,7 @@ def from_playlist(pl, kind=None):
         if kind in ('合集', '播放列表'):
             # 使用原列表里的位置，不按过滤后或仅勾选的几项重新编号。
             no = e.get('episode_number') or e.get('playlist_index') or pos
-            entries[-1]['numbering'] = {'episode': episode_label(no)}
+            entries[-1]['numbering'] = {'episode': episode_label(no, total=total)}
         if e.get('vd_paid'):
             entries[-1]['paid'] = True
         if len(entries) >= MAX_ENTRIES:

@@ -24,13 +24,14 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
 
 
-def episode_label(no, part=None):
+def episode_label(no, part=None, total=None):
     """只用有效的正整数。合集里同一集的几个分 P 仍可区分。"""
     def number(value):
         return int(value) if isinstance(value, (int, str)) and re.fullmatch(r'[0-9]{1,6}', str(value)) else 0
 
     n, p = number(no), number(part)
-    return (f'第{n:02d}集' + (f' P{p}' if p else '')) if n else ''
+    width = max(2, len(str(number(total))))
+    return (f'第{n:0{width}d}集' + (f' P{p}' if p else '')) if n else ''
 
 
 def valid_episode(label):
@@ -38,6 +39,14 @@ def valid_episode(label):
 
 
 def file_episode(info, col=None):
+    """长列表新增的补零不应让标题里已有的同一集号重复出现。"""
+    label = _selected_episode(info, col)
+    short = re.sub(r'^第0+(?=[0-9]{2,}集)', '第', label)
+    title = str(info.get('title') or '')
+    return short if title == short or title.startswith(short + ' ') else label
+
+
+def _selected_episode(info, col):
     """电脑版和手机版共用。优先沿用选集时的位置，兼容直接解析和旧卡片。"""
     label = info.get('vd_episode')
     if valid_episode(label):
@@ -49,10 +58,10 @@ def file_episode(info, col=None):
             hint = entry.get('numbering')
             if isinstance(hint, dict) and valid_episode(hint.get('episode')):
                 return hint['episode']
-            return episode_label(entry.get('no') or current + 1, entry.get('p'))
+            return episode_label(entry.get('no') or current + 1, entry.get('p'), col.get('episodes') or len(entries))
         if col.get('no'):
-            return episode_label(col['no'])
-    return episode_label(info.get('episode_number') or info.get('playlist_index'))
+            return episode_label(col['no'], total=col.get('episodes'))
+    return episode_label(info.get('episode_number') or info.get('playlist_index'), total=info.get('playlist_count'))
 
 
 def publication_date(info):

@@ -260,7 +260,7 @@ class Parser:
                 on_error(url, msg, raw)
                 return
         if info.get('_type') == 'playlist':
-            entries = [e for e in (info.get('entries') or []) if e]
+            entries, count = collection.playlist_items(info)
             if not entries:
                 on_error(url, '播放列表为空', '')
                 return
@@ -274,7 +274,7 @@ class Parser:
             if refs:                        # 还要弹出选集的，每次都重新读
                 cache = None
             given = videos and done(videos)
-            col = collection.from_playlist(dict(info, entries=refs)) if refs else None
+            col = collection.from_playlist(dict(info, entries=refs), original_count=count) if refs else None
             if col:
                 col['platform'] = core.platform_name(info)
             if col and on_expand:

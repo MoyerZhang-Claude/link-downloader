@@ -344,7 +344,7 @@ def _playlist_result(raw_info, url, s, logger, keep=None):
     """yt-dlp 给的是一组视频时：完整的视频直接变成解析结果 {videos: […]}（以前这种会弹出一个点了也解析不出来的选集），
     只有地址的那些才弹选集 {playlist: …}。keep：见 parse。还要弹选集的不留，每次都重新读"""
     from app import collection
-    entries = [e for e in (raw_info.get('entries') or []) if e]
+    entries, count = collection.playlist_items(raw_info)
     full = [e for e in entries if _is_full_video(e)]
     refs = [e for e in entries if not _is_full_video(e)]
     full = [bridge._core.yt().YoutubeDL.sanitize_info(e, True) for e in full]
@@ -357,7 +357,7 @@ def _playlist_result(raw_info, url, s, logger, keep=None):
             first_error = first_error or r
         else:
             videos.append(r)
-    col = collection.from_playlist(dict(raw_info, entries=refs)) if refs else None
+    col = collection.from_playlist(dict(raw_info, entries=refs), original_count=count) if refs else None
     if col:
         col['platform'] = bridge._core.platform_name(raw_info)
         _list_record(col, url)
