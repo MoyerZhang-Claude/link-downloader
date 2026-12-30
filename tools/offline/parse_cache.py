@@ -127,6 +127,26 @@ class ParseCacheTest(unittest.TestCase):
         cache.put('https://youtu.be/aaaaaaaaaaa?si=x', [(_info(TUBE, 'Youtube'), '')], {'kind': '频道视频', 'title': '频道', 'entries': None})
         self.assertEqual(cache.get(TUBE).col['title'], '频道')
 
+    def test_playlist_keeps_its_own_collection(self):
+        """先贴带播放列表的链接，再贴同一视频的短链接。重新打开后，两种选集各用各的。"""
+        cache, url = self.open(), TUBE + '&list=PL1'
+        cache.put(url, [(_info(TUBE, 'Youtube'), '')], {'kind': '播放列表', 'title': 'PL1', 'entries': [{'url': TUBE}]})
+        self.now += 60
+        cache.put('https://youtu.be/aaaaaaaaaaa', [(_info(TUBE, 'Youtube', title='新版'), '')], {'kind': '频道视频', 'title': '频道', 'entries': None})
+        cache = self.again(cache)
+        self.assertEqual(cache.get(url + '&si=abc').col['title'], 'PL1')
+        self.assertEqual(cache.get(TUBE).col['title'], '频道')
+        self.assertEqual(cache.get(url, probe=False).videos[0][0]['title'], '新版')
+
+    def test_unprobed_playlist_cannot_borrow_channel(self):
+        """没查到指定的播放列表，下次粘贴要重新查。从选集里勾的不需要这一步。"""
+        cache, url = self.open(), TUBE + '&list=PL1'
+        cache.put(TUBE, [(_info(TUBE, 'Youtube'), '')], {'kind': '频道视频', 'title': '频道', 'entries': None})
+        cache.put(url, [(_info(TUBE, 'Youtube'), '')], probe=False)
+        self.assertFalse(cache.has(url))
+        self.assertIsNone(cache.get(url))
+        self.assertTrue(cache.has(url, probe=False))
+
     def test_without_collection(self):
         """从选集里勾的，解析时没查所属的合集。B站、YouTube 要另外去问，直接贴链接时不能用它；抖音的就写在作品里，别的网站没有合集，照样能用：
         一整个合集解析完，第二天从历史记录里点一个，不该再去问抖音"""

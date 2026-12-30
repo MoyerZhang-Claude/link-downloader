@@ -218,7 +218,11 @@ class ParseCache(Store):
         key, soon = link_key(url), time.time() + 600
         with self._index:
             rows = [self._rows[link] for link in self._names.get(key, ())]
-            rows += [self._rows[link] for r in rows if r.named for link in self._names.get(r.pages, ())]        # 短链接、作品自己的地址各解析过一次的，哪个新用哪个
+            if probe and rows and 'list' in parse_qs(urlsplit(key).query):
+                # 选集要用链接指定的播放列表，同一视频的频道即使更新也不能替代它。
+                rows = [r for r in rows if r.link == key]
+            else:
+                rows += [self._rows[link] for r in rows if r.named for link in self._names.get(r.pages, ())]        # 短链接、作品自己的地址各解析过一次的，哪个新用哪个
         return max((r for r in rows if self._alive(r) and (not probe or r.probed == 1 or r.probed and r.link == key)
                     and not (fresh and r.good and r.good < soon)), key=lambda r: r.at, default=None)
 
