@@ -1419,6 +1419,46 @@ class FilenameTest(unittest.TestCase):
         return os.path.relpath(path, _TMP).replace('\\', '/')
 
     @needs('yt_dlp')
+    def test_episode_name_survives_selection_and_restore(self):
+        from dataclasses import asdict
+        from app import collection
+        from app.task_files import TaskNaming
+        col = collection.from_playlist({'entries': [
+            {'url': 'a'}, None, {'url': 'c'}, {'url': 'd', 'episode_number': 123},
+            {'url': 'e', 'playlist_index': 15}]})
+        for entry, label in zip(col['entries'], ('第01集', '第03集', '第123集', '第15集')):
+            task = self.task()
+            self.assertTrue(collection.apply_selection(task.video.info, entry['numbering']))
+            self.assertEqual(self.name(task, 'custom:episode,title'), f'{label}_旅行.mp4')
+            task.naming = TaskNaming.restore(asdict(task.naming))
+            self.assertEqual(self.name(task, 'title'), f'{label}_旅行.mp4')
+        self.assertEqual(TaskNaming.restore(dict(template='title', subfolder='none', published='')).episode, '')
+        self.assertNotIn('numbering', collection.from_playlist({'vd_kind': '短剧', 'entries': [{'url': 'a'}]})['entries'][0])
+
+    @needs('yt_dlp')
+    def test_playlet_episode_respects_padding_and_video_id(self):
+        from app import collection
+        item = dict(url='https://www.douyin.com/video/9', id='9', title='旅行', episode_number=3)
+        entry, = collection.from_playlist(dict(vd_kind='短剧', entries=[item], playlist_count=105))['entries']
+        self.assertFalse(collection.apply_selection({'id': '8'}, entry['playlet']))
+        for template, expected in [('custom:episode', '第003集.mp4'), ('custom:episode,title', '第003集 旅行.mp4')]:
+            task = self.task(id='9')
+            self.assertTrue(collection.apply_selection(task.video.info, entry['playlet']))
+            self.assertEqual(self.name(task, template), expected)
+
+    @needs('yt_dlp')
+    def test_collection_part_and_missing_number(self):
+        from app import collection
+        entries = collection._season_entries([dict(bvid='A'), dict(bvid='B', pages=[{'page': 1}, {'page': 2}])])
+        task = self.task()
+        task.video.collection = dict(kind='合集', entries=entries, current=2)
+        self.assertEqual(self.name(task, 'custom:episode,title,quality'), '第02集 P2_旅行_1080p.mp4')
+        for bad in (None, 0, True, -1, 'abc', '4/8'):
+            self.assertEqual(self.name(self.task(episode_number=bad), 'custom:episode,title'), '旅行.mp4')
+        self.assertEqual(self.name(self.task(episode_number=3, title='第03集 旅行'), 'custom:episode,title'), '第03集 旅行.mp4')
+        self.assertEqual(self.name(self.task(), 'custom:episode'), '旅行.mp4')
+
+    @needs('yt_dlp')
     def test_names(self):
         for template, expected in [('title', '旅行'), ('title_quality', '旅行 [1080p]'), ('title_id', '旅行 [123]'),
                                    ('uploader_title', '小林 - 旅行'), ('custom:author,id,title,quality', '小林_123_旅行_1080p')]:

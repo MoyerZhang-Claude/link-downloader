@@ -11,7 +11,7 @@ from .ui_kit import clear_widget, label, scroll_area
 
 
 def filename_example(template):
-    return compose_name(template, dict(title='今天过得好舒服', author='小林', id='A123',
+    return compose_name(template, dict(title='今天过得好舒服', author='小林', id='A123', episode='第03集',
                                        saved=time.strftime('%Y%m%d'), published='20250816', quality='1080p')) + '.mp4'
 
 

@@ -131,7 +131,7 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
         given = dict(info)          # 选集里的标题只管这一次，留着的是网站给的原样
         if playlet:
             from app import collection
-            if not collection.apply_playlet(info, json.loads(playlet)):
+            if not collection.apply_selection(info, json.loads(playlet)):
                 return json.dumps({'error': '作品编号和所选短剧不符，请重新打开短剧选集'}, ensure_ascii=False)
         res = bridge._video_result(info, url, s, logger, probe, done=lambda col: keep([(given, logger.locked_formats)], col))
     if 'error' in res:

@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass, replace
 
 from .config import SUBFOLDER_MODES, filename_parts
-from .details import publication_date
+from .details import file_episode, publication_date, valid_episode
 
 
 _folder_lock = threading.Lock()         # 建文件夹、收回空文件夹：两个任务用同一层时别一个建一个收
@@ -31,16 +31,22 @@ class TaskNaming:
     subfolder: str
     published: str
     saved: str = ''
+    episode: str = ''
 
     @classmethod
     def capture(cls, task, settings):
-        return cls(settings.filename_template, settings.subfolder, publication_date(task.video.info))
+        episode = ''
+        if 'episode' in filename_parts(settings.filename_template):
+            episode = file_episode(task.video.info, task.video.collection)
+        return cls(settings.filename_template, settings.subfolder, publication_date(task.video.info), episode=episode)
 
     @classmethod
     def restore(cls, data):
         plan = cls(**data)
         if (not filename_parts(plan.template) or plan.subfolder not in SUBFOLDER_MODES
                 or any(not re.fullmatch(r'(?:[0-9]{8})?', date) for date in (plan.published, plan.saved))):
+            raise ValueError
+        if plan.episode != '' and not valid_episode(plan.episode):
             raise ValueError
         return plan
 
@@ -90,7 +96,9 @@ def _stem(task, plan, live_start=''):
     elif plan.template != 'title_quality' and (task.option.kind != 'video' or tag in ('默认', '动图')):
         tag = ''  # 旧预设保留 [图文]、[TXT · 3 章] 等原有格式
     values = dict(title=title, author=_component(_author(task), 30), id=work, published=plan.published,
-                  saved=plan.saved, quality=_component(tag, 30))
+                  saved=plan.saved, quality=_component(tag, 30), episode=plan.episode)
+    if 'title' in keys and (title == plan.episode or title.startswith(plan.episode + ' ')):
+        values['episode'] = ''
     suffix = ''
     if live_start:
         if plan.template.startswith('custom:'):

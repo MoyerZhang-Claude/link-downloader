@@ -25,7 +25,7 @@ NOT_GIVEN = 'Requested format is not available'        # 重新解析成了，�
 # 重新解析后要沿用原来的：这些决定了文件名（标题、作者、ID）和它是哪个视频（下载记录、分区）。
 # 文件名一变，已经下了一半的 .part 就续不上了，只能从头下（比如 YouTube 给同一个视频轮流试几个标题）
 _IDENTITY_KEYS = ('title', 'fulltitle', 'id', 'display_id', 'uploader', 'uploader_id', 'channel', 'channel_id',
-                  'creator', 'extractor', 'extractor_key', 'webpage_url', 'original_url')
+                  'creator', 'extractor', 'extractor_key', 'webpage_url', 'original_url', 'vd_episode')
 
 
 def same_song(old, new):

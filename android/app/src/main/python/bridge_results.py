@@ -111,7 +111,7 @@ def _recalled(url, probe, fresh, playlet):
     kept = bridge._parsed.get(url, probe, fresh)
     videos = []
     for info, locked in kept.videos if kept else ():
-        if playlet and not collection.apply_playlet(info, json.loads(playlet)):
+        if playlet and not collection.apply_selection(info, json.loads(playlet)):
             return None
         info, options = bridge._phone_options(info)         # 清晰度按现在的设置重新列
         if options and not bridge._core.needs_hdr(info, options, bridge._show_hdr):

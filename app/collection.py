@@ -11,6 +11,7 @@ import time
 import urllib.parse
 
 from . import bilibili
+from .details import episode_label, valid_episode
 
 MAX_ENTRIES = 1000
 MAX_PAGES = 3000        # B站 合集里每集的分P都展开时，最多列这么多行
@@ -117,6 +118,8 @@ def _season_entries(eps):
                             'duration': (e.get('arc') or {}).get('duration'), 'no': no})
         if len(entries) >= MAX_PAGES:
             break
+    for entry in entries:
+        entry['numbering'] = {'episode': episode_label(entry['no'], entry.get('p'))}
     return entries[:MAX_PAGES]
 
 
@@ -242,11 +245,23 @@ def playlet_title(title, no, total):
     return (label + ' ' + ' '.join(text.split())).strip()
 
 
+def apply_selection(info, selected):
+    """选集时附带的命名信息只给这张卡片用。普通合集不改动网站标题。"""
+    if set(selected) == {'episode'}:
+        if valid_episode(selected['episode']):
+            info['vd_episode'] = selected['episode']
+        return True
+    return apply_playlet(info, selected)
+
+
 def apply_playlet(info, selected):
     """单条重新解析后先核对作品，再沿用选集标题。"""
     if str(info.get('id')) != selected['id']:
         return False
     info['title'] = selected['title']
+    label = info['title'].split(' ', 1)[0]
+    if valid_episode(label):
+        info['vd_episode'] = label
     return True
 
 
@@ -255,7 +270,7 @@ def from_playlist(pl, kind=None):
     每一项带 episode_number 时记成 'no'（选集窗口里显示真正的集数）"""
     kind = kind or (pl or {}).get('vd_kind') or '播放列表'
     entries = []
-    for e in (pl or {}).get('entries') or []:
+    for pos, e in enumerate((pl or {}).get('entries') or [], 1):
         if not e:
             continue
         u = e.get('url') or e.get('webpage_url')
@@ -269,6 +284,10 @@ def from_playlist(pl, kind=None):
             entries[-1].update({k: e.get(k) for k in ('date', 'image', 'thumbnail')})
         if e.get('episode_number'):
             entries[-1]['no'] = e['episode_number']
+        if kind in ('合集', '播放列表'):
+            # 使用原列表里的位置，不按过滤后或仅勾选的几项重新编号。
+            no = e.get('episode_number') or e.get('playlist_index') or pos
+            entries[-1]['numbering'] = {'episode': episode_label(no)}
         if e.get('vd_paid'):
             entries[-1]['paid'] = True
         if len(entries) >= MAX_ENTRIES:

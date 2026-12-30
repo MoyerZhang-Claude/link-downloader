@@ -14,6 +14,11 @@ _lock = threading.Lock()
 
 def remember(video=None, col=None):
     """初始一份由解析调用持有，Kotlin 接收完（包括丢弃的卡片）在 finally 归还。"""
+    if video and col:
+        from app.details import file_episode
+        info, options = video
+        if episode := file_episode(info, col):
+            video = (dict(info, vd_episode=episode), options)
     with _lock:
         key = f'parse:{next(_serial)}'
         _users[key] = 1
@@ -64,10 +69,11 @@ def publishing(func):
 
 def file_info(info):
     """保存时取原解析里的命名信息。旧卡片、重启续传和只下一段也走这里，任务快照不必再存一份。"""
-    from app.details import publication_date
+    from app.details import file_episode, publication_date
     work = str(info.get('id') or '')
     return {'author': info.get('uploader') or info.get('channel') or info.get('creator') or '',
-            'workId': work if '://' not in work else '', 'published': publication_date(info)}
+            'workId': work if '://' not in work else '', 'published': publication_date(info),
+            'episode': file_episode(info)}
 
 
 def _choice(opt):

@@ -35,6 +35,21 @@ class FileNamingTest {
         assertEquals("今天过得好舒服_20261229_1080P", rule.base(item, "video", today = "20261229"))
     }
 
+    @Test fun episodeIsOptionalAndSurvivesReopeningAList() {
+        val raw = JSONObject().put("url", "video").put("numbering", JSONObject().put("episode", "第02集 P2"))
+        val entry = episodesOf(org.json.JSONArray().put(raw)).single()
+        val restored = episodesOf(entriesJson(listOf(entry))).single()
+        val naming = FileNaming().toggle("episode").move(1, 0)
+        assertEquals(naming, FileNaming.read(naming.encoded))
+        assertEquals("今天过得好舒服", naming.base(item, "video"))
+        item.put("episode", JSONObject(restored.playlet).getString("episode"))
+        assertEquals("第02集 P2_今天过得好舒服", naming.base(item, "video"))
+        assertEquals("今天过得好舒服", FileNaming().base(item, "video"))
+        item.put("title", "第03集 旅行").put("episode", "第03集")
+        assertEquals("第03集 旅行", naming.base(item, "video"))
+        assertEquals("第03集_今天过得好舒服.mp4", naming.sample())
+    }
+
     @Test fun savedJobKeepsOriginalChoiceAndOldRowsStillLoad() {
         val naming = FileNaming(listOf("saved", "title", "id"), group = 2)
         val row = VideoJob(nameRules = naming)

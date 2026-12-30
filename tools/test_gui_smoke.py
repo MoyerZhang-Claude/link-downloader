@@ -143,6 +143,11 @@ def open_filename():
         d.switches['title'].setChecked(False)
         assert d.switches['title'].isChecked() and d.order.count() == 1
         assert d.example.text() == '今天过得好舒服.mp4'
+        d.switches['episode'].click()
+        d.up.click()
+        assert d.template == 'custom:episode,title'
+        assert d.example.text() == '第03集_今天过得好舒服.mp4'
+        d.switches['episode'].click()
         for key in ('author', 'id', 'saved', 'published', 'quality'):
             d.switches[key].click()
         assert d.order.count() == 6 and '已开启 6 项' in d.count.text()

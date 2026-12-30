@@ -812,7 +812,7 @@ class ResultsPage:
             row.auto_download, row.from_collection = auto, first.from_collection
         row.auto_first = auto
         if row.playlet:
-            if not collection.apply_playlet(video.info, row.playlet):
+            if not collection.apply_selection(video.info, row.playlet):
                 if video.cached:            # 以前留着的不是这一集：不要了，去网站读
                     self._drop_parsed([row.url])
                     self._start_many([token])
@@ -820,7 +820,8 @@ class ResultsPage:
                 msg = '作品编号和所选短剧不符，请重新打开短剧选集'
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
-            video.title = video.info['title']
+            if 'title' in row.playlet:
+                video.title = video.info['title']
         asked = not video.cached
         if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options, self.settings.show_hdr):
             core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info), video.info.get('vd_source_side'))
@@ -980,7 +981,8 @@ class ResultsPage:
             return
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
                               private_urls={e['url']: e.get('private_account', '') for e in dlg.selected if e.get('private')},
-                              playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
+                              playlets={e['url']: e.get('playlet') or e.get('numbering') for e in dlg.selected
+                                        if e.get('playlet') or e.get('numbering')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
         what = '作品' if pixiv or col['kind'] in ('抖音主页', 'UP 主') else '视频'
         part = collection.paid_part(col['entries'])

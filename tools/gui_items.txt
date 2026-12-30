@@ -897,6 +897,7 @@ FilenameDialog	文字	标题
 FilenameDialog	文字	清晰度
 FilenameDialog	文字	自定义组合用下划线连接。缺少的信息会跳过，全部缺失时用标题。只影响新加入的下载。
 FilenameDialog	文字	至少保留一项。拖动列表中的项目，或选中后用箭头调整顺序。
+FilenameDialog	文字	集数
 FilenameDialog	文字	顺序
 
 [DialogTest.test_open_folder]

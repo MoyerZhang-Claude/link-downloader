@@ -75,7 +75,7 @@ class ResultRow:
         self.from_collection = False
         self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘
         self.private_account = ''    # 勾选时核实的账号，解析完成后再比对
-        self.playlet = None          # 短剧选集时取得的作品编号和分集标题
+        self.playlet = None          # 选集提示：短剧的作品编号和标题，或普通合集的集号
         self.collection = None       # 列表卡片（state='list'：B站 主页 / 收藏夹 / 播放列表）：选集窗口的内容
 
     @property

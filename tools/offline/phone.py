@@ -312,6 +312,23 @@ class PhoneFinishTest(unittest.TestCase):
             self.assertIn('error', download(bad, 'image/jpeg'))
         self.assertEqual(os.listdir(self.tmp), [])
 
+    def test_naming_uses_collection_without_changing_cached_info(self):
+        from app import collection
+        results = self.extras.results
+        entries = collection._season_entries([dict(bvid='A'), dict(bvid='B', pages=[{'page': 1}, {'page': 2}])])
+        col = dict(kind='合集', current=2, entries=entries)
+        key = results.remember((self.info, [self.opt]), col)
+        try:
+            info = results.selection(key, 0)[0]
+            self.assertEqual(results.file_info(info)['episode'], '第02集 P2')
+            self.assertNotIn('vd_episode', self.info)
+        finally:
+            results.release_result(key)
+        selected = dict(self.info)
+        self.assertTrue(collection.apply_selection(selected, entries[1]['numbering']))
+        self.assertEqual(results.file_info(selected)['episode'], '第02集 P1')
+        self.assertEqual(results.file_info(self.info)['episode'], '')
+
     def test_filename_information_uses_actual_result(self):
         self.info.update(channel='测试作者', upload_date='20261003')
         video = Path(self.tmp) / 'finished.mp4'

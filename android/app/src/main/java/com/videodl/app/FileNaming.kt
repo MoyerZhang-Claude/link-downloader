@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 internal val FILE_FIELDS = linkedMapOf(
-    "title" to "标题", "author" to "作者", "id" to "作品 ID",
+    "title" to "标题", "author" to "作者", "id" to "作品 ID", "episode" to "集数",
     "saved" to "保存日期", "published" to "发布日期", "quality" to "清晰度",
 )
 internal val FILE_GROUPS = linkedMapOf(0 to "不分文件夹", 1 to "按平台", 2 to "按平台 + 作者")
@@ -39,7 +39,7 @@ internal data class FileNaming(val order: List<String> = listOf("title"), val gr
 
     fun sample(): String {
         val data = JSONObject().put("title", "今天过得好舒服").put("author", "小夏").put("workId", "12345")
-            .put("published", "20260520").put("tag", "1080P")
+            .put("episode", "第03集").put("published", "20260520").put("tag", "1080P")
         return base(data, "video") + ".mp4"
     }
 
@@ -56,6 +56,9 @@ internal data class FileNaming(val order: List<String> = listOf("title"), val gr
                 "title" -> title
                 "author" -> result.optString("author")
                 "id" -> result.optString("workId")
+                "episode" -> result.optString("episode").takeUnless {
+                    "title" in order && (title == it || title.startsWith("$it "))
+                }.orEmpty()
                 "saved" -> today
                 "published" -> result.optString("published")
                 "quality" -> when {

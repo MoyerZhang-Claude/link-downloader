@@ -174,7 +174,7 @@ except OSError:
     pass
 
 FILENAME_FIELDS = {
-    'title': '标题', 'author': '作者', 'id': '作品 ID',
+    'title': '标题', 'author': '作者', 'id': '作品 ID', 'episode': '集数',
     'saved': '保存日期', 'published': '发布日期', 'quality': '清晰度',
 }
 FILENAME_TEMPLATES = {
