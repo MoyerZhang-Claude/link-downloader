@@ -1654,6 +1654,90 @@ class MotionExtractTest(unittest.TestCase):
             motion_video.extract(self.source, io.BytesIO())
         self.assertEqual(self.source.read_bytes(), data)
 
+    def test_vivo_motion_photo(self):
+        """#103 的单文件样本。相册从文件末尾按 XMP 长度回找 MP4，尾盒也是视频的一部分。"""
+        import xml.etree.ElementTree as ET
+        from app import motion_photo
+
+        jpg, mp4 = self.root / 'cover.jpg', self.root / 'clip.mp4'
+        jpg.write_bytes(self.jpeg)
+        clip = self.clip()
+        mp4.write_bytes(clip)
+        for brand in ('vivo', ' iQOO '):
+            with self.subTest(brand=brand):
+                motion_photo.join(jpg, mp4, self.source, at_us=23456, style=motion_photo.style_for(brand))
+                data = self.source.read_bytes()
+                start = data.index(b'<x:xmpmeta')
+                xml = ET.fromstring(data[start:data.index(b'</x:xmpmeta>') + len(b'</x:xmpmeta>')])
+                attrs = xml.find('.//{*}Description').attrib
+                vivo = '{http://ns.vivo.com/photos/1.0/camera/}'
+                self.assertEqual([attrs.get(vivo + key) for key in ('VMotionPhotoVersion', 'VMotionPhotoSource', 'VMediaKitVersion')],
+                                 ['1', '1', '1.0.0.9'])
+                self.assertEqual(attrs['{http://ns.google.com/photos/1.0/camera/}MotionPhotoPresentationTimestampUs'], '23456')
+                primary, video = xml.findall('.//{http://ns.google.com/photos/1.0/container/}Item')
+                item = '{http://ns.google.com/photos/1.0/container/item/}'
+                self.assertNotIn(item + 'Length', primary.attrib)
+                length = int(video.attrib[item + 'Length'])
+                self.assertEqual(length, len(clip) + 92)
+                self.assertEqual(data[-length:-92], clip)
+                self.assertEqual(data[-92:-68], (92).to_bytes(4, 'big') + b'uuidvivoMediaExtInfo')
+                self.assertIn(b'cameralbum!', data[-92:])
+                self.assertIn(b'ASCII\0\0\0multi-frame: 1;', data[:-length])
+                self.assertIn(b'module: photo;', data[:-length])
+                self.assertNotIn(b'OpCamera', data)
+                self.assertNotIn(b'MicroVideo', data)
+                self.read(data, data[-length:])
+
+    def test_vivo_exif_privacy(self):
+        """原文件不改。合成时只带入方向，时间、GPS 目录和原有的备注都不应带过去。"""
+        import struct
+        from app import motion_photo
+
+        def ifd(*entries):
+            return struct.pack('<H', len(entries)) + b''.join(struct.pack('<HHII', *e) for e in entries) + bytes(4)
+
+        # TIFF 头 8 字节，主目录 54 字节，EXIF 和 GPS 子目录各 18 字节。
+        date, note = b'2010:10:10 10:10:10\0', b'ASCII\0\0\0private note'
+        exif = (b'Exif\0\0II*\0\x08\0\0\0'
+                + ifd((0x0112, 3, 1, 6), (0x0132, 2, len(date), 98), (0x8769, 4, 1, 62), (0x8825, 4, 1, 80))
+                + ifd((0x9286, 7, len(note), 98 + len(date))) + ifd((1, 2, 2, ord('N'))) + date + note)
+        jpg, mp4 = self.root / 'cover.jpg', self.root / 'clip.mp4'
+        original = self.jpeg[:2] + motion_photo._segment(0xe1, exif) + self.jpeg[2:]
+        jpg.write_bytes(original)
+        mp4.write_bytes(self.clip())
+        motion_photo.join(jpg, mp4, self.source, style='vivo')
+        self.assertEqual(jpg.read_bytes(), original)
+        self.assertEqual(mp4.read_bytes(), self.clip())
+        segs, _ = motion_photo._segments(self.source.read_bytes())
+        result, = (b for m, b in segs if m == 0xe1 and b.startswith(b'Exif'))
+        self.assertEqual(motion_photo._orientation(result), 6)
+        self.assertNotIn(date, result)
+        self.assertNotIn(note, result)
+        self.assertNotIn(b'\x25\x88', result)
+        self.assertTrue(result.endswith(b'ASCII\0\0\0multi-frame: 1;\nispap:1;\nmodule: photo;'))
+
+    def test_vivo_existing_box_and_open_ended_mdat(self):
+        from app import motion_photo
+
+        jpg, mp4 = self.root / 'cover.jpg', self.root / 'clip.mp4'
+        jpg.write_bytes(self.jpeg)
+        # 已有厂商尾盒的片段不能再次追加。长度为 0 的末盒一直延伸到文件结尾，不能直接在后面再接盒子。
+        tagged = self.clip() + self.box(b'uuid', b'vivoMediaExtInfo' + b'custom')
+        mp4.write_bytes(tagged)
+        motion_photo.join(jpg, mp4, self.source, style='vivo')
+        data = self.source.read_bytes()
+        self.assertEqual(data.count(b'vivoMediaExtInfo'), 1)
+        self.assertIn(b'VCamera:VMotionPhotoVersion', data)
+        self.assertTrue(data.endswith(tagged))
+        extended = self.clip() + bytes(4) + b'mdatframes'
+        mp4.write_bytes(extended)
+        motion_photo.join(jpg, mp4, self.source, style='vivo')
+        data = self.source.read_bytes()
+        self.assertTrue(data.endswith(extended))
+        self.assertIn(b'GCamera:MotionPhoto="1"', data)
+        self.assertNotIn(b'VCamera', data)
+        self.assertNotIn(b'vivoMediaExtInfo', data)
+
     def test_jpeg_and_phone_trailers(self):
         clip = self.clip()
         for filler in (0, 65536 - len(self.jpeg) - 6, 1024 * 1024 - len(self.jpeg) - 5):
@@ -1737,12 +1821,12 @@ class MotionExtractTest(unittest.TestCase):
         for path, flags in ((jpg, ['-vframes', '1']), (video, ['-an', '-c:v', 'libx264'])):
             subprocess.run([ff, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=80x60:rate=8:duration=1',
                             *flags, path], check=True, timeout=12)
-        for brand in ('google', 'xiaomi', 'huawei', 'oplus'):
+        for brand in ('google', 'xiaomi', 'huawei', 'oplus', 'vivo'):
             with self.subTest(brand=brand):
                 src = self.root / (brand + '.jpg')
                 motion_photo.join(str(jpg), str(video), str(src), style=brand)
                 data = src.read_bytes()
-                expected = data[data.index(b'ftyp')-4:] if brand == 'oplus' else video.read_bytes()
+                expected = data[data.index(b'ftyp')-4:] if brand in ('oplus', 'vivo') else video.read_bytes()
                 self.read(data, expected)
                 subprocess.run([ff, '-v', 'error', '-xerror', '-i', 'pipe:0', '-f', 'null', '-'],
                                input=expected, check=True, timeout=12)
@@ -1789,7 +1873,7 @@ class MotionPhotoTest(unittest.TestCase):
         with open(turned, 'wb') as f:
             f.write(b'\xff\xd8' + motion_photo._segment(0xe1, motion_photo._exif(6, 'oplus')) + motion_photo._segment(0xe2, motion_photo._mpf(1))
                     + motion_photo._segment(0xe2, b'ICC_PROFILE\0abc') + self.read(self.jpg)[2:])
-        for style in ('google', 'oplus', 'xiaomi', 'huawei'):
+        for style in ('google', 'oplus', 'xiaomi', 'huawei', 'vivo'):
             with self.subTest(style=style):
                 motion_photo.join(turned, self.mp4, dest, style=style)
                 segs, _ = motion_photo._segments(self.read(dest))
@@ -1889,8 +1973,8 @@ class MotionPhotoTest(unittest.TestCase):
     def test_other_brands(self):
         from app import motion_photo
         dest = os.path.join(self.dir, 'x' + motion_photo.SUFFIX)
-        self.assertEqual([motion_photo.style_for(b) for b in ('OnePlus', 'OPPO', 'realme', 'Xiaomi', 'HONOR', 'HUAWEI', 'vivo', 'Google', '', None)],
-                         ['oplus'] * 3 + ['xiaomi', 'huawei', 'huawei'] + ['google'] * 4)
+        self.assertEqual([motion_photo.style_for(b) for b in ('OnePlus', 'OPPO', 'realme', 'Xiaomi', 'HONOR', 'HUAWEI', 'vivo', 'iQOO', 'Google', '', None)],
+                         ['oplus'] * 3 + ['xiaomi', 'huawei', 'huawei', 'vivo', 'vivo'] + ['google'] * 3)
         motion_photo.join(self.jpg, self.mp4, dest, style='xiaomi')
         data = self.read(dest)
         self.assertTrue(data.endswith(self.video))

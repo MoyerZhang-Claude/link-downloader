@@ -7,6 +7,7 @@
 - 谷歌规范（别的品牌都用这个）：GCamera:MotionPhoto + Container 目录，文件名以 MP.jpg 结尾；
 - 一加、OPPO、realme：再加 OpCamera 那几项、视频 moov 里的 lpex 盒子、EXIF 备注「Oplus_8388608」和 MPF 段；
 - 小米、红米：再加老版规范的 GCamera:MicroVideo 和 EXIF 里的 0x8897 = 1；
+- vivo、iQOO：再加 VCamera 三项、EXIF 备注和 MP4 末尾的 vivoMediaExtInfo 盒子（见 #103 的单文件样本）；
 - 华为、荣耀：视频后面再接 60 字节的标记（版本、播放位置、LIVE_ + 长度）。
 各厂商的写法没有公开文档，来自开源项目对真机文件的整理（见开发交接/踩坑/安卓-合并片段动图.md 的 AND-29）。在真机上确认过：一加（ColorOS 17）、小米（安卓 15，五种写法都认）。"""
 import json
@@ -19,7 +20,7 @@ SUFFIX = '.MP.jpg'          # 谷歌规范要求文件名以 MP.jpg 结尾
 _LPEX_LIMIT = 32 << 20      # OPPO 的 lpex 需要复制视频并改写目录。大文件按通用规范写，保留 OPPO 照片标记。
 _EXIF, _XMP, _MPF = b'Exif\0\0', b'http://ns.adobe.com/xap/1.0/\0', b'MPF\0'
 _BRANDS = {'oneplus': 'oplus', 'oppo': 'oplus', 'realme': 'oplus', 'xiaomi': 'xiaomi', 'redmi': 'xiaomi', 'poco': 'xiaomi',
-           'huawei': 'huawei', 'honor': 'huawei'}
+           'huawei': 'huawei', 'honor': 'huawei', 'vivo': 'vivo', 'iqoo': 'vivo'}
 
 
 def style_for(brand):
@@ -69,9 +70,12 @@ def _orientation(exif):
 
 
 def _exif(orientation, style='google'):
-    """旋转方向，加上厂商要的标记：小米 0x8897 = 1，一加 / OPPO 的备注。什么都不用写时返回空的"""
+    """旋转方向，加上厂商要的标记：小米 0x8897 = 1，一加 / OPPO 和 vivo 的备注。什么都不用写时返回空的"""
     note = b'ASCII\0\0\0Oplus_8388608' if style == 'oplus' else b''
-    first = [(0x0112, 3, 1, orientation)] if orientation != 1 else []
+    if style == 'vivo':
+        # 只取 #103 样本中的多帧标记，不照搬拍摄时间、天气或机型。
+        note = b'ASCII\0\0\0multi-frame: 1;\nispap:1;\nmodule: photo;'
+    first = [(0x0112, 3, 1, orientation)] if orientation != 1 or style == 'vivo' else []
     sub_at = 8 + 2 + 12 * (len(first) + 1) + 4
     sub = [(0x8897, 1, 1, 1)] if style == 'xiaomi' else [(0x9286, 7, len(note), sub_at + 2 + 12 + 4)] if note else []
     if not first and not sub:
@@ -90,8 +94,15 @@ def _xmp(size, at_us, style='google'):
     elif style == 'xiaomi':
         cam.update({'GCamera:MicroVideo': 1, 'GCamera:MicroVideoVersion': 1, 'GCamera:MicroVideoOffset': size,
                     'GCamera:MicroVideoPresentationTimestampUs': at_us})
+    elif style == 'vivo':
+        cam.update({'xmlns:VCamera': 'http://ns.vivo.com/photos/1.0/camera/', 'VCamera:VMotionPhotoVersion': 1,
+                    'VCamera:VMotionPhotoSource': 1, 'VCamera:VMediaKitVersion': '1.0.0.9'})
     op = 'xmlns:OpCamera="http://ns.oplus.com/photos/1.0/camera/" ' if style == 'oplus' else ''
-    item = '<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="{}" Item:Semantic="{}" Item:Length="{}" Item:Padding="0"/></rdf:li>'
+
+    def item(mime, semantic, length):
+        attrs = '' if length is None else f' Item:Length="{length}" Item:Padding="0"'
+        return f'<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="{mime}" Item:Semantic="{semantic}"{attrs}/></rdf:li>'
+
     return _XMP + (
         '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
         '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
@@ -99,9 +110,34 @@ def _xmp(size, at_us, style='google'):
         'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
         'xmlns:Item="http://ns.google.com/photos/1.0/container/item/" '
         + ' '.join(f'{k}="{v}"' for k, v in cam.items()) +
-        '><Container:Directory><rdf:Seq>' + item.format('image/jpeg', 'Primary', 0)
-        + item.format('video/mp4', 'MotionPhoto', size) +
+        '><Container:Directory><rdf:Seq>' + item('image/jpeg', 'Primary', None if style == 'vivo' else 0)
+        + item('video/mp4', 'MotionPhoto', size) +
         '</rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode()
+
+
+def _vivo_footer(video, size):
+    """#103 的单文件尾盒。只读顶层盒头，保留已有的 vivo 扩展，不改原视频。"""
+    from .motion_video import _boxes as file_boxes
+
+    start = 0
+    for kind, payload, end in file_boxes(video, 0, size):
+        if kind == b'uuid' and end - payload >= 16:
+            video.seek(payload)
+            if video.read(16) == b'vivoMediaExtInfo':
+                return b''
+        if end == size:
+            video.seek(start)
+            if video.read(4) == bytes(4):     # 长度 0 表示一直到文件末尾，追加的盒子会被当成它的内容
+                return None
+            break
+        start = end
+    else:
+        return None                         # 盒头不完整，沿用通用写法
+
+    # 单文件占位 ID、空 JSON 及固定尾标均来自问题附件 vivo-fixed.MP.jpg。
+    record = b'motionphoto00010001000000000' + b'\xff' * 4 + bytes.fromhex('1b2a39485766758493a2b3')
+    body = b'vivoMediaExtInfovivo{}' + struct.pack('>I', 2) + b'cameralbum!' + struct.pack('>I', len(record) + 4) + record
+    return struct.pack('>I4s', len(body) + 8, b'uuid') + body
 
 
 def _mpf(image_size):
@@ -199,6 +235,7 @@ def join(jpg_path, mp4_path, dest, at_us=0, style='google', stopped=None):
         jpg = f.read()
     oplus = style == 'oplus'
     rewritten = None
+    footer = b''
     with open(mp4_path, 'rb') as f:
         size = os.fstat(f.fileno()).st_size
         if f.read(8)[4:] != b'ftyp':
@@ -209,11 +246,14 @@ def join(jpg_path, mp4_path, dest, at_us=0, style='google', stopped=None):
                 rewritten = _add_lpex(f.read(size), at_us)
             except (ValueError, IndexError, RecursionError, struct.error):
                 pass
+        elif style == 'vivo':
+            footer = _vivo_footer(f, size)
+            if footer is None:
+                style, footer = 'google', b''
     if rewritten is not None:
         size = len(rewritten)
     elif oplus:
         style = 'google'                    # 结构不寻常的视频：XMP 只按谷歌规范写，一加的相册也认
-    footer = b''
     if style == 'huawei':
         footer = b''.join(x.ljust(20).encode() for x in ('v3_f0', '0:0', f'LIVE_{size + 20}'))
     segs, rest = _segments(jpg)
