@@ -182,6 +182,8 @@ def fd_class():
                         if isinstance(e, HTTPError):
                             if e.status < 500 and e.status != 429:
                                 raise   # 403 / 404 / 410：地址过期了，交给上面重新解析（进度文件留着，换了地址接着下）
+                        elif isinstance(e, fastdl.ChangedFile):
+                            raise       # 交给任务换一次地址，不拿原来的地址反复试
                         elif not isinstance(e, (TransportError, fastdl.DownloadFailed, *_RETRYABLE)):
                             raise
                         # 断网、服务器出错：等一会儿再试（和 yt-dlp 自己的下载器一样按 retry_sleep_functions 等），

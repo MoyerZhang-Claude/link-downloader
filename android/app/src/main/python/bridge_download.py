@@ -89,7 +89,9 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 idle = 0 if callback.top else idle
                 got, tries, stuck, since = callback.top, 0, 0, now
             why, gone = None, False         # 地址过期了，重新解析又没成功：为什么；是不是解析成功了，只是没给原来那一份
-            if ((isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))) and not idle and reparsed < 20
+            changed = isinstance(e, fastdl.ChangedFile)
+            expired = changed or isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))
+            if (expired and not idle and reparsed < (1 if changed else 20)
                     and not (frag.over and tries)):         # 刚才去要新地址没连上，又说缺得太多：不再一遍遍去问
                 if not core._sniffed(info):         # 从网页里找到的不去解析（见 _refresh_info）
                     callback.say('下载地址过期，重新解析')
@@ -111,6 +113,10 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
                     if info is not was and frag.can_skip():         # 解析成了，只是这次没有选的这一档
                         why, gone = core.yt().DownloadError(GONE), True
+            if changed:         # 新地址还是对不上：不要当成断网一直等，也不要换画质、清掉原来的进度
+                _halfway[out_dir] = i, frag
+                first_error = why or e
+                break
             short = frag.can_skip()
             if short and (not gone or frag.waited):
                 continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿也许能下全：先停一回，点「重试」还是没给再跳
@@ -343,7 +349,7 @@ def _try_later(e, half=True):
     from app import fastdl
     from yt_dlp.networking.exceptions import CertificateVerifyError, HTTPError, TransportError
     for _ in range(12):         # 从外往里看，第一个说得清的为准：再里面的可能是之前的另一个错（在处理 403 的时候又断网了）
-        if e is None or isinstance(e, fastdl.RangeUnsupported):
+        if e is None or isinstance(e, (fastdl.RangeUnsupported, fastdl.ChangedFile)):
             return False
         code = e.status if isinstance(e, HTTPError) else int((re.search(r'HTTP Error (\d{3})', str(e)) or (0, 0))[1])
         if code:
@@ -919,7 +925,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True, known=
                 raise _Cancelled() from None
             except Exception as e:  # noqa: BLE001 - 加速下载失败：交给 yt-dlp 再试一次
                 part = _fast_path(info, f, fid, out_dir) + '.part'
-                if _fixed_quality(info) or isinstance(e, fastdl.ChangedPart):
+                if _fixed_quality(info) or isinstance(e, (fastdl.ChangedPart, fastdl.ChangedFile)):
                     raise
                 if (_EXPIRED_RE.search(str(e)) and os.path.exists(part + '.vdstate')
                         or (_on_disk(fid, out_dir) or not plain) and _try_later(e, _half_done(out_dir))):
