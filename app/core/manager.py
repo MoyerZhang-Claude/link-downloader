@@ -810,7 +810,8 @@ class DownloadManager:
             if task.downloaded > mark and not task.section:     # 剪一段每次都从头来，多下了一点不算有进展
                 idle = 0
             mark = task.downloaded
-            expired = isinstance(error, fastdl.ChangedStream) or (
+            changed = isinstance(error, fastdl.ChangedFile)
+            expired = changed or isinstance(error, fastdl.ChangedStream) or (
                 (isinstance(error, y.DownloadError) or fastdl.PAGE_TEXT in text) and self._EXPIRED_RE.search(text))
             if expired and info.get('webpage_url'):
                 if _sniffed(info):
@@ -820,7 +821,7 @@ class DownloadManager:
                         self._fail_task(task, error=fragfix.TOO_MANY if task._frag.over else '下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
                                          error_raw=text, speed=0, eta=None)
                         return
-                elif idle < (1 if task._frag.over else self.REPARSE_IDLE) and reparsed < self.REPARSE_MAX:      # 缺得太多：新地址也不行，就不再问了
+                elif idle < (1 if task._frag.over else self.REPARSE_IDLE) and reparsed < (1 if changed else self.REPARSE_MAX):      # 缺得太多：新地址也不行，就不再问了
                     if not self._network_again(task):
                         break
                     idle += 1

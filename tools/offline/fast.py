@@ -435,9 +435,39 @@ class FastDownloadTest(unittest.TestCase):
         dl = fastdl.FastDownloader(['demo'], {}, str(path), open_part, connections=1, max_request=4)
         with mock.patch.object(fastdl, 'RETRY_STEP', .001), self.assertRaisesRegex(fastdl.DownloadFailed, '刚才的不一样'):
             dl.run()
-        self.assertEqual(seen[:3], [0, 0, 4])
+        self.assertEqual(seen, [0, 0, 4])
         self.assertEqual(path.read_bytes(), b'AAAA' + bytes(4))
         self.assertEqual(user.read_bytes(), b'user')
+
+    def test_range_unavailable_keeps_progress_for_the_same_file(self):
+        """原地址上的第二段已取不到。保留第一段，核对一致后才从第二段接着下。"""
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'file.part'
+        seen = []
+
+        def open_part(url, headers):
+            a, b = map(int, headers['Range'][6:].split('-'))
+            seen.append((url, a))
+            if url == 'old' and a:
+                raise urllib.error.HTTPError(url, 416, 'Range Not Satisfiable', {}, io.BytesIO())
+            body = io.BytesIO(b'abcdefgh'[a:b + 1])
+            body.status = 206
+            body.headers = {'Content-Type': 'application/octet-stream', 'Content-Range': f'bytes {a}-{b}/8',
+                            'ETag': '"other"' if url == 'other' else '"same"'}
+            return body
+
+        def fetch(url):
+            fastdl.download([url], {}, str(path), open_part, connections=1, max_request=4, resource='video',
+                            state_path=str(path) + '.vdstate', bind_part=True)
+
+        with mock.patch.object(fastdl, 'RETRY_STEP', 0), self.assertRaisesRegex(fastdl.DownloadFailed, '刚才的不一样'):
+            fetch('old')
+        self.assertEqual(fastdl.saved_progress(str(path), str(path) + '.vdstate'), (4, 8))
+        with self.assertRaises(fastdl.ChangedPart):
+            fetch('other')
+        self.assertEqual(path.read_bytes(), b'abcd' + bytes(4))
+        fetch('new')
+        self.assertEqual(path.read_bytes(), b'abcdefgh')
+        self.assertEqual(seen, [('old', 0), ('old', 0), ('old', 4), ('other', 0), ('new', 0), ('new', 4)])
 
     def test_out_of_order_with_clock_jumps(self):
         from itertools import cycle
@@ -1948,6 +1978,80 @@ class FastDownloadTest(unittest.TestCase):
             self.assertEqual(config.Settings.load().fragment_threads, 4)
         finally:
             config.CONFIG_PATH = path
+
+
+@needs('yt_dlp')
+class ChangedFileTest(unittest.TestCase):
+    """服务器给的已不是刚才那份文件。换一次地址，仍对不上就停下（#99）。"""
+
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory(dir=_TMP))
+        self.info = {'id': 'v', 'title': 'v', 'webpage_url': 'https://example.invalid/v', 'extractor_key': 'Test'}
+        self.opt = core.QualityOption('hi', 'hi', 'hi', 'video', streams=[('hi', 8)])
+        req = mock.Mock(method='GET')
+        req.copy.return_value.headers = {}
+        first = mock.Mock(status=200, headers={'Content-Length': '8', 'ETag': '"one"'})
+        second = mock.Mock(headers={'ETag': '"two"'})
+        again, _ = fastdl.continuation(req, first, lambda _: second)
+        with self.assertRaisesRegex(fastdl.DownloadFailed, '刚才的不一样') as err:
+            again(4)
+        second.close.assert_called_once()
+        self.changed = err.exception
+
+    def test_phone_stops_after_one_refresh_even_if_more_bytes_arrive(self):
+        import sys
+        from testkit import BRIDGE
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.pop, 0)
+        import android_bridge as b
+        import bridge_download
+        self.info['_vd_restored'] = True
+        key = b.results.remember((self.info, [self.opt]))
+        self.addCleanup(b.release_result, key)
+        self.addCleanup(b._halfway.pop, self.folder, None)
+        cb = mock.Mock()
+        cb.is_cancelled.return_value = False
+
+        def interrupted(info, cand, out_dir, callback, *args, **kwargs):
+            callback.on_progress(4 if tried.call_count == 1 else 6, 8, 0)
+            raise self.changed
+
+        with mock.patch.object(b, '_core', core), mock.patch.object(b, '_NET_WAIT', -1), \
+                mock.patch.object(b, '_download_option', side_effect=interrupted) as tried, \
+                mock.patch.object(b, '_refresh_info', return_value=self.info) as fresh, \
+                mock.patch.object(bridge_download, '_answers', return_value=False) as asked:
+            result = json.loads(b.download(key, b.results._choice(self.opt), self.folder, cb))
+        self.assertIn('刚才的不一样', result['error'])
+        self.assertEqual((tried.call_count, fresh.call_count, asked.call_count), (2, 1, 0))
+        self.assertIn(self.folder, b._halfway)
+        self.assertFalse(b._try_later(self.changed))
+        self.assertTrue(b._try_later(fastdl.Broken('断流')))
+
+    def test_desktop_stops_after_one_refresh(self):
+        from .support import core_settings
+        video = core.ParsedVideo(url=self.info['webpage_url'], info=self.info, title='v', platform='Test',
+                                 duration=1, uploader='', options=[self.opt])
+        task = core.DownloadTask(video, self.opt, self.folder)
+        manager = core.DownloadManager(core_settings, lambda _: None, lambda *a: None)
+        ydl = mock.Mock()
+        ydl.prepare_filename.return_value = os.path.join(self.folder, 'v.mp4')
+        ydl.process_ie_result.side_effect = self.changed
+        with mock.patch.object(core, 'new_ydl', side_effect=lambda *_: contextlib.nullcontext(ydl)), \
+                mock.patch.object(core, 'site_cookies_fresh'), mock.patch.object(core, 'pick_fast_urls', return_value=[]), \
+                mock.patch.object(manager, '_reparse', return_value=self.info) as fresh:
+            manager._download(task)
+        self.assertEqual((task.status, ydl.process_ie_result.call_count, fresh.call_count), (core.FAILED, 2, 1))
+
+    def test_desktop_does_not_retry_an_invalid_range(self):
+        from app import fastfd
+        from .support import core_settings
+        opts = core.base_options(core_settings(), core._Logger())
+        opts.update(vd_connections=2, retries=1, retry_sleep_functions={'http': lambda n: 0})
+        with core.new_ydl(opts) as ydl, mock.patch.object(fastdl.FastDownloader, 'run', side_effect=self.changed) as run:
+            fd = fastfd.fd_class()(ydl, opts)
+            with self.assertRaisesRegex(fastdl.DownloadFailed, '刚才的不一样'):
+                fd.real_download(os.path.join(self.folder, 'a.mp4'), dict(self.info, url='https://example.invalid/a', format_id='hi'))
+            self.assertEqual(run.call_count, 1)
 
 
 @needs('yt_dlp')

@@ -42,6 +42,13 @@ class DownloadFailed(Exception):
     pass
 
 
+class ChangedFile(DownloadFailed):
+    """断点对不上这份文件。保留进度，交给任务换一次地址。"""
+
+    def __init__(self):
+        super().__init__('服务器上的文件和刚才的不一样')
+
+
 class ChangedPart(Exception):
     """临时文件不能安全接管，需保留旧件并由用户决定是否重下。"""
 
@@ -465,7 +472,7 @@ def continuation(request, response, send):
         new = send(fresh)
         try:
             if tag and _strong_tag(new) and not _same_tag(tag, _strong_tag(new)):
-                raise DownloadFailed('服务器上的文件和刚才的不一样')
+                raise ChangedFile()
             if _status(new) == 206:
                 span = _CONTENT_RANGE.fullmatch(_header(new, 'Content-Range').strip())
                 if span and (int(span[1]), int(span[2])) == (first + at, last) and (span[3] == whole or '*' in (span[3], whole)):
@@ -1501,7 +1508,7 @@ class FastDownloader:
                 continue
             if isinstance(err, Cancelled) or self._stopping():
                 return
-            if isinstance(err, ChangedStream):
+            if isinstance(err, (ChangedStream, ChangedFile)):
                 with self._lock:
                     self._fatal = self._fatal or err
                 return
@@ -1566,8 +1573,8 @@ class FastDownloader:
             resp = _open_response(self.urlopen, url, dict(self.headers, Range=f'bytes={start}-{end - 1}'))
         except Exception as e:
             if _http_code(e) == 416:
-                # 要的位置超出了文件：这个地址现在给的是别的东西（多半是登录网页）。等一会儿重新问，已经下好的先不动
-                raise DownloadFailed('服务器上的文件和刚才的不一样') from e
+                # 要的位置超出了文件：这个地址现在给的是别的东西（多半是登录网页）。交给任务重新要地址，已经下好的先不动
+                raise ChangedFile() from e
             raise
         try:
             if _status(resp) != 206:
@@ -1581,7 +1588,7 @@ class FastDownloader:
             _check_range(resp, start, self.total)
             self._answered = time.monotonic()
             if self.etag and _strong_tag(resp) and not _same_tag(_strong_tag(resp), self.etag):
-                raise DownloadFailed('服务器上的文件和刚才的不一样')
+                raise ChangedFile()
             w_t, w_bytes = time.monotonic(), 0
             bs = KB                     # 一块收完才算收到：从小的收起，网很慢时也看得出来有数据，不会当成卡死、断开重来
             while True:
