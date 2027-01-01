@@ -134,8 +134,6 @@ def parse_cookies(text):
         if len(parts) != 7:
             continue
         domain, domain_specified, path, secure, expires, name, value = parts
-        if not name:                    # 旧浏览器的写法：只有值没有名字
-            name, value = value, None
         try:
             exp = int(float(expires)) if expires.strip() else None
         except ValueError:
@@ -150,7 +148,7 @@ def parse_cookies(text):
 def dump_cookies(cookies):
     lines = [_HEADER, '# 由链接解析下载器保存\n\n']
     for c in cookies:
-        name, value = (c.name, c.value) if c.value is not None else ('', c.name)
+        name, value = c.name, (c.value if c.value is not None else '')   # 值缺省就写空串；名字列永远如实，不用空名去表示「无值」
         prefix = '#HttpOnly_' if c.has_nonstandard_attr('HttpOnly') else ''
         lines.append('\t'.join((
             prefix + c.domain, 'TRUE' if c.domain.startswith('.') else 'FALSE', c.path or '/',
