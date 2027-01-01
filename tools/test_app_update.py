@@ -3,6 +3,7 @@
 运行：.venv\\Scripts\\python.exe tools\\test_app_update.py
 """
 import hashlib
+import io
 import http.server
 import json
 import os
@@ -43,7 +44,8 @@ NOTES = '''一段开头的话。
 def release(body=NOTES, version='9.9.9', digest='sha256:' + 'ab' * 32):
     def asset(name, size):
         return {'name': name, 'size': size, 'browser_download_url': f'https://example.invalid/{name}', 'digest': digest}
-    return {'html_url': 'https://example.invalid/release', 'published_at': '2026-11-10T08:00:00Z', 'body': body,
+    return {'tag_name': 'v' + version, 'html_url': 'https://example.invalid/release',
+            'published_at': '2026-11-10T08:00:00Z', 'body': body,
             'assets': [asset(f'LinkDownloader-{version}-windows.zip', 200), asset(f'LinkDownloader-{version}-windows-setup.exe', 100),
                        asset('LinkDownloader-2.1.1-android.apk', 50), asset('notes.txt', 1)]}
 
@@ -846,6 +848,88 @@ class InstallHere(unittest.TestCase):
             self.installer.launch(self.launcher, self.digest)
         fallback.assert_not_called()
         self.spawn.assert_called_once()
+
+
+class _FakeOpener:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def open(self, req, timeout=None):
+        url = req.full_url if hasattr(req, 'full_url') else req
+        self.calls.append(url)
+        value = self.responses.get(url)
+        if value is None:
+            raise urllib.error.URLError('not found')
+        if isinstance(value, Exception):
+            raise value
+        return io.BytesIO(value)
+
+
+class _FlakyOpener(_FakeOpener):
+    def __init__(self, responses, transient=1):
+        super().__init__(responses)
+        self.transient = transient
+
+    def open(self, req, timeout=None):
+        response = super().open(req, timeout=timeout)
+        if self.transient:
+            self.transient -= 1
+            raise urllib.error.URLError('handshake timed out')
+        return response
+
+
+class CheckSource(unittest.TestCase):
+    def test_cnb_manifest_is_preferred_and_points_mirror_to_cnb(self):
+        data = json.dumps(release()).encode()
+        opener = _FakeOpener({app_update._CNB_MANIFEST: data, app_update._API: data})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            rel = app_update.check('windows', '2.4.1')
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST])
+        self.assertEqual(rel['version'], '9.9.9')
+        self.assertEqual(rel['digest'], 'ab' * 32)
+        base = f'https://cnb.cool/{app_update.CNB_REPO}/-/releases/download/v9.9.9/'
+        self.assertEqual(rel['download'], 'https://example.invalid/LinkDownloader-9.9.9-windows-setup.exe')
+        self.assertEqual(rel['mirror'], base + 'LinkDownloader-9.9.9-windows-setup.exe')
+        self.assertEqual(rel['mirror_zip'], base + 'LinkDownloader-9.9.9-windows.zip')
+
+    def test_transient_manifest_timeout_retries_without_github(self):
+        data = json.dumps(release()).encode()
+        opener = _FlakyOpener({app_update._CNB_MANIFEST: data, app_update._API: b'{bad json'})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            rel = app_update.check('windows', '2.4.1')
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST, app_update._CNB_MANIFEST])
+        self.assertEqual(rel['version'], '9.9.9')
+
+    def test_broken_manifest_falls_back_to_github(self):
+        opener = _FakeOpener({app_update._CNB_MANIFEST: b'{bad json', app_update._API: json.dumps(release()).encode()})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            rel = app_update.check('android', '2.0.0')
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST, app_update._API])
+        self.assertEqual(rel['version'], '2.1.1')
+        self.assertEqual(rel['download'], 'https://example.invalid/LinkDownloader-2.1.1-android.apk')
+
+    def test_unreachable_manifest_falls_back_to_github(self):
+        opener = _FakeOpener({app_update._API: json.dumps(release()).encode()})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            self.assertEqual(app_update.check('windows', '2.4.1')['version'], '9.9.9')
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST, app_update._CNB_MANIFEST, app_update._API])
+
+    def test_manifest_without_newer_version_does_not_need_github(self):
+        opener = _FakeOpener({app_update._CNB_MANIFEST: json.dumps(release()).encode(), app_update._API: b'{bad json'})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            self.assertIsNone(app_update.check('windows', '9.9.9'))
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST])
+
+    def test_invalid_manifest_tag_falls_back_to_github(self):
+        bad = release()
+        bad['tag_name'] = '../../evil'
+        opener = _FakeOpener({app_update._CNB_MANIFEST: json.dumps(bad).encode(),
+                              app_update._API: json.dumps(release()).encode()})
+        with mock.patch.object(app_update, '_opener', return_value=opener):
+            rel = app_update.check('windows', '2.4.1')
+        self.assertEqual(opener.calls, [app_update._CNB_MANIFEST, app_update._API])
+        self.assertEqual(rel['download'], 'https://example.invalid/LinkDownloader-9.9.9-windows-setup.exe')
 
 
 if __name__ == '__main__':
