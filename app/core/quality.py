@@ -1,7 +1,7 @@
 """清晰度选项"""
 import re
 from dataclasses import dataclass, field
-from .. import core
+from .. import core, douyin_source
 
 
 @dataclass
@@ -432,6 +432,14 @@ def wants_more(info, options, preset):
 def preview_note(info):
     """下载前就要说清楚的：要会员的歌，网页只给一段试听；小说系列里有几章看不了；抖音的原片更清楚，这次没查到。别的是空的"""
     images = (info or {}).get('vd_gallery')
+    if images and info.get('extractor_key') == 'DouyinShare':
+        # 旧卡片的首选地址可能带水印，但下载时还会检查同一张图的备用地址。
+        marked = [(n, img) for n, img in enumerate(images, 1)
+                  if img.get('url') and not douyin_source.unmarked([img['url'], *(img.get('alt_urls') or [])])]
+        if marked:
+            pages = '第 ' + '、'.join(str(n) for n, _ in marked) if len(marked) <= 5 else f'有 {len(marked)}'
+            motion = any((img.get('live') or {}).get('url') for _, img in marked)
+            return f'{pages} 张图片未找到无水印版本' + ('，动态照片封面也可能带水印。' if motion else '。')
     if images and info.get('vd_still_soundtrack') and info.get('vd_photo_movie'):
         return '快手分享页只提供了静图和配乐。「配乐视频」会把它们合成 MP4，画面保持静止。'
     if images and info.get('extractor_key') == 'KuaishouShare' and not info.get('vd_photo_movie'):

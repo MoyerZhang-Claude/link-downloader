@@ -137,6 +137,30 @@ class DouyinLiveTest(unittest.TestCase):
                 item = ex.DouyinShareIE()._image({'url_list': [plain], 'download_url_list': [extra]})
                 self.assertEqual([item['url'], *item['alt_urls']], [plain])
 
+    def test_warn_before_saving_watermarked_pictures_and_motion_covers(self):
+        ex = core.yt().extractors
+        image = ex.DouyinShareIE()._image
+        marked = 'https://p.example/a-water:1080:1920:q80.jpg'
+        clean = 'https://p.example/b.jpg?sign=watermark'
+        live = {'play_addr': {'url_list': ['https://v.example/live.mp4']}}
+        info = ex.gallery_info({'extractor_key': 'DouyinShare'}, [
+            image({'url_list': [marked]}),
+            image({'url_list': [clean], 'download_url_list': [marked]}),
+            image({'url_list': ['https://p.example/c.webp?watermark=1'], 'video': live}),
+        ])
+        self.assertEqual(core.preview_note(info), '第 1、3 张图片未找到无水印版本，动态照片封面也可能带水印。')
+        self.assertEqual(core.gallery_files(info)[0][1], [marked])
+
+    def test_watermark_note_checks_backups_and_limits_page_numbers(self):
+        marked = 'https://p.example/a.jpg?water_mark=true'
+        clean = 'https://p.example/a.jpg?watermark=0'
+        info = {'extractor_key': 'DouyinShare', 'vd_gallery': [{'url': marked, 'alt_urls': [clean]}]}
+        self.assertEqual(core.preview_note(info), '')
+        info['vd_gallery'] = [{'url': marked}] * 6
+        self.assertEqual(core.preview_note(info), '有 6 张图片未找到无水印版本。')
+        info['extractor_key'] = 'Other'
+        self.assertEqual(core.preview_note(info), '')
+
     def test_restored_pictures_keep_page_numbers_and_prefer_clean_alternates(self):
         marked = 'https://p.example/a~tplv-dy-lqen-new-water:1080:1920:author:q80.'
         jpg, webp = 'https://p.example/b.jpg', 'https://p.example/b.webp'
